@@ -1,0 +1,4 @@
+# Benchmark results live outside the target directory, so that `cargo clean` doesn't throw
+# away the history that later runs are compared against.
+[env]
+CRITERION_HOME = { value = "benchmarks", relative = true }
