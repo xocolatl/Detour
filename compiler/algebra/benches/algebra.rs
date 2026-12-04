@@ -23,7 +23,9 @@ use std::hint::black_box;
 use std::time::Duration;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use detour_algebra::{Attribute, Relation, Type, Value, and, and_not, or, remove, tclose};
+use detour_algebra::{
+    Attribute, Relation, Relconst, Type, Value, and, and_not, and_relconst, or, remove, tclose,
+};
 
 /// Input sizes, in tuples, for the operations that scale linearly or close to it.
 const SIZES: [usize; 3] = [1_000, 10_000, 100_000];
@@ -290,6 +292,28 @@ fn closures(c: &mut Criterion) {
     group.finish();
 }
 
+/// ◄AND► with relconsts: restricting by `=` and `<>` when the relation supplies both attributes,
+/// and extending by `=` when it supplies one. The values come from a domain of n/10, so that
+/// about a tenth of the pairs are equal.
+fn relconsts(c: &mut Criterion) {
+    let mut group = c.benchmark_group("and_relconst");
+    for n in SIZES {
+        let r = relation(&["a", "b"], &random_rows(n, 2, n / 10));
+
+        group.throughput(Throughput::Elements(n as u64));
+        group.bench_with_input(BenchmarkId::new("restrict_equal", n), &r, |bench, r| {
+            bench.iter(|| black_box(and_relconst(r, &Relconst::equal("a", "b")).unwrap()));
+        });
+        group.bench_with_input(BenchmarkId::new("restrict_not_equal", n), &r, |bench, r| {
+            bench.iter(|| black_box(and_relconst(r, &Relconst::not_equal("a", "b")).unwrap()));
+        });
+        group.bench_with_input(BenchmarkId::new("extend_equal", n), &r, |bench, r| {
+            bench.iter(|| black_box(and_relconst(r, &Relconst::equal("a", "c")).unwrap()));
+        });
+    }
+    group.finish();
+}
+
 /// Short warm-up and measurement times keep an interactive run to a few minutes. Command-line
 /// options override these, which is how compiler/bench-commits measures for longer overnight.
 fn config() -> Criterion {
@@ -303,6 +327,6 @@ criterion_group! {
     name = benches;
     config = config();
     targets = construction, layouts, removal, joins, skewed_joins, join_chains, unions,
-        semidifferences, closures
+        semidifferences, closures, relconsts
 }
 criterion_main!(benches);

@@ -2,7 +2,8 @@
 //!
 //! Algebra A (*The Third Manifesto*, Appendix A) needs only ◄AND►, ◄OR►, ◄NOT►, ◄RENAME►,
 //! ◄REMOVE►, ◄COMPOSE► and ◄TCLOSE►. Restriction, extension and summarization are all special
-//! cases of ◄AND►, with relations that stand for operators; those aren't supported yet.
+//! cases of ◄AND►, with relations that stand for operators. Those relations live in the
+//! relconst module, which so far covers comparisons; summarization isn't supported yet.
 //!
 //! ◄NOT► and ◄OR► can produce infinite relations. Here they succeed only when every attribute
 //! they make range over all the values of its type has finitely many values (such as

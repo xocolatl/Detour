@@ -10,11 +10,13 @@
 //!
 //! The operators follow Algebra A from *The Third Manifesto*, Appendix A: [`and`], [`or`],
 //! [`not`], [`rename`], [`remove`], [`compose`] and [`tclose`], plus [`and_not`], the finite
-//! form of `a ◄AND► (◄NOT► b)`.
+//! form of `a ◄AND► (◄NOT► b)`. Restriction and extension are ◄AND► with a [`Relconst`], a
+//! relation that stands for an operator: see [`and_relconst`] and [`and_not_relconst`].
 
 mod error;
 mod ops;
 mod relation;
+mod relconst;
 mod value;
 
 use std::sync::Arc;
@@ -22,6 +24,7 @@ use std::sync::Arc;
 pub use error::Error;
 pub use ops::{and, and_not, compose, not, or, remove, rename, tclose};
 pub use relation::{Attribute, Relation, Tuple};
+pub use relconst::{Comparison, Relconst, and_not_relconst, and_relconst};
 pub use value::{Type, Value};
 
 /// An attribute name.

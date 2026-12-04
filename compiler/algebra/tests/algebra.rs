@@ -1,5 +1,6 @@
 use detour_algebra::{
-    Attribute, Error, Relation, Type, Value, and, and_not, compose, not, or, remove, rename, tclose,
+    Attribute, Error, Relation, Relconst, Type, Value, and, and_not, and_not_relconst,
+    and_relconst, compose, not, or, remove, rename, tclose,
 };
 
 /// `rel!({a: Integer, b: Text} [1, "x"] [2, "y"])` builds a relation in the given layout.
@@ -312,5 +313,84 @@ fn display_uses_relation_literal_syntax() {
     assert_eq!(
         rel!({a: Integer, b: Text} [1, "x"]).to_string(),
         r#"Relation {a: Integer, b: Text} { {a: 1, b: "x"} }"#
+    );
+}
+
+#[test]
+fn relconsts_restrict_when_both_attributes_are_supplied() {
+    let r = rel!({a: Integer, b: Integer} [1, 1] [1, 2] [2, 2] [3, 1]);
+    assert_eq!(
+        and_relconst(&r, &Relconst::equal("a", "b")).unwrap(),
+        rel!({a: Integer, b: Integer} [1, 1] [2, 2])
+    );
+    assert_eq!(
+        and_relconst(&r, &Relconst::not_equal("a", "b")).unwrap(),
+        rel!({a: Integer, b: Integer} [1, 2] [3, 1])
+    );
+}
+
+#[test]
+fn equal_extends_with_a_copy_when_one_attribute_is_supplied() {
+    let r = rel!({a: Integer} [1] [2]);
+    let expected = rel!({a: Integer, b: Integer} [1, 1] [2, 2]);
+    assert_eq!(
+        and_relconst(&r, &Relconst::equal("a", "b")).unwrap(),
+        expected
+    );
+    assert_eq!(
+        and_relconst(&r, &Relconst::equal("b", "a")).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn not_equal_extends_only_over_finite_types() {
+    assert_eq!(
+        and_relconst(&rel!({p: Boolean} [true]), &Relconst::not_equal("p", "q")).unwrap(),
+        rel!({p: Boolean, q: Boolean} [true, false])
+    );
+    assert_eq!(
+        and_relconst(&rel!({a: Integer} [1]), &Relconst::not_equal("a", "b")).unwrap_err(),
+        Error::Infinite {
+            operator: "◄AND►",
+            attribute: "b".into()
+        }
+    );
+}
+
+#[test]
+fn relconsts_need_an_attribute_of_one_type_from_the_relation() {
+    let r = rel!({a: Integer, b: Text} [1, "x"]);
+    assert_eq!(
+        and_relconst(&r, &Relconst::equal("x", "y")).unwrap_err(),
+        Error::Infinite {
+            operator: "◄AND►",
+            attribute: "x".into()
+        }
+    );
+    assert_eq!(
+        and_relconst(&r, &Relconst::equal("a", "b")).unwrap_err(),
+        Error::ConflictingTypes {
+            attribute: "b".into(),
+            left: Type::Integer,
+            right: Type::Text
+        }
+    );
+    assert_eq!(
+        and_relconst(&r, &Relconst::equal("a", "a")).unwrap_err(),
+        Error::DuplicateAttribute("a".into())
+    );
+}
+
+#[test]
+fn and_not_relconst_uses_the_complement() {
+    let r = rel!({a: Integer, b: Integer} [1, 1] [1, 2]);
+    assert_eq!(
+        and_not_relconst(&r, &Relconst::equal("a", "b")).unwrap(),
+        and_relconst(&r, &Relconst::not_equal("a", "b")).unwrap()
+    );
+    assert_eq!(
+        and_not_relconst(&r, &Relconst::not_equal("a", "b")).unwrap(),
+        rel!({a: Integer, b: Integer} [1, 1])
     );
 }
