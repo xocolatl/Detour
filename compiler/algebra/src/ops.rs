@@ -16,7 +16,6 @@
 //! laid out that way is used as it is, so choosing good layouts upstream saves sorting here.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::{Attribute, Error, Name, Relation, Tuple, Value};
@@ -224,6 +223,12 @@ pub fn compose(a: &Relation, b: &Relation) -> Result<Relation, Error> {
 /// Reading each tuple as an edge from one attribute's value to the other's, the result has a
 /// tuple for every path. Which attribute is read as the source doesn't change the result: the
 /// closure of the reversed graph is the reverse of the closure, which is the same set of tuples.
+///
+/// The graph is condensed into its strongly connected components, since every node in a
+/// component reaches the same nodes. Each component's reachable nodes are then worked out once,
+/// from those of the components it has edges to. Nodes are numbered in the order of their
+/// values, so listing each node with its reachable nodes, in number order, produces the result
+/// already sorted.
 pub fn tclose(r: &Relation) -> Result<Relation, Error> {
     let [x, y] = r.layout() else {
         return Err(Error::TCloseHeading);
@@ -232,35 +237,144 @@ pub fn tclose(r: &Relation) -> Result<Relation, Error> {
         return Err(Error::TCloseHeading);
     }
 
-    // Build the graph, reading each tuple as an edge from its first value to its second.
-    let mut successors: HashMap<&Value, Vec<&Value>> = HashMap::new();
+    // Number the distinct values in sorted order, so that comparing two nodes' numbers gives
+    // the same answer as comparing their values.
+    let mut values: Vec<&Value> = r
+        .tuples()
+        .iter()
+        .flat_map(|tuple| [&tuple[0], &tuple[1]])
+        .collect();
+    values.sort_unstable();
+    values.dedup();
+    let node = |value: &Value| {
+        values
+            .binary_search(&value)
+            .expect("every value has been numbered")
+    };
+
+    // Read each tuple as an edge from its first value to its second.
+    let mut successors = vec![Vec::new(); values.len()];
     for tuple in r.tuples() {
-        successors.entry(&tuple[0]).or_default().push(&tuple[1]);
+        successors[node(&tuple[0])].push(node(&tuple[1]));
     }
 
-    // Search from each value that has an edge out of it, collecting everything reachable. A
-    // value reaches itself only if it lies on a cycle.
-    let mut body = Vec::new();
-    for (&from, direct) in &successors {
-        let mut reached: HashSet<&Value> = HashSet::new();
-        let mut pending = direct.clone();
-        while let Some(value) = pending.pop() {
-            if reached.insert(value)
-                && let Some(next) = successors.get(value)
-            {
-                pending.extend(next.iter().copied());
+    let (component, count) = strongly_connected(&successors);
+    let mut members = vec![Vec::new(); count];
+    for (n, &c) in component.iter().enumerate() {
+        members[c].push(n);
+    }
+
+    // Work out, as a sorted list, the nodes each component reaches by paths of at least one
+    // edge. A component's edges lead only to itself and to components with lower numbers, so
+    // those are always finished first. Within a component of more than one node every member
+    // reaches every other, and each member is the target of some edge inside it, so following
+    // the edges finds them all. `merged` makes sure each other component's nodes are copied in
+    // only once, however many edges lead there.
+    let mut reachable: Vec<Vec<usize>> = Vec::with_capacity(count);
+    let mut merged = vec![usize::MAX; count];
+    for (c, nodes) in members.iter().enumerate() {
+        let mut reach = Vec::new();
+        for &n in nodes {
+            for &next in &successors[n] {
+                reach.push(next);
+
+                let d = component[next];
+                if d != c && merged[d] != c {
+                    merged[d] = c;
+                    reach.extend_from_slice(&reachable[d]);
+                }
             }
         }
 
-        body.extend(
-            reached
-                .into_iter()
-                .map(|to| Tuple::from([from.clone(), to.clone()])),
-        );
+        reach.sort_unstable();
+        reach.dedup();
+        reachable.push(reach);
     }
 
-    // The searches visit values in no particular order, so the result has to be sorted.
-    Ok(Relation::from_unsorted(r.layout_arc(), body))
+    // Every node reaches what its component reaches. Taking the nodes in number order, each
+    // with its reachable nodes in number order, lists the tuples in sorted order.
+    let size = component.iter().map(|&c| reachable[c].len()).sum();
+    let mut body = Vec::with_capacity(size);
+    for (n, &c) in component.iter().enumerate() {
+        for &to in &reachable[c] {
+            body.push(Tuple::from([values[n].clone(), values[to].clone()]));
+        }
+    }
+
+    Ok(Relation::from_sorted(r.layout_arc(), body))
+}
+
+/// The strongly connected components of a graph with nodes `0..successors.len()`, using
+/// Tarjan's algorithm.
+///
+/// Returns each node's component and the number of components. Components are numbered in the
+/// order the search finishes them, and a component can't finish before every component it
+/// reaches, so all of a component's edges lead to itself or to a component with a lower number.
+///
+/// The depth-first search keeps its own stack of frames rather than recursing, so a long path
+/// can't overflow the thread's stack.
+fn strongly_connected(successors: &[Vec<usize>]) -> (Vec<usize>, usize) {
+    const UNSET: usize = usize::MAX;
+
+    let n = successors.len();
+    let mut index = vec![UNSET; n]; // the order in which the search first reached each node
+    let mut low = vec![0; n]; // the lowest index known to be reachable from each node
+    let mut component = vec![UNSET; n];
+    let mut pending = Vec::new(); // reached nodes whose component isn't settled yet
+    let mut frames: Vec<(usize, usize)> = Vec::new(); // (node, next successor to follow)
+    let mut next_index = 0;
+    let mut count = 0;
+
+    for root in 0..n {
+        if index[root] != UNSET {
+            continue;
+        }
+
+        index[root] = next_index;
+        low[root] = next_index;
+        next_index += 1;
+        pending.push(root);
+        frames.push((root, 0));
+
+        while let Some(&(u, i)) = frames.last() {
+            // Follow the next edge out of `u`. A node not reached yet starts a new frame. A
+            // node still pending is part of the current search, so it shares u's component.
+            if let Some(&v) = successors[u].get(i) {
+                frames.last_mut().unwrap().1 += 1;
+                if index[v] == UNSET {
+                    index[v] = next_index;
+                    low[v] = next_index;
+                    next_index += 1;
+                    pending.push(v);
+                    frames.push((v, 0));
+                } else if component[v] == UNSET {
+                    low[u] = low[u].min(index[v]);
+                }
+                continue;
+            }
+
+            // Every edge out of `u` has been followed. If nothing reachable from `u` leads back
+            // above it, `u` is the first node reached in its component, and the component is
+            // everything pending from `u` onwards.
+            frames.pop();
+            if low[u] == index[u] {
+                loop {
+                    let v = pending.pop().unwrap();
+                    component[v] = count;
+                    if v == u {
+                        break;
+                    }
+                }
+                count += 1;
+            }
+
+            if let Some(&(parent, _)) = frames.last() {
+                low[parent] = low[parent].min(low[u]);
+            }
+        }
+    }
+
+    (component, count)
 }
 
 /// The names of the attributes `a` and `b` have in common, in `a`'s layout order.
@@ -380,4 +494,37 @@ fn universal(attrs: &[Attribute], operator: &'static str) -> Result<Relation, Er
     }
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A path this long would overflow the thread's stack if the search recursed.
+    #[test]
+    fn components_of_a_long_path() {
+        let n = 1_000_000;
+        let successors: Vec<Vec<usize>> = (0..n)
+            .map(|i| if i + 1 < n { vec![i + 1] } else { vec![] })
+            .collect();
+
+        let (component, count) = strongly_connected(&successors);
+
+        // Every node is its own component, and each edge leads to a lower-numbered one.
+        assert_eq!(count, n);
+        assert!((0..n - 1).all(|i| component[i] > component[i + 1]));
+    }
+
+    #[test]
+    fn components_of_cycles_with_a_tail() {
+        // 0 → 1 → 2 → 0 is a cycle; 2 → 3 → 4 → 3 leads to a second one.
+        let successors = vec![vec![1], vec![2], vec![0, 3], vec![4], vec![3]];
+
+        let (component, count) = strongly_connected(&successors);
+
+        assert_eq!(count, 2);
+        assert!(component[0] == component[1] && component[1] == component[2]);
+        assert_eq!(component[3], component[4]);
+        assert!(component[3] < component[0]);
+    }
 }

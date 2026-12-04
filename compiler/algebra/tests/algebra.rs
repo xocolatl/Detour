@@ -236,6 +236,64 @@ fn tclose_follows_paths() {
 }
 
 #[test]
+fn tclose_self_loops_sinks_and_empty_input() {
+    // 1 reaches itself only through its own edge; 2 has no edges out, so no tuples start there.
+    assert_eq!(
+        tclose(&rel!({x: Integer, y: Integer} [1, 1] [1, 2])).unwrap(),
+        rel!({x: Integer, y: Integer} [1, 1] [1, 2])
+    );
+    assert_eq!(
+        tclose(&rel!({x: Integer, y: Integer})).unwrap(),
+        rel!({x: Integer, y: Integer})
+    );
+}
+
+/// The transitive closure worked out the slow, obvious way: keep adding paths one edge longer
+/// until nothing changes.
+fn closure_by_composition(r: &Relation) -> Relation {
+    let edges = rename(r, "x", "m").unwrap();
+    let mut closure = r.clone();
+    loop {
+        let longer = compose(&rename(&closure, "y", "m").unwrap(), &edges).unwrap();
+        let next = or(&closure, &longer).unwrap();
+        if next == closure {
+            return closure;
+        }
+        closure = next;
+    }
+}
+
+#[test]
+fn tclose_agrees_with_repeated_composition() {
+    // A fixed-seed generator, so the same graphs are tried on every run. Sparse graphs give
+    // long paths and many small components; dense ones give large cycles.
+    let mut seed = 1u64;
+    let mut below = |n: i64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as i64 % n
+    };
+
+    for nodes in [1, 2, 3, 5, 8, 13, 21] {
+        for edges in [0, nodes / 2, nodes, 2 * nodes, 4 * nodes] {
+            for _ in 0..8 {
+                let rows: Vec<Vec<Value>> = (0..edges)
+                    .map(|_| vec![Value::from(below(nodes)), Value::from(below(nodes))])
+                    .collect();
+                let layout = vec![
+                    Attribute::new("x", Type::Integer),
+                    Attribute::new("y", Type::Integer),
+                ];
+                let r = Relation::new(layout, rows).unwrap();
+
+                assert_eq!(tclose(&r).unwrap(), closure_by_composition(&r), "graph {r}");
+            }
+        }
+    }
+}
+
+#[test]
 fn tclose_needs_two_attributes_of_one_type() {
     assert_eq!(
         tclose(&rel!({x: Integer})).unwrap_err(),
