@@ -78,8 +78,14 @@ impl Checked {
 
 /// Checks `program` against the prelude and itself.
 pub fn check(program: &str) -> Checked {
+    check_with(PRELUDE, program)
+}
+
+/// Checks `program` against `prelude` instead of the real prelude. Only a prelude can declare
+/// built-ins, so this is how tests give a program built-ins of their own.
+pub fn check_with(prelude: &str, program: &str) -> Checked {
     let parsed = parse(program);
-    let prelude = parse(PRELUDE);
+    let prelude = parse(prelude);
     debug_assert!(
         prelude.diagnostics.is_empty(),
         "the prelude doesn't parse: {:?}",

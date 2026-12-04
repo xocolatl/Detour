@@ -3,6 +3,8 @@
 //!
 //! The rules cover what the language has so far:
 //!
+//! - only the prelude declares built-ins, so a program's operators all have bodies and its types
+//!   all have definitions;
 //! - every type a heading names exists, and no two types share a name;
 //! - no heading names two parameters alike, and a function's parameters are all `const`;
 //! - the program has a `main`, which is a procedure without parameters;
@@ -42,6 +44,7 @@ pub(crate) struct Outcome {
 
 pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     let mut found = Vec::new();
+    builtins(f, &mut found)?;
     types(f, &mut found)?;
     parameters(f, &mut found)?;
     entry_point(f, &mut found)?;
@@ -53,6 +56,36 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
         diagnostics: found,
         calls,
     })
+}
+
+/// Built-ins declared in the program. Only the prelude declares built-ins, since nothing would
+/// implement one that a program declared.
+fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    let operators = in_program(
+        &rename(
+            &project(&f.operators, &["operator", "name"])?,
+            "operator",
+            "declaration",
+        )?,
+        f,
+    )?;
+    let bodiless = and_not(&operators, &rename(&f.bodies, "operator", "declaration")?)?;
+    report(found, &bodiless, |row| {
+        format!(
+            "`{}` has no body; only the prelude declares built-in operators",
+            row.text("name")
+        )
+    });
+
+    // Type definitions can't be written yet, so every type a program declares is built in.
+    report(found, &in_program(&f.types, f)?, |row| {
+        format!(
+            "`{}` has no definition; only the prelude declares built-in types",
+            row.text("type")
+        )
+    });
+
+    Ok(())
 }
 
 /// Unknown types in headings, and types declared more than once.

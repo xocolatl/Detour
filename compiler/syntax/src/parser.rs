@@ -332,7 +332,13 @@ impl<'s> Parser<'s> {
             _ => {}
         }
 
-        let body = if self.at_symbol("[") {
+        // A function's body has to produce its result, through a final expression or `return`,
+        // and neither is handled yet.
+        let body = if kind == OperatorKind::Function && self.at_symbol("[") {
+            let span = self.here();
+            self.unsupported(span, "function bodies");
+            return None;
+        } else if self.at_symbol("[") {
             Some(self.block()?)
         } else if self.at_symbol(";") {
             None
@@ -988,6 +994,10 @@ mod tests {
         assert_eq!(
             problems("var db: Database { r: Relation {a: Integer} key {a}, }"),
             [problem("`var` declarations aren't supported yet", "var")]
+        );
+        assert_eq!(
+            problems("function f{} -> Integer [ ];"),
+            [problem("function bodies aren't supported yet", "[")]
         );
         assert_eq!(
             problems("procedure p{} [ call q{3.0}; ];"),
