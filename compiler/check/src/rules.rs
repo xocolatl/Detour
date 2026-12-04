@@ -4,12 +4,15 @@
 //! The rules cover what the language has so far:
 //!
 //! - every type a heading names exists, and no two types share a name;
-//! - no heading names two parameters alike;
+//! - no heading names two parameters alike, and a function's parameters are all `const`;
 //! - the program has a `main`, which is a procedure without parameters;
 //! - every call names a procedure, and every variable an argument uses is in scope;
 //! - each call's arguments fit exactly one of the procedures with that name;
 //! - only a variable that may be changed is passed as `var` or `out`, and no variable is passed
-//!   that way twice in one call.
+//!   that way twice in one call;
+//! - a variable has a value before it is read, and an `out` parameter has one before its
+//!   procedure returns;
+//! - every integer literal fits in an Integer.
 //!
 //! Besides the violations, the rules work out which operator each call resolves to, for the
 //! stages after checking.
@@ -42,6 +45,8 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     types(f, &mut found)?;
     parameters(f, &mut found)?;
     entry_point(f, &mut found)?;
+    literals(f, &mut found)?;
+    assignment(f, &mut found)?;
     let calls = calls(f, &mut found)?;
 
     Ok(Outcome {
@@ -72,7 +77,7 @@ fn types(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Headings that name two parameters alike.
+/// Headings that name two parameters alike, and functions with parameters they could change.
 fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     let parameters = project(&f.parameters, &["operator", "parameter", "declaration"])?;
     let others = rename(&parameters, "declaration", "other")?;
@@ -89,6 +94,23 @@ fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             row.text("parameter")
         )
     });
+
+    // A function sees its parameters only as values; changing them is for procedures.
+    let functions = project(
+        &and(&f.operators, &constant("kind", "function"))?,
+        &["operator"],
+    )?;
+    let changeable = and_not(&f.parameters, &constant("mode", "const"))?;
+    report(
+        found,
+        &in_program(&and(&changeable, &functions)?, f)?,
+        |row| {
+            format!(
+                "a function's parameters can't be `{}`; only procedures change their arguments",
+                row.text("mode")
+            )
+        },
+    );
 
     Ok(())
 }
@@ -115,6 +137,104 @@ fn entry_point(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     )?;
     report(found, &and(&main, &with_parameters)?, |_| {
         "`main` doesn't take parameters".to_owned()
+    });
+
+    Ok(())
+}
+
+/// Integer literals that don't fit in an Integer, which holds 64 bits.
+fn literals(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    let too_large = and_not(
+        &f.integer_literals,
+        &project(&f.integer_values, &["argument"])?,
+    )?;
+    report(found, &and(&too_large, &f.argument_spans)?, |row| {
+        format!(
+            "`{}` is too large for an Integer, whose largest value is {}",
+            row.text("digits"),
+            i64::MAX
+        )
+    });
+
+    Ok(())
+}
+
+/// Variables must have a value before they are read, and an `out` parameter must have one
+/// before its procedure returns.
+///
+/// Only `out` parameters can lack a value, since a `const` or `var` parameter gets its value
+/// from the caller. So far the only way to give one a value is to pass it as an `out` argument,
+/// which gives it a value once that call returns: in the steps after the call's own, and not
+/// yet in the call's other arguments. A procedure without a body is built in and keeps the rule
+/// by itself.
+fn assignment(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    let out_parameters = rename_all(
+        &project(
+            &and(&f.parameters, &constant("mode", "out"))?,
+            &["operator", "parameter", "declaration"],
+        )?,
+        &[("operator", "caller"), ("parameter", "variable")],
+    )?;
+
+    // Every argument that names one of its caller's `out` parameters, with its mode and step.
+    let references = and(
+        &and(
+            &f.references,
+            &project(&f.arguments, &["argument", "call", "mode"])?,
+        )?,
+        &and(&project(&f.calls, &["call", "caller"])?, &f.steps)?,
+    )?;
+    let uses = and(
+        &references,
+        &project(&out_parameters, &["caller", "variable"])?,
+    )?;
+    let assignments = rename(
+        &project(
+            &and(&uses, &constant("mode", "out"))?,
+            &["caller", "variable", "step"],
+        )?,
+        "step",
+        "assigned",
+    )?;
+
+    // An `out` parameter of a procedure with a body that no step gives a value.
+    let procedures = rename_all(
+        &project(&f.operators, &["operator", "name"])?,
+        &[("operator", "caller"), ("name", "procedure")],
+    )?;
+    let with_bodies = and(&out_parameters, &rename(&f.bodies, "operator", "caller")?)?;
+    let never = and_not(
+        &with_bodies,
+        &project(&assignments, &["caller", "variable"])?,
+    )?;
+    report(
+        found,
+        &and(&and(&never, &procedures)?, &f.declarations)?,
+        |row| {
+            format!(
+                "`{}` must be given a value before `{}` returns",
+                row.text("variable"),
+                row.text("procedure")
+            )
+        },
+    );
+
+    // A read of an `out` parameter, as a `const` or `var` argument, with no assignment at an
+    // earlier step.
+    let reads = or(
+        &and(&uses, &constant("mode", "const"))?,
+        &and(&uses, &constant("mode", "var"))?,
+    )?;
+    let assigned_earlier = project(
+        &and_relconst(
+            &and(&reads, &assignments)?,
+            &Relconst::less("assigned", "step"),
+        )?,
+        &["argument"],
+    )?;
+    let too_early = and_not(&reads, &assigned_earlier)?;
+    report(found, &and(&too_early, &f.argument_spans)?, |row| {
+        format!("`{}` has no value yet here", row.text("variable"))
     });
 
     Ok(())

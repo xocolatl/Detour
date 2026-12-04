@@ -317,3 +317,83 @@ fn names_that_look_alike_are_alike() {
     let src = format!("{MAIN}procedure say{{caf\u{e9}: Text}} [ call writeln{{cafe\u{301}}}; ];");
     assert_eq!(problems(&src), []);
 }
+
+#[test]
+fn integer_literals_must_fit_in_64_bits() {
+    let show = "procedure show{n: Integer};\n";
+    let src = format!("{show}{}", in_main("call show{9223372036854775807};"));
+    assert_eq!(problems(&src), []);
+
+    let src = format!("{show}{}", in_main("call show{9223372036854775808};"));
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`9223372036854775808` is too large for an Integer, whose largest value is \
+             9223372036854775807",
+            "9223372036854775808"
+        )]
+    );
+}
+
+#[test]
+fn function_parameters_are_const() {
+    let src = format!("{MAIN}function f{{out x: Text, var y: Text, z: Text}} -> Integer;");
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "a function's parameters can't be `out`; only procedures change their arguments",
+                "x"
+            ),
+            problem(
+                "a function's parameters can't be `var`; only procedures change their arguments",
+                "y"
+            ),
+        ]
+    );
+}
+
+/// A built-in procedure that gives its `out` parameter a value, for the tests that follow.
+const FILL: &str = "procedure fill{out x: Text};\n";
+
+#[test]
+fn out_parameters_must_be_given_a_value() {
+    let src = format!("{MAIN}procedure set{{out y: Text}} [ ];");
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`y` must be given a value before `set` returns",
+            "y"
+        )]
+    );
+
+    // Passing it on as an `out` argument gives it a value.
+    let src = format!("{MAIN}{FILL}procedure set{{out y: Text}} [ call fill{{out x: y}}; ];");
+    assert_eq!(problems(&src), []);
+}
+
+#[test]
+fn out_parameters_have_no_value_until_given_one() {
+    let read_first = format!(
+        "{MAIN}{FILL}procedure set{{out y: Text}} [ call writeln{{y}}; call fill{{out x: y}}; ];"
+    );
+    assert_eq!(
+        problems(&read_first),
+        [problem("`y` has no value yet here", "y")]
+    );
+
+    let read_after = format!(
+        "{MAIN}{FILL}procedure set{{out y: Text}} [ call fill{{out x: y}}; call writeln{{y}}; ];"
+    );
+    assert_eq!(problems(&read_after), []);
+
+    // The value arrives when the call returns, so the call's other arguments can't read it.
+    let same_call = format!(
+        "{MAIN}procedure both{{out a: Text, b: Text}};\n\
+         procedure set{{out y: Text}} [ call both{{out a: y, b: y}}; ];"
+    );
+    assert_eq!(
+        problems(&same_call),
+        [problem("`y` has no value yet here", "b: y")]
+    );
+}
