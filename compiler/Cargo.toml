@@ -1,5 +1,5 @@
 [workspace]
-members = ["algebra", "syntax"]
+members = ["algebra", "syntax", "language-server"]
 resolver = "3"
 
 [workspace.package]
