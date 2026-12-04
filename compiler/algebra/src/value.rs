@@ -1,7 +1,7 @@
 //! Scalar types and values.
 //!
-//! Only a few built-in types exist so far. User-defined types with possreps, `Rational`, and
-//! relation- or tuple-valued attributes will come later. Values of different types are never
+//! Only a few built-in types exist so far. User-defined types with possreps, `Approximate`,
+//! and relation- or tuple-valued attributes will come later. Values of different types are never
 //! compared with each other, because every attribute has a single type; the derived ordering
 //! across variants exists only so that tuples can be sorted.
 

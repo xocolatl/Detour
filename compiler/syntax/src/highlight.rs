@@ -59,7 +59,7 @@ pub fn highlight(src: &str) -> Vec<(Range<usize>, Highlight)> {
     for token in &tokens {
         let class = match token.kind {
             TokenKind::Comment => Some(Highlight::Comment),
-            TokenKind::Integer | TokenKind::Rational => Some(Highlight::Number),
+            TokenKind::Integer | TokenKind::Approximate => Some(Highlight::Number),
             TokenKind::Text | TokenKind::UnterminatedText => Some(Highlight::String),
             TokenKind::Symbol if OPERATORS.contains(&&src[token.span.clone()]) => {
                 Some(Highlight::Operator)
@@ -96,7 +96,7 @@ fn classify_words(src: &str, code: &[&Token]) -> Vec<Option<Highlight>> {
         matches!(
             kind(i),
             TokenKind::Integer
-                | TokenKind::Rational
+                | TokenKind::Approximate
                 | TokenKind::Text
                 | TokenKind::UnterminatedText
         )
@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn type_definitions() {
         let src =
-            "type Square is Rectangle { {side: Rational := width}, constraint width = height, }";
+            "type Square is Rectangle { {side: Approximate := width}, constraint width = height, }";
         assert_eq!(classes_of(src, "type"), [Keyword]);
         assert_eq!(classes_of(src, "Square"), [Type]);
         assert_eq!(classes_of(src, "is"), [Keyword]);

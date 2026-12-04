@@ -20,7 +20,7 @@ pub enum TokenKind {
     /// apart.
     Word,
     Integer,
-    Rational,
+    Approximate,
     /// A text literal, including its quotes.
     Text,
     /// A text literal with no closing quote before the end of the line.
@@ -74,7 +74,7 @@ pub fn lex(src: &str) -> Vec<Token> {
                 .map_or(0, |after| len_while(after, |c| c.is_ascii_digit()));
             if fraction > 0 {
                 pos += 1 + fraction;
-                TokenKind::Rational
+                TokenKind::Approximate
             } else {
                 TokenKind::Integer
             }
@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn rationals_need_digits_after_the_point() {
-        assert_eq!(kinds("3.0"), [(Rational, "3.0")]);
+        assert_eq!(kinds("3.0"), [(Approximate, "3.0")]);
         assert_eq!(kinds("3.x"), [(Integer, "3"), (Symbol, "."), (Word, "x")]);
     }
 
