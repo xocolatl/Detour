@@ -206,6 +206,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "detour-runtime"
+version = "0.1.0"
+dependencies = [
+ "detour-algebra",
+]
+
+[[package]]
 name = "detour-syntax"
 version = "0.1.0"
 
