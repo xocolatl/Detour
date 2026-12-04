@@ -2,7 +2,8 @@
 //!
 //! It provides two things so far, both straight from the compiler: semantic tokens from the
 //! parser, so that the editor never needs a grammar of its own, and diagnostics from the parser
-//! and the checker, which put the compiler's errors in the editor as you type.
+//! and the checker, which put the compiler's errors in the editor as you type. The compiler's
+//! own prelude is checked as a prelude, since it declares the built-ins that a program may not.
 //!
 //! The server is single-threaded and synchronous. It keeps the full text of every open
 //! document, replaced wholesale on each change, and recomputes everything a request needs from
@@ -12,8 +13,9 @@
 
 use std::collections::HashMap;
 use std::error::Error;
+use std::fs;
 
-use detour_check::check;
+use detour_check::{PRELUDE_PATH, check, check_prelude};
 use detour_syntax::highlight::{Highlight, highlight};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
 use lsp_types::notification::{
@@ -79,7 +81,7 @@ pub fn run(connection: &Connection) -> Result<(), Box<dyn Error + Send + Sync>> 
                 if let Some(uri) = update(&mut documents, notification) {
                     let text = documents.get(uri.as_str());
                     let params = PublishDiagnosticsParams {
-                        diagnostics: text.map(|text| diagnostics(text)).unwrap_or_default(),
+                        diagnostics: text.map(|text| diagnostics(&uri, text)).unwrap_or_default(),
                         uri,
                         version: None,
                     };
@@ -165,11 +167,17 @@ fn update(documents: &mut Documents, notification: Notification) -> Option<Uri> 
     }
 }
 
-/// The compiler's errors for `text`, from the parser and the checker, as LSP diagnostics.
-pub fn diagnostics(text: &str) -> Vec<Diagnostic> {
+/// The compiler's errors for `text`, the document at `uri`, from the parser and the checker, as
+/// LSP diagnostics.
+pub fn diagnostics(uri: &Uri, text: &str) -> Vec<Diagnostic> {
     let lines = LineIndex::new(text);
+    let checked = if is_prelude(uri) {
+        check_prelude(text)
+    } else {
+        check(text)
+    };
 
-    check(text)
+    checked
         .diagnostics
         .into_iter()
         .map(|d| Diagnostic {
@@ -180,6 +188,23 @@ pub fn diagnostics(text: &str) -> Vec<Diagnostic> {
             ..Default::default()
         })
         .collect()
+}
+
+/// Whether the document at `uri` is the compiler's own prelude. Paths are compared after
+/// resolving links and `..`, so any way of naming the file counts; a document that isn't a
+/// file on disk, such as one never saved, is not the prelude.
+fn is_prelude(uri: &Uri) -> bool {
+    let is_file = uri
+        .scheme()
+        .is_some_and(|scheme| scheme.as_str().eq_ignore_ascii_case("file"));
+    let Ok(path) = uri.path().as_estr().decode().into_string() else {
+        return false;
+    };
+
+    match (fs::canonicalize(&*path), fs::canonicalize(PRELUDE_PATH)) {
+        (Ok(document), Ok(prelude)) => is_file && document == prelude,
+        _ => false,
+    }
 }
 
 /// Encodes the highlighted tokens of `text` as LSP semantic tokens.
@@ -294,7 +319,8 @@ mod tests {
 
     #[test]
     fn diagnostics_come_from_the_checker_and_the_parser() {
-        let found = diagnostics("program {} [\n    call wrïteln{\"x\"};\n    call\n];");
+        let uri = "file:///test.detour".parse().unwrap();
+        let found = diagnostics(&uri, "program {} [\n    call wrïteln{\"x\"};\n    call\n];");
         let [unknown, unfinished] = &found[..] else {
             panic!("expected two diagnostics, got {found:?}");
         };
@@ -312,5 +338,21 @@ mod tests {
             unfinished.range,
             Range::new(Position::new(3, 0), Position::new(3, 1))
         );
+    }
+
+    #[test]
+    fn the_prelude_is_checked_as_a_prelude() {
+        // As a program, the prelude would be all built-ins in the wrong place.
+        let uri = |path: &str| -> Uri { format!("file://{path}").parse().unwrap() };
+        assert!(!diagnostics(&uri("/test.detour"), detour_check::PRELUDE).is_empty());
+
+        // However its path is written: `..` stays in, and an `e` is percent-encoded.
+        let prelude = PRELUDE_PATH.replace("prelude.detour", "prelud%65.detour");
+        assert!(is_prelude(&uri(&prelude)));
+        assert_eq!(diagnostics(&uri(&prelude), detour_check::PRELUDE), []);
+
+        // Only a file can be the prelude.
+        let untitled: Uri = "untitled:prelude.detour".parse().unwrap();
+        assert!(!is_prelude(&untitled));
     }
 }

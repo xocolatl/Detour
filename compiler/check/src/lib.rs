@@ -13,6 +13,10 @@
 //! The checker works on whatever the parser managed to build, so a program with syntax errors
 //! is still checked as far as it goes, and its diagnostics come back together with the
 //! parser's, in source order.
+//!
+//! A program is checked against the prelude, which is trusted. The prelude can also be checked
+//! on its own (see [`check_prelude`]), which is what the editor does when the prelude itself is
+//! open.
 
 mod facts;
 mod rules;
@@ -23,8 +27,15 @@ use detour_syntax::parser::{Diagnostic, parse};
 
 use crate::facts::Facts;
 
+/// Where the prelude's source is, so that tools can recognize it: the editor checks it as a
+/// prelude rather than as a program.
+pub const PRELUDE_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../prelude/prelude.detour");
+
 /// The prelude: the declarations every program can use without declaring them.
-pub const PRELUDE: &str = include_str!("../../prelude/prelude.detour");
+pub const PRELUDE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../prelude/prelude.detour"
+));
 
 /// What checking a program produces.
 pub struct Checked {
@@ -39,7 +50,8 @@ pub struct Checked {
     pub arguments: Relation,
     /// The prelude's syntax tree.
     pub prelude: File,
-    /// The program's syntax tree, as far as it parsed.
+    /// The program's syntax tree, as far as it parsed. It is empty when the prelude is checked
+    /// on its own.
     pub program: File,
 }
 
@@ -107,7 +119,6 @@ pub fn check(program: &str) -> Checked {
 /// Checks `program` against `prelude` instead of the real prelude. Only a prelude can declare
 /// built-ins, so this is how tests give a program built-ins of their own.
 pub fn check_with(prelude: &str, program: &str) -> Checked {
-    let parsed = parse(program);
     let prelude = parse(prelude);
     debug_assert!(
         prelude.diagnostics.is_empty(),
@@ -115,11 +126,27 @@ pub fn check_with(prelude: &str, program: &str) -> Checked {
         prelude.diagnostics
     );
 
+    let program = parse(program);
+    checked(prelude.file, Some(program.file), program.diagnostics)
+}
+
+/// Checks a prelude on its own, as the editor does when the prelude itself is open.
+///
+/// The prelude is checked by the same rules as a program, with two differences. Declaring
+/// built-ins is what a prelude is for. Its `program` declaration says what the runtime supplies
+/// rather than where a program starts, so there is at most one, and it has no body.
+pub fn check_prelude(prelude: &str) -> Checked {
+    let prelude = parse(prelude);
+    checked(prelude.file, None, prelude.diagnostics)
+}
+
+/// Checks the program, or without one, the prelude on its own. `diagnostics` are the parser's,
+/// for the file being checked.
+fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic>) -> Checked {
     // A relational operation can only fail here if the checker itself is wrong, since every
     // relation it works on is one it built. Such a failure is reported rather than allowed to
     // bring down the editor, and nothing is taken to have resolved.
-    let mut diagnostics = parsed.diagnostics;
-    let gathered = Facts::gather(&prelude.file, &parsed.file).and_then(|f| rules::apply(&f));
+    let gathered = Facts::gather(&prelude, program.as_ref()).and_then(|f| rules::apply(&f));
     let (calls, arguments) = match gathered {
         Ok(outcome) => {
             diagnostics.extend(outcome.diagnostics);
@@ -150,8 +177,8 @@ pub fn check_with(prelude: &str, program: &str) -> Checked {
         diagnostics,
         calls,
         arguments,
-        prelude: prelude.file,
-        program: parsed.file,
+        prelude,
+        program: program.unwrap_or_default(),
     }
 }
 

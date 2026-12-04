@@ -4,7 +4,7 @@
 //! Only a prelude can declare built-ins, so the built-ins these tests need besides `writeln` are
 //! declared in a test prelude, the real prelude followed by [`TEST_BUILTINS`].
 
-use detour_check::{Checked, Declaration, PRELUDE, Source, check, check_with};
+use detour_check::{Checked, Declaration, PRELUDE, Source, check, check_prelude, check_with};
 
 const HELLO: &str = include_str!("../../../examples/hello.detour");
 
@@ -28,6 +28,11 @@ fn test_prelude() -> String {
 
 fn problems(src: &str) -> Vec<(String, &str)> {
     found(check(src), src)
+}
+
+/// The problems in `src`, checked as a prelude on its own.
+fn prelude_problems(src: &str) -> Vec<(String, &str)> {
+    found(check_prelude(src), src)
 }
 
 /// The problems in `src`, checked against the test prelude.
@@ -72,6 +77,45 @@ fn the_preludes_parse_cleanly() {
                 .is_empty()
         );
     }
+}
+
+#[test]
+fn the_prelude_checked_on_its_own_is_correct() {
+    assert_eq!(found(check_prelude(PRELUDE), PRELUDE), []);
+}
+
+#[test]
+fn a_prelude_is_checked_as_a_prelude() {
+    // Built-ins are what a prelude declares, and its `program` has no body.
+    assert_eq!(
+        prelude_problems("type Text;\nprocedure say{line: Text};\nprogram {var line: Text};"),
+        []
+    );
+    assert_eq!(
+        prelude_problems("program {} [ ];"),
+        [problem(
+            "the prelude's `program` has no body; its heading says what the runtime supplies",
+            "program"
+        )]
+    );
+
+    // The rules for every file hold as well, and syntax errors are reported with them.
+    assert_eq!(
+        prelude_problems("program {};\nprogram {};"),
+        [
+            problem("there is more than one `program`", "program"),
+            problem("there is more than one `program`", "program"),
+        ]
+    );
+    assert_eq!(
+        prelude_problems("type Text;\ntype Text;\nprocedure say{line: Txt};\ntype"),
+        [
+            problem("there is more than one type named `Text`", "Text"),
+            problem("there is more than one type named `Text`", "Text"),
+            problem("there is no type named `Txt`", "Txt"),
+            problem("expected a type name, found the end of the file", ""),
+        ]
+    );
 }
 
 #[test]

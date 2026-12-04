@@ -17,6 +17,11 @@
 //!   procedure returns or the program ends;
 //! - every integer literal fits in an Integer.
 //!
+//! The same rules check the prelude when it is checked on its own, as the editor does when the
+//! prelude itself is open, with two differences: declaring built-ins is what the prelude is
+//! for, and its `program` declaration says what the runtime supplies rather than where a
+//! program starts, so it has no body.
+//!
 //! Besides the violations, the rules work out which operator each call resolves to, for the
 //! stages after checking.
 //!
@@ -34,7 +39,7 @@ use detour_algebra::{
 use detour_syntax::ast::Span;
 use detour_syntax::parser::Diagnostic;
 
-use crate::facts::{Facts, PROGRAM};
+use crate::facts::{Facts, PRELUDE};
 
 /// What applying the rules produces: the violations, and the calls that resolved.
 pub(crate) struct Outcome {
@@ -65,7 +70,11 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
 /// Built-ins declared in the program. Only the prelude declares built-ins, since nothing would
 /// implement one that a program declared.
 fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let operators = in_program(
+    if f.checked == PRELUDE {
+        return Ok(());
+    }
+
+    let operators = in_checked(
         &rename(
             &project(&f.operators, &["routine", "name"])?,
             "routine",
@@ -82,7 +91,7 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     });
 
     // Type definitions can't be written yet, so every type a program declares is built in.
-    report(found, &in_program(&f.types, f)?, |row| {
+    report(found, &in_checked(&f.types, f)?, |row| {
         format!(
             "`{}` has no definition; only the prelude declares built-in types",
             row.text("type")
@@ -107,7 +116,7 @@ fn types(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         &and_relconst(&pairs, &Relconst::not_equal("declaration", "other"))?,
         &["type", "declaration"],
     )?;
-    report(found, &in_program(&duplicates, f)?, |row| {
+    report(found, &in_checked(&duplicates, f)?, |row| {
         format!("there is more than one type named `{}`", row.text("type"))
     });
 
@@ -125,7 +134,7 @@ fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         )?,
         &["parameter", "declaration"],
     )?;
-    report(found, &in_program(&duplicates, f)?, |row| {
+    report(found, &in_checked(&duplicates, f)?, |row| {
         format!(
             "this heading already has a parameter named `{}`",
             row.text("parameter")
@@ -140,7 +149,7 @@ fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     let changeable = and_not(&f.parameters, &constant("mode", "const"))?;
     report(
         found,
-        &in_program(&and(&changeable, &functions)?, f)?,
+        &in_checked(&and(&changeable, &functions)?, f)?,
         |row| {
             format!(
                 "a function's parameters can't be `{}`; only procedures change their arguments",
@@ -152,11 +161,27 @@ fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     Ok(())
 }
 
-/// The program's `program` declaration: there must be exactly one, with a body, and its heading
-/// may ask only for what the prelude's `program` says the runtime supplies, declared exactly as
-/// there. The heading can leave out whatever the program doesn't use.
+/// The `program` declaration. A program must have exactly one, with a body, and its heading may
+/// ask only for what the prelude's `program` says the runtime supplies, declared exactly as
+/// there; the heading can leave out whatever the program doesn't use. The prelude has at most
+/// one, without a body, since its heading only says what the runtime supplies.
 fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let declared = in_program(&rename(&f.programs, "routine", "declaration")?, f)?;
+    let declared = in_checked(&rename(&f.programs, "routine", "declaration")?, f)?;
+    let ours = project(&declared, &["declaration"])?;
+    let several = more_than_one(&ours, "declaration", &["declaration"])?;
+    report(found, &and(&several, &f.declarations)?, |_| {
+        "there is more than one `program`".to_owned()
+    });
+
+    let bodies = rename(&f.bodies, "routine", "declaration")?;
+    if f.checked == PRELUDE {
+        report(found, &and(&declared, &bodies)?, |_| {
+            "the prelude's `program` has no body; its heading says what the runtime supplies"
+                .to_owned()
+        });
+        return Ok(());
+    }
+
     if declared.cardinality() == 0 {
         found.push(Diagnostic {
             span: 0..0,
@@ -164,13 +189,7 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         });
     }
 
-    let ours = project(&declared, &["declaration"])?;
-    let several = more_than_one(&ours, "declaration", &["declaration"])?;
-    report(found, &and(&several, &f.declarations)?, |_| {
-        "there is more than one `program`".to_owned()
-    });
-
-    let bodiless = and_not(&declared, &rename(&f.bodies, "routine", "declaration")?)?;
+    let bodiless = and_not(&declared, &bodies)?;
     report(found, &bodiless, |_| {
         "this `program` has no body; only the prelude declares `program` without one".to_owned()
     });
@@ -191,13 +210,13 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     )?;
 
     let unknown = and_not(&asked, &project(&supplied, &["parameter"])?)?;
-    report(found, &in_program(&unknown, f)?, |row| {
+    report(found, &in_checked(&unknown, f)?, |row| {
         format!("the runtime doesn't supply `{}`", row.text("parameter"))
     });
 
     let matched = and(&asked, &supplied)?;
     let wrong_type = and_relconst(&matched, &Relconst::not_equal("type", "supplied_type"))?;
-    report(found, &in_program(&wrong_type, f)?, |row| {
+    report(found, &in_checked(&wrong_type, f)?, |row| {
         format!(
             "the runtime supplies `{}` as `{}`, not `{}`",
             row.text("parameter"),
@@ -206,7 +225,7 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         )
     });
     let wrong_mode = and_relconst(&matched, &Relconst::not_equal("mode", "supplied_mode"))?;
-    report(found, &in_program(&wrong_mode, f)?, |row| {
+    report(found, &in_checked(&wrong_mode, f)?, |row| {
         format!(
             "`{}` must be `{}`, as the runtime supplies it",
             row.text("parameter"),
@@ -614,12 +633,12 @@ fn more_than_one(r: &Relation, distinct: &str, keep: &[&str]) -> Result<Relation
     project(&pairs, keep)
 }
 
-/// The tuples of `r`, which has a `declaration` attribute, declared in the program, joined
-/// with where they are declared.
-fn in_program(r: &Relation, f: &Facts) -> Result<Relation, Error> {
-    let in_program = and(&f.declarations, &constant("file", PROGRAM))?;
+/// The tuples of `r`, which has a `declaration` attribute, declared in the file being checked,
+/// joined with where they are declared.
+fn in_checked(r: &Relation, f: &Facts) -> Result<Relation, Error> {
+    let checked = and(&f.declarations, &constant("file", f.checked))?;
 
-    and(r, &in_program)
+    and(r, &checked)
 }
 
 /// `r` with only the attributes in `keep`.

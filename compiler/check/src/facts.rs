@@ -11,9 +11,11 @@
 //! bodies, and calls belong to routines, so that the rules about headings and bodies hold for
 //! the program as much as for operators.
 //!
-//! Only the program is gathered for the facts the rules check, namely its bodies, calls, and the
-//! types its headings use. The prelude is trusted, and a problem in it couldn't be reported
-//! against the program's text anyway; its own tests make sure it is sound.
+//! Only the file being checked is gathered for the facts the rules check, namely its bodies,
+//! calls, and the types its headings use. That is the program, unless the prelude is checked on
+//! its own, as the editor does when the prelude itself is open; then there is no program.
+//! Otherwise the prelude is trusted, since a problem in it couldn't be reported against the
+//! program's text, and its own tests make sure it is sound.
 //!
 //! Statements run in order, so each call also records its step: its position in its block.
 //! Rules that depend on what happened earlier, such as whether a variable has a value yet,
@@ -29,6 +31,9 @@ pub(crate) const PRELUDE: &str = "prelude";
 pub(crate) const PROGRAM: &str = "program";
 
 pub(crate) struct Facts {
+    /// The file the rules check: [`PROGRAM`], or [`PRELUDE`] when the prelude is checked on its
+    /// own.
+    pub checked: &'static str,
     /// `{type, declaration}`: every declared type.
     pub types: Relation,
     /// `{routine, name, kind}`: every function and procedure. `kind` is `"function"` or
@@ -72,13 +77,18 @@ pub(crate) struct Facts {
 }
 
 impl Facts {
-    pub(crate) fn gather(prelude: &File, program: &File) -> Result<Facts, Error> {
+    /// Gathers the facts about `prelude` and `program`, checking the program. Without a program,
+    /// the prelude is checked on its own.
+    pub(crate) fn gather(prelude: &File, program: Option<&File>) -> Result<Facts, Error> {
         let mut rows = Rows::default();
-        rows.file(prelude, PRELUDE);
-        rows.file(program, PROGRAM);
+        rows.file(prelude, PRELUDE, program.is_none());
+        if let Some(program) = program {
+            rows.file(program, PROGRAM, true);
+        }
 
         use Type::{Integer, Text};
         Ok(Facts {
+            checked: if program.is_some() { PROGRAM } else { PRELUDE },
             types: relation(&[("type", Text), ("declaration", Integer)], rows.types)?,
             operators: relation(
                 &[("routine", Integer), ("name", Text), ("kind", Text)],
@@ -201,7 +211,9 @@ impl Rows {
         number
     }
 
-    fn file(&mut self, file: &File, which: &str) {
+    /// The declarations of `file`, which is the prelude or the program as `which` says, and if
+    /// it is `checked`, what the rules check about them too.
+    fn file(&mut self, file: &File, which: &str, checked: bool) {
         for item in &file.items {
             match item {
                 Item::Type(declaration) => {
@@ -221,6 +233,7 @@ impl Rows {
                     self.routine(
                         number,
                         which,
+                        checked,
                         &operator.parameters,
                         operator.result.as_ref(),
                         operator.body.as_ref(),
@@ -233,6 +246,7 @@ impl Rows {
                     self.routine(
                         number,
                         which,
+                        checked,
                         &program.parameters,
                         None,
                         program.body.as_ref(),
@@ -247,6 +261,7 @@ impl Rows {
         &mut self,
         number: i64,
         which: &str,
+        checked: bool,
         parameters: &[Parameter],
         result: Option<&Name>,
         body: Option<&Block>,
@@ -262,7 +277,7 @@ impl Rows {
             ]);
         }
 
-        if which != PROGRAM {
+        if !checked {
             return;
         }
 
