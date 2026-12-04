@@ -61,11 +61,10 @@ mod tests {
     #[test]
     fn hello_world() {
         assert_eq!(
-            classes("-- greet\nprocedure main{} [ call writeln{\"Hi\"}; ];"),
+            classes("-- greet\nprogram {} [ call writeln{\"Hi\"}; ];"),
             [
                 ("-- greet", Comment),
-                ("procedure", Keyword),
-                ("main", Function),
+                ("program", Keyword),
                 ("call", Keyword),
                 ("writeln", Function),
                 ("\"Hi\"", String),

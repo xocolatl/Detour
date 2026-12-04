@@ -6,6 +6,11 @@
 //! join facts freely without positions getting in the way, and join the positions back in only
 //! to report a violation.
 //!
+//! A routine is anything with a heading and possibly a body: a function, a procedure, or the
+//! `program` declaration. Routines are identified by their declaration numbers, and parameters,
+//! bodies, and calls belong to routines, so that the rules about headings and bodies hold for
+//! the program as much as for operators.
+//!
 //! Only the program is gathered for the facts the rules check, namely its bodies, calls, and the
 //! types its headings use. The prelude is trusted, and a problem in it couldn't be reported
 //! against the program's text anyway; its own tests make sure it is sound.
@@ -15,7 +20,9 @@
 //! compare steps.
 
 use detour_algebra::{Attribute, Error, Relation, Type, Value};
-use detour_syntax::ast::{Call, Expression, File, Item, Mode, Name, OperatorKind, Span, Statement};
+use detour_syntax::ast::{
+    Block, Call, Expression, File, Item, Mode, Name, OperatorKind, Parameter, Span, Statement,
+};
 
 /// Which file a declaration comes from, as the `file` attribute of `declarations`.
 pub(crate) const PRELUDE: &str = "prelude";
@@ -24,22 +31,24 @@ pub(crate) const PROGRAM: &str = "program";
 pub(crate) struct Facts {
     /// `{type, declaration}`: every declared type.
     pub types: Relation,
-    /// `{operator, name, kind}`: every function and procedure. `kind` is `"function"` or
-    /// `"procedure"`, and `operator` is the operator's declaration number.
+    /// `{routine, name, kind}`: every function and procedure. `kind` is `"function"` or
+    /// `"procedure"`.
     pub operators: Relation,
-    /// `{operator, parameter, type, mode, declaration}`: every parameter of every heading.
+    /// `{routine}`: every `program` declaration.
+    pub programs: Relation,
+    /// `{routine, parameter, type, mode, declaration}`: every parameter of every heading.
     /// `mode` is `"const"`, `"var"`, or `"out"`.
     pub parameters: Relation,
-    /// `{declaration, file, start, end}`: where each type, operator, and parameter is
-    /// declared, as the span of its name.
+    /// `{declaration, file, start, end}`: where each type, routine, and parameter is declared,
+    /// as the span of its name, or of the `program` keyword for the program.
     pub declarations: Relation,
     /// `{use, type}`: every type named in one of the program's headings.
     pub type_uses: Relation,
     /// `{use, start, end}`
     pub use_spans: Relation,
-    /// `{operator}`: the program's operators that have a body.
+    /// `{routine}`: the program's routines that have a body.
     pub bodies: Relation,
-    /// `{call, caller, procedure}`: every call in the program, the operator it is in, and the
+    /// `{call, caller, procedure}`: every call in the program, the routine it is in, and the
     /// name it calls.
     pub calls: Relation,
     /// `{call, step}`: each call's position in its block, counting from 0.
@@ -72,12 +81,13 @@ impl Facts {
         Ok(Facts {
             types: relation(&[("type", Text), ("declaration", Integer)], rows.types)?,
             operators: relation(
-                &[("operator", Integer), ("name", Text), ("kind", Text)],
+                &[("routine", Integer), ("name", Text), ("kind", Text)],
                 rows.operators,
             )?,
+            programs: relation(&[("routine", Integer)], rows.programs)?,
             parameters: relation(
                 &[
-                    ("operator", Integer),
+                    ("routine", Integer),
                     ("parameter", Text),
                     ("type", Text),
                     ("mode", Text),
@@ -96,7 +106,7 @@ impl Facts {
             )?,
             type_uses: relation(&[("use", Integer), ("type", Text)], rows.type_uses)?,
             use_spans: relation(SPANS_OF_USES, rows.use_spans)?,
-            bodies: relation(&[("operator", Integer)], rows.bodies)?,
+            bodies: relation(&[("routine", Integer)], rows.bodies)?,
             calls: relation(
                 &[("call", Integer), ("caller", Integer), ("procedure", Text)],
                 rows.calls,
@@ -157,6 +167,7 @@ struct Rows {
     last_number: i64,
     types: Vec<Vec<Value>>,
     operators: Vec<Vec<Value>>,
+    programs: Vec<Vec<Value>>,
     parameters: Vec<Vec<Value>>,
     declarations: Vec<Vec<Value>>,
     type_uses: Vec<Vec<Value>>,
@@ -180,10 +191,11 @@ impl Rows {
         self.last_number
     }
 
-    /// Records a declaration of `name` in `file`, returning its number.
-    fn declare(&mut self, name: &Name, file: &str) -> i64 {
+    /// Records a declaration in `file` whose name, or keyword for the program, is at `at`,
+    /// returning its number.
+    fn declare(&mut self, at: &Span, file: &str) -> i64 {
         let number = self.number();
-        let [start, end] = span(&name.span);
+        let [start, end] = span(at);
         self.declarations
             .push(vec![number.into(), file.into(), start, end]);
         number
@@ -193,49 +205,79 @@ impl Rows {
         for item in &file.items {
             match item {
                 Item::Type(declaration) => {
-                    let number = self.declare(&declaration.name, which);
+                    let number = self.declare(&declaration.name.span, which);
                     self.types
                         .push(vec![text(&declaration.name), number.into()]);
                 }
 
                 Item::Operator(operator) => {
-                    let number = self.declare(&operator.name, which);
+                    let number = self.declare(&operator.name.span, which);
                     let kind = match operator.kind {
                         OperatorKind::Function => "function",
                         OperatorKind::Procedure => "procedure",
                     };
                     self.operators
                         .push(vec![number.into(), text(&operator.name), kind.into()]);
-
-                    for parameter in &operator.parameters {
-                        let declaration = self.declare(&parameter.name, which);
-                        self.parameters.push(vec![
-                            number.into(),
-                            text(&parameter.name),
-                            text(&parameter.ty),
-                            mode(parameter.mode).into(),
-                            declaration.into(),
-                        ]);
-                    }
-
-                    if which == PROGRAM {
-                        let headings_types = operator.parameters.iter().map(|p| &p.ty);
-                        for ty in headings_types.chain(&operator.result) {
-                            let number = self.number();
-                            self.type_uses.push(vec![number.into(), text(ty)]);
-                            let [start, end] = span(&ty.span);
-                            self.use_spans.push(vec![number.into(), start, end]);
-                        }
-
-                        if let Some(body) = &operator.body {
-                            self.bodies.push(vec![number.into()]);
-                            for (step, Statement::Call(call)) in body.statements.iter().enumerate()
-                            {
-                                self.call(number, step, call);
-                            }
-                        }
-                    }
+                    self.routine(
+                        number,
+                        which,
+                        &operator.parameters,
+                        operator.result.as_ref(),
+                        operator.body.as_ref(),
+                    );
                 }
+
+                Item::Program(program) => {
+                    let number = self.declare(&program.keyword, which);
+                    self.programs.push(vec![number.into()]);
+                    self.routine(
+                        number,
+                        which,
+                        &program.parameters,
+                        None,
+                        program.body.as_ref(),
+                    );
+                }
+            }
+        }
+    }
+
+    /// The heading, result type, and body of the routine numbered `number`.
+    fn routine(
+        &mut self,
+        number: i64,
+        which: &str,
+        parameters: &[Parameter],
+        result: Option<&Name>,
+        body: Option<&Block>,
+    ) {
+        for parameter in parameters {
+            let declaration = self.declare(&parameter.name.span, which);
+            self.parameters.push(vec![
+                number.into(),
+                text(&parameter.name),
+                text(&parameter.ty),
+                mode(parameter.mode).into(),
+                declaration.into(),
+            ]);
+        }
+
+        if which != PROGRAM {
+            return;
+        }
+
+        let headings_types = parameters.iter().map(|p| &p.ty);
+        for ty in headings_types.chain(result) {
+            let number = self.number();
+            self.type_uses.push(vec![number.into(), text(ty)]);
+            let [start, end] = span(&ty.span);
+            self.use_spans.push(vec![number.into(), start, end]);
+        }
+
+        if let Some(body) = body {
+            self.bodies.push(vec![number.into()]);
+            for (step, Statement::Call(call)) in body.statements.iter().enumerate() {
+                self.call(number, step, call);
             }
         }
     }

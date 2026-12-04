@@ -2,7 +2,8 @@
 //!
 //! The parser is hand-written recursive descent over the lexer's tokens, with one function per
 //! construct. It covers only part of the language so far: type declarations without a
-//! definition, functions and procedures, and blocks of `call` statements. Valid Detour that it
+//! definition, functions, procedures, the `program` declaration, and blocks of `call`
+//! statements. Valid Detour that it
 //! doesn't handle yet is reported as not supported yet, rather than as a mistake, so the
 //! diagnostics double as a list of what is still to do.
 //!
@@ -29,7 +30,7 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
     Argument, Block, Call, Expression, File, Item, Mode, Name, Operator, OperatorKind, Parameter,
-    Span, Statement, TypeDeclaration,
+    Program, Span, Statement, TypeDeclaration,
 };
 use crate::highlight::Highlight;
 use crate::lexer::{Token, TokenKind, lex};
@@ -63,7 +64,7 @@ pub fn parse(src: &str) -> Parse {
 }
 
 /// Words that start a top-level declaration. Skipping past a broken declaration stops at one.
-const DECLARATION_STARTS: [&str; 5] = ["type", "function", "procedure", "var", "const"];
+const DECLARATION_STARTS: [&str; 6] = ["type", "function", "procedure", "program", "var", "const"];
 
 /// Words that start statements the parser doesn't handle yet.
 const UNSUPPORTED_STATEMENTS: [&str; 4] = ["var", "if", "transaction", "return"];
@@ -268,13 +269,14 @@ impl<'s> Parser<'s> {
         match self.word_at(0) {
             Some("type") => self.type_declaration(),
             Some("function" | "procedure") => self.operator(),
+            Some("program") => self.program(),
             Some(word @ ("var" | "const")) => {
                 let span = self.here();
                 self.unsupported(span, &format!("`{word}` declarations"));
                 None
             }
             _ => {
-                self.expected("a type, function, or procedure declaration");
+                self.expected("a type, function, procedure, or program declaration");
                 None
             }
         }
@@ -338,13 +340,8 @@ impl<'s> Parser<'s> {
             let span = self.here();
             self.unsupported(span, "function bodies");
             return None;
-        } else if self.at_symbol("[") {
-            Some(self.block()?)
-        } else if self.at_symbol(";") {
-            None
         } else {
-            self.expected("`[` or `;`");
-            return None;
+            self.body()?
         };
         let end = self.expect_symbol(";")?.end;
 
@@ -356,6 +353,34 @@ impl<'s> Parser<'s> {
             body,
             span: start..end,
         }))
+    }
+
+    /// `program {heading} [ ... ];`, or in the prelude, `program {heading};`.
+    fn program(&mut self) -> Option<Item> {
+        let keyword = self.keyword();
+        let parameters = self.heading()?;
+        let body = self.body()?;
+        let end = self.expect_symbol(";")?.end;
+
+        Some(Item::Program(Program {
+            keyword: keyword.clone(),
+            parameters,
+            body,
+            span: keyword.start..end,
+        }))
+    }
+
+    /// What follows a heading: a block, or nothing when the declaration ends there. Returns
+    /// `None` when neither follows, and `Some(None)` when there is no block.
+    fn body(&mut self) -> Option<Option<Block>> {
+        if self.at_symbol("[") {
+            Some(Some(self.block()?))
+        } else if self.at_symbol(";") {
+            Some(None)
+        } else {
+            self.expected("`[` or `;`");
+            None
+        }
     }
 
     /// `{mode name: Type, ...}`, where a trailing comma is allowed.
@@ -753,7 +778,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 Item::Operator(operator) => Some(operator),
-                Item::Type(_) => None,
+                Item::Type(_) | Item::Program(_) => None,
             })
             .collect()
     }
@@ -767,14 +792,13 @@ mod tests {
     #[test]
     fn the_hello_world_tree() {
         let file = parse(HELLO).file;
-        let [Item::Operator(main)] = file.items.as_slice() else {
-            panic!("expected one operator, got {file:?}");
+        let [Item::Program(program)] = file.items.as_slice() else {
+            panic!("expected only the program, got {file:?}");
         };
-        assert_eq!(main.kind, OperatorKind::Procedure);
-        assert_eq!(main.name.text, "main");
-        assert!(main.parameters.is_empty() && main.result.is_none());
+        assert_eq!(&HELLO[program.keyword.clone()], "program");
+        assert!(program.parameters.is_empty());
 
-        let statements = &main.body.as_ref().unwrap().statements;
+        let statements = &program.body.as_ref().unwrap().statements;
         let [Statement::Call(call)] = statements.as_slice() else {
             panic!("expected one call, got {statements:?}");
         };
@@ -786,6 +810,46 @@ mod tests {
         assert!(
             matches!(&argument.value, Expression::Text { value, .. } if value == "Hello, world!")
         );
+    }
+
+    #[test]
+    fn the_program_declaration() {
+        // With a body in a program, and without one in the prelude.
+        for src in [
+            "program {var exit_code: Integer} [ ];",
+            "program {var exit_code: Integer};",
+        ] {
+            assert_eq!(problems(src), [], "{src}");
+            let file = parse(src).file;
+            let [Item::Program(program)] = file.items.as_slice() else {
+                panic!("expected only the program, got {file:?}");
+            };
+            let [parameter] = program.parameters.as_slice() else {
+                panic!("expected one parameter");
+            };
+            assert_eq!(parameter.mode, Mode::Var);
+            assert_eq!(
+                (parameter.name.text.as_str(), parameter.ty.text.as_str()),
+                ("exit_code", "Integer")
+            );
+            assert_eq!(program.body.is_some(), src.contains('['));
+            assert_eq!(program.span, 0..src.len());
+        }
+
+        // The program has no name and returns nothing.
+        assert_eq!(
+            problems("program main{} [ ];"),
+            [problem("expected `{`, found `main`", "main")]
+        );
+        assert_eq!(
+            problems("program {} -> Integer [ ];"),
+            [problem("expected `[` or `;`, found `->`", "->")]
+        );
+
+        // `program` is a keyword only where a declaration starts.
+        let src = "procedure program{program: Text} [ call program{program}; ];";
+        assert_eq!(problems(src), []);
+        assert_eq!(operators(&parse(src).file)[0].name.text, "program");
     }
 
     #[test]
@@ -1043,6 +1107,7 @@ mod tests {
             .map(|item| match item {
                 Item::Type(t) => t.name.text.clone(),
                 Item::Operator(o) => o.name.text.clone(),
+                Item::Program(_) => "program".to_owned(),
             })
             .collect();
         assert_eq!(names, ["Text", "r"]);

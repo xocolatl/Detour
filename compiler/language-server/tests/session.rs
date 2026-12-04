@@ -60,14 +60,14 @@ fn highlights_and_diagnoses_a_document() {
 
     // Opening a correct program publishes an empty list of diagnostics.
     let uri = "file:///hello.detour";
-    let hello = "procedure main{} [\n    call writeln{\"Hello, world!\"};\n];";
+    let hello = "program {} [\n    call writeln{\"Hello, world!\"};\n];";
     client.notify(
         "textDocument/didOpen",
         json!({ "textDocument": { "uri": uri, "languageId": "detour", "version": 1, "text": hello } }),
     );
     assert_eq!(client.diagnostics(uri), json!([]));
 
-    // procedure and call are keywords (0), main and writeln functions (2), and the text a
+    // program and call are keywords (0), writeln is a function (2), and the text is a
     // string (6).
     let tokens = client.request(
         2,
@@ -76,9 +76,7 @@ fn highlights_and_diagnoses_a_document() {
     );
     assert_eq!(
         tokens["data"],
-        json!([
-            0, 0, 9, 0, 0, 0, 10, 4, 2, 0, 1, 4, 4, 0, 0, 0, 5, 7, 2, 0, 0, 8, 15, 6, 0
-        ])
+        json!([0, 0, 7, 0, 0, 1, 4, 4, 0, 0, 0, 5, 7, 2, 0, 0, 8, 15, 6, 0])
     );
 
     // A change that breaks the program publishes the checker's error.
@@ -86,7 +84,7 @@ fn highlights_and_diagnoses_a_document() {
         "textDocument/didChange",
         json!({
             "textDocument": { "uri": uri, "version": 2 },
-            "contentChanges": [{ "text": "procedure main{} [ call writeln{1}; ];" }]
+            "contentChanges": [{ "text": "program {} [ call writeln{1}; ];" }]
         }),
     );
     let diagnostics = client.diagnostics(uri);
@@ -96,7 +94,7 @@ fn highlights_and_diagnoses_a_document() {
     );
     assert_eq!(
         diagnostics[0]["range"],
-        json!({ "start": { "line": 0, "character": 32 }, "end": { "line": 0, "character": 33 } })
+        json!({ "start": { "line": 0, "character": 26 }, "end": { "line": 0, "character": 27 } })
     );
 
     // Closing the document clears its diagnostics.

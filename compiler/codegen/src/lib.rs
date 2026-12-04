@@ -5,22 +5,24 @@
 //! the target so that the runtime and the relational engine are ordinary Rust that generated
 //! code calls directly, and so that the Rust compiler can optimize across both.
 //!
-//! The generated file has a Rust `main` that hands the program's `main` procedure to the
-//! runtime, and a module `program` with one Rust function per Detour procedure. The runtime and
-//! the standard library are always named by absolute paths, such as `::detour_runtime::Text`
-//! and `::core::primitive::i64`, so no Detour name can hide them.
+//! The generated file has a module `program` with one Rust function per routine: each Detour
+//! procedure, and the `program` declaration. The Rust `main` hands the `program` function to the
+//! runtime, together with how to pass it what its heading asks for from what the runtime
+//! supplies (see [`SUPPLIED`]). The runtime and the standard library are always named by
+//! absolute paths, such as `::detour_runtime::Text` and `::core::primitive::i64`, so no Detour
+//! name can hide them.
 //!
 //! Names. A procedure keeps its Detour name, unless the program has several procedures of that
-//! name: overloads become `__show_1`, `__show_2`, and so on, in the order they are declared.
-//! Detour names can't start with `__`, so made-up names never clash with real ones. A Detour
-//! name that is a Rust keyword becomes a raw identifier, such as `r#type`, except for the
-//! keywords that can't be raw (`self`, `Self`, `super`, `crate`), which go into the `__`
-//! namespace too.
+//! name: overloads become `__show_1`, `__show_2`, and so on, in the order they are declared. The
+//! `program` declaration has no name, and becomes `__program`. Detour names can't start with
+//! `__`, so made-up names never clash with real ones. A Detour name that is a Rust keyword
+//! becomes a raw identifier, such as `r#type`, except for the keywords that can't be raw
+//! (`self`, `Self`, `super`, `crate`), which go into the `__` namespace too.
 //!
 //! Parameters. A `const` parameter is passed by value if its type is cheap to copy, `Integer`
 //! and `Boolean`, and by reference otherwise, which is how the runtime takes them as well. A
 //! `var` parameter is passed as a mutable reference. An `out` parameter becomes a return value,
-//! several of them a tuple, in the order the heading declares them; inside the procedure it
+//! several of them a tuple, in the order the heading declares them; inside the routine it
 //! starts as an uninitialized local, and the call that gives it a value assigns to it. Rust's
 //! own check that variables are assigned before use then agrees with the checker's.
 //!
@@ -32,11 +34,20 @@ use std::collections::HashMap;
 use std::fmt;
 
 use detour_check::{Checked, Source};
-use detour_syntax::ast::{Argument, Call, Expression, Item, Mode, Name, Operator, Statement};
+use detour_syntax::ast::{
+    Argument, Block, Call, Expression, Item, Mode, Name, Operator, Parameter, Program, Statement,
+};
 
 /// The runtime function behind each built-in operator the prelude declares, by its heading as
 /// [`heading`] writes it.
 const BUILTINS: &[(&str, &str)] = &[("writeln{line: Text}", "::detour_runtime::writeln")];
+
+/// The field of `::detour_runtime::Supplied` behind each attribute of the heading of the
+/// prelude's `program` declaration, by the attribute as [`attribute`] writes it.
+const SUPPLIED: &[(&str, &str)] = &[("var exit_code: Integer", "exit_code")];
+
+/// The Rust name of the `program` declaration's function.
+const PROGRAM: &str = "__program";
 
 /// Rust's keywords and reserved words, which a Detour name can't be used as directly.
 const RUST_KEYWORDS: &[&str] = &[
@@ -87,33 +98,75 @@ pub fn generate(checked: &Checked, source: &str) -> Result<String, InternalError
          #![allow(unused_assignments, unused_mut, unused_variables)]\n\n",
     );
 
-    let main = generator
-        .procedures
-        .values()
-        .find(|(operator, _)| operator.name.text == "main")
-        .map(|(_, name)| name.as_str());
-    let Some(main) = main else {
-        return internal("the program has no `main`");
+    let program = checked.program.items.iter().find_map(|item| match item {
+        Item::Program(program) => Some(program),
+        _ => None,
+    });
+    let Some(program) = program else {
+        return internal("the program has no `program` declaration");
     };
     out.push_str(&format!(
-        "fn main() -> ::std::process::ExitCode {{\n    ::detour_runtime::run(program::{main})\n}}\n\n"
+        "fn main() -> ::std::process::ExitCode {{\n    ::detour_runtime::run({})\n}}\n\n",
+        start(program)?
     ));
 
-    out.push_str("/// The program's procedures.\nmod program {\n");
+    out.push_str("/// The program's routines.\nmod program {\n");
     let mut first = true;
     for item in &checked.program.items {
-        let Item::Operator(operator) = item else {
-            continue;
+        let (name, parameters, body) = match item {
+            Item::Operator(operator) => match generator.procedures.get(&operator.name.span.start) {
+                Some((_, name)) => (name.as_str(), &operator.parameters, &operator.body),
+                None => return internal(format!("`{}` has no Rust name", operator.name.text)),
+            },
+            Item::Program(program) => (PROGRAM, &program.parameters, &program.body),
+            Item::Type(_) => continue,
+        };
+        let Some(body) = body else {
+            return internal(format!("`{name}` has no body"));
         };
         if !first {
             out.push('\n');
         }
         first = false;
-        generator.procedure(operator, &mut out)?;
+        generator.routine(name, parameters, body, &mut out)?;
     }
     out.push_str("}\n");
 
     Ok(out)
+}
+
+/// The closure that `main` hands the runtime: it passes the `program` function what its heading
+/// asks for, from the fields of what the runtime supplies, in the way the heading says.
+fn start(program: &Program) -> Result<String, InternalError> {
+    let mut inputs = Vec::new();
+    let mut targets = Vec::new();
+    for parameter in &program.parameters {
+        let field = format!("supplied.{}", supplied(parameter)?);
+        match parameter.mode {
+            Mode::Const if is_copy(&parameter.ty.text) => inputs.push(field),
+            Mode::Const => inputs.push(format!("&{field}")),
+            Mode::Var => inputs.push(format!("&mut {field}")),
+            Mode::Out => targets.push(field),
+        }
+    }
+
+    let invocation = format!("program::{PROGRAM}({})", inputs.join(", "));
+    let supplied = if program.parameters.is_empty() {
+        "_"
+    } else {
+        "supplied"
+    };
+    Ok(format!("|{supplied}| {}", assigning(&targets, invocation)))
+}
+
+/// `invocation`, with what it returns assigned to `targets`, the places its `out` arguments
+/// go to.
+fn assigning(targets: &[String], invocation: String) -> String {
+    match targets {
+        [] => invocation,
+        [target] => format!("{target} = {invocation}"),
+        _ => format!("({}) = {invocation}", targets.join(", ")),
+    }
 }
 
 struct Generator<'c> {
@@ -129,7 +182,7 @@ impl<'c> Generator<'c> {
         let operators = |file: &'c detour_syntax::ast::File| {
             file.items.iter().filter_map(|item| match item {
                 Item::Operator(operator) => Some(operator),
-                Item::Type(_) => None,
+                Item::Type(_) | Item::Program(_) => None,
             })
         };
 
@@ -164,19 +217,18 @@ impl<'c> Generator<'c> {
         }
     }
 
-    /// One procedure as a Rust function.
-    fn procedure(&self, operator: &Operator, out: &mut String) -> Result<(), InternalError> {
-        let Some(body) = &operator.body else {
-            return internal(format!("`{}` has no body", operator.name.text));
-        };
-        let Some((_, name)) = self.procedures.get(&operator.name.span.start) else {
-            return internal(format!("`{}` has no Rust name", operator.name.text));
-        };
-
+    /// One routine, a procedure or the program, as a Rust function called `name`.
+    fn routine(
+        &self,
+        name: &str,
+        heading: &[Parameter],
+        body: &Block,
+        out: &mut String,
+    ) -> Result<(), InternalError> {
         // The heading: `const` and `var` parameters are passed in, `out` parameters returned.
         let mut parameters = Vec::new();
         let mut outs = Vec::new();
-        for parameter in &operator.parameters {
+        for parameter in heading {
             let variable = identifier(&parameter.name.text);
             let ty = rust_type(&parameter.ty.text)?;
             match parameter.mode {
@@ -207,7 +259,7 @@ impl<'c> Generator<'c> {
             out.push_str(&format!("        let mut {variable}: {ty};\n"));
         }
         for Statement::Call(call) in &body.statements {
-            out.push_str(&format!("        {}\n", self.call(operator, call)?));
+            out.push_str(&format!("        {}\n", self.call(heading, call)?));
         }
         match &outs[..] {
             [] => {}
@@ -222,8 +274,8 @@ impl<'c> Generator<'c> {
         Ok(())
     }
 
-    /// A call statement made by `caller`, as a Rust statement.
-    fn call(&self, caller: &Operator, call: &Call) -> Result<String, InternalError> {
+    /// A call statement in a routine whose heading is `caller`, as a Rust statement.
+    fn call(&self, caller: &[Parameter], call: &Call) -> Result<String, InternalError> {
         let Some(declaration) = self.checked.resolution(call.procedure.span.start) else {
             return internal(format!("`{}` didn't resolve", call.procedure.text));
         };
@@ -266,18 +318,14 @@ impl<'c> Generator<'c> {
         }
 
         let invocation = format!("{path}({})", inputs.join(", "));
-        Ok(match &targets[..] {
-            [] => format!("{invocation};"),
-            [target] => format!("{target} = {invocation};"),
-            _ => format!("({}) = {invocation};", targets.join(", ")),
-        })
+        Ok(format!("{};", assigning(&targets, invocation)))
     }
 
     /// An argument for a `const` parameter of type `ty`: by value if the type is cheap to
     /// copy, by reference otherwise.
     fn value(
         &self,
-        caller: &Operator,
+        caller: &[Parameter],
         argument: &Argument,
         ty: &str,
     ) -> Result<String, InternalError> {
@@ -306,7 +354,7 @@ impl<'c> Generator<'c> {
     /// The place an argument for a `var` or `out` parameter refers to, which the checker
     /// ensures is a variable that may be changed: the caller's `var` parameter, through its
     /// reference, or its `out` parameter, a local.
-    fn place(&self, caller: &Operator, argument: &Argument) -> Result<String, InternalError> {
+    fn place(&self, caller: &[Parameter], argument: &Argument) -> Result<String, InternalError> {
         let Expression::Name(name) = &argument.value else {
             return internal("only a variable can be passed to be changed");
         };
@@ -319,8 +367,8 @@ impl<'c> Generator<'c> {
     }
 
     /// The mode of the caller's parameter that `name` refers to.
-    fn mode_of(&self, caller: &Operator, name: &Name) -> Result<Mode, InternalError> {
-        match caller.parameters.iter().find(|p| p.name.text == name.text) {
+    fn mode_of(&self, caller: &[Parameter], name: &Name) -> Result<Mode, InternalError> {
+        match caller.iter().find(|p| p.name.text == name.text) {
             Some(parameter) => Ok(parameter.mode),
             None => internal(format!("`{}` isn't in scope", name.text)),
         }
@@ -328,22 +376,31 @@ impl<'c> Generator<'c> {
 }
 
 /// An operator's heading as the [`BUILTINS`] table writes it: its name, then its parameters in
-/// declaration order, with their modes unless `const`.
+/// declaration order, as [`attribute`] writes them.
 fn heading(operator: &Operator) -> String {
-    let parameters: Vec<String> = operator
-        .parameters
-        .iter()
-        .map(|p| {
-            let mode = match p.mode {
-                Mode::Const => "",
-                Mode::Var => "var ",
-                Mode::Out => "out ",
-            };
-            format!("{mode}{}: {}", p.name.text, p.ty.text)
-        })
-        .collect();
+    let parameters: Vec<String> = operator.parameters.iter().map(attribute).collect();
 
     format!("{}{{{}}}", operator.name.text, parameters.join(", "))
+}
+
+/// A parameter as the tables write it: its mode unless `const`, its name, and its type.
+fn attribute(parameter: &Parameter) -> String {
+    let mode = match parameter.mode {
+        Mode::Const => "",
+        Mode::Var => "var ",
+        Mode::Out => "out ",
+    };
+
+    format!("{mode}{}: {}", parameter.name.text, parameter.ty.text)
+}
+
+/// The field of what the runtime supplies behind an attribute of the `program` heading.
+fn supplied(parameter: &Parameter) -> Result<&'static str, InternalError> {
+    let attribute = attribute(parameter);
+    match SUPPLIED.iter().find(|(a, _)| *a == attribute) {
+        Some((_, field)) => Ok(field),
+        None => internal(format!("the runtime doesn't supply `{attribute}`")),
+    }
 }
 
 /// The runtime function behind a built-in operator.
@@ -405,12 +462,12 @@ mod tests {
 #![allow(unused_assignments, unused_mut, unused_variables)]
 
 fn main() -> ::std::process::ExitCode {
-    ::detour_runtime::run(program::main)
+    ::detour_runtime::run(|_| program::__program())
 }
 
-/// The program's procedures.
+/// The program's routines.
 mod program {
-    pub(super) fn main() {
+    pub(super) fn __program() {
         ::detour_runtime::writeln(&::detour_runtime::Text::literal("Hello, world!"));
     }
 }
@@ -419,11 +476,34 @@ mod program {
     }
 
     #[test]
-    fn every_builtin_has_a_runtime_function() {
+    fn the_program_gets_what_it_asks_for() {
+        let rust = generated(
+            "program {var exit_code: Integer} [ call keep{var exit_code}; ];
+             procedure keep{var code: Integer} [ ];",
+        );
+        assert!(rust.contains(
+            "::detour_runtime::run(|supplied| program::__program(&mut supplied.exit_code))"
+        ));
+        assert!(rust.contains(
+            "fn __program(exit_code: &mut ::core::primitive::i64) {\n        \
+             keep(&mut *exit_code);"
+        ));
+    }
+
+    #[test]
+    fn the_runtime_has_everything_the_prelude_declares() {
         let prelude = detour_syntax::parser::parse(PRELUDE).file;
         for item in &prelude.items {
-            if let Item::Operator(operator) = item {
-                assert!(builtin(operator).is_ok(), "{}", heading(operator));
+            match item {
+                Item::Operator(operator) => {
+                    assert!(builtin(operator).is_ok(), "{}", heading(operator));
+                }
+                Item::Program(program) => {
+                    for parameter in &program.parameters {
+                        assert!(supplied(parameter).is_ok(), "{}", attribute(parameter));
+                    }
+                }
+                Item::Type(ty) => assert!(rust_type(&ty.name.text).is_ok(), "{}", ty.name.text),
             }
         }
     }
@@ -431,7 +511,7 @@ mod program {
     #[test]
     fn names_that_rust_would_take_differently() {
         let rust = generated(
-            "procedure main{} [ ];
+            "program {} [ ];
              procedure type{} [ ];
              procedure self{} [ ];
              procedure show{n: Integer} [ ];
@@ -446,7 +526,7 @@ mod program {
     #[test]
     fn parameters_by_mode() {
         let rust = generated(
-            "procedure main{} [ ];
+            "program {} [ ];
              procedure say{line: Text, times: Integer} [ call writeln{line}; ];
              procedure keep{var v: Text} [ call writeln{v}; call keep{var v}; ];
              procedure give{out y: Text} [ call give{out y}; call writeln{y}; ];",

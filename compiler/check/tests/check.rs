@@ -8,8 +8,8 @@ use detour_check::{Checked, Declaration, PRELUDE, Source, check, check_with};
 
 const HELLO: &str = include_str!("../../../examples/hello.detour");
 
-/// A program needs a `main`; tests about other rules add this one.
-const MAIN: &str = "procedure main{} [ ];\n";
+/// A program needs a `program` declaration; tests about other rules add this one.
+const PROGRAM: &str = "program {} [ ];\n";
 
 /// Stand-in built-ins: overloads to resolve, `out` parameters to give values with, and a
 /// function to call by mistake.
@@ -47,9 +47,9 @@ fn problem(message: &str, at: &'static str) -> (String, &'static str) {
     (message.to_owned(), at)
 }
 
-/// `body` inside `main`.
-fn in_main(body: &str) -> String {
-    format!("procedure main{{}} [ {body} ];")
+/// `body` as the body of the program's `program` declaration.
+fn in_program(body: &str) -> String {
+    format!("program {{}} [ {body} ];")
 }
 
 /// Where `needle` first appears in `haystack`, plus `skip` bytes: the position of a name in a
@@ -76,7 +76,7 @@ fn the_preludes_parse_cleanly() {
 
 #[test]
 fn only_the_prelude_declares_builtins() {
-    let src = format!("{MAIN}procedure fill{{out x: Text}};");
+    let src = format!("{PROGRAM}procedure fill{{out x: Text}};");
     assert_eq!(
         problems(&src),
         [problem(
@@ -85,7 +85,7 @@ fn only_the_prelude_declares_builtins() {
         )]
     );
 
-    let src = format!("{MAIN}type Colour;");
+    let src = format!("{PROGRAM}type Colour;");
     assert_eq!(
         problems(&src),
         [problem(
@@ -97,14 +97,14 @@ fn only_the_prelude_declares_builtins() {
 
 #[test]
 fn types_must_exist_and_be_declared_once() {
-    let src = format!("{MAIN}procedure p{{x: Foo}} [ ];");
+    let src = format!("{PROGRAM}procedure p{{x: Foo}} [ ];");
     assert_eq!(
         problems(&src),
         [problem("there is no type named `Foo`", "Foo")]
     );
 
     // A type declared again in a program is also built in, which only the prelude may declare.
-    let src = format!("{MAIN}type Text;");
+    let src = format!("{PROGRAM}type Text;");
     assert_eq!(
         problems(&src),
         [
@@ -119,7 +119,7 @@ fn types_must_exist_and_be_declared_once() {
 
 #[test]
 fn a_heading_names_each_parameter_once() {
-    let src = format!("{MAIN}procedure p{{a: Text, a: Integer}} [ ];");
+    let src = format!("{PROGRAM}procedure p{{a: Text, a: Integer}} [ ];");
     assert_eq!(
         problems(&src),
         [
@@ -133,7 +133,7 @@ fn a_heading_names_each_parameter_once() {
 fn function_parameters_are_const() {
     // A function in a program can't have a body yet, so it is also a built-in in the wrong
     // place; its parameters are reported all the same.
-    let src = format!("{MAIN}function g{{out x: Text, var y: Text, z: Text}} -> Integer;");
+    let src = format!("{PROGRAM}function g{{out x: Text, var y: Text, z: Text}} -> Integer;");
     assert_eq!(
         problems(&src),
         [
@@ -154,35 +154,91 @@ fn function_parameters_are_const() {
 }
 
 #[test]
-fn the_entry_point() {
+fn a_program_has_one_program_declaration_with_a_body() {
     assert_eq!(
         problems("procedure p{} [ ];"),
-        [problem("a program needs a procedure called `main`", "")]
+        [problem(
+            "a program needs a `program` declaration, which is where it starts",
+            ""
+        )]
     );
     assert_eq!(
-        problems("function main{} -> Integer;"),
+        problems("program {} [ ];\nprogram {} [ ];"),
         [
-            problem(
-                "`main` has no body; only the prelude declares built-in operators",
-                "main"
-            ),
-            problem("`main` must be a procedure", "main"),
+            problem("there is more than one `program`", "program"),
+            problem("there is more than one `program`", "program"),
         ]
     );
     assert_eq!(
-        problems("procedure main{a: Text} [ ];"),
-        [problem("`main` doesn't take parameters", "main")]
+        problems("program {};"),
+        [problem(
+            "this `program` has no body; only the prelude declares `program` without one",
+            "program"
+        )]
     );
+
+    // The program has no name, so it can't be called.
+    assert_eq!(
+        problems(&in_program("call program{};")),
+        [problem("there is no procedure named `program`", "program")]
+    );
+}
+
+#[test]
+fn a_program_asks_only_for_what_the_runtime_supplies() {
+    assert_eq!(problems("program {var exit_code: Integer} [ ];"), []);
+    assert_eq!(
+        problems("program {var arguments: Text} [ ];"),
+        [problem(
+            "the runtime doesn't supply `arguments`",
+            "arguments"
+        )]
+    );
+    assert_eq!(
+        problems("program {var exit_code: Text} [ ];"),
+        [problem(
+            "the runtime supplies `exit_code` as `Integer`, not `Text`",
+            "exit_code"
+        )]
+    );
+    assert_eq!(
+        problems("program {exit_code: Integer} [ ];"),
+        [problem(
+            "`exit_code` must be `var`, as the runtime supplies it",
+            "exit_code"
+        )]
+    );
+}
+
+#[test]
+fn what_the_program_asks_for_is_in_scope_in_its_body() {
+    let src =
+        "program {var exit_code: Integer} [ call show{exit_code}; call keep{var exit_code}; ];
+               procedure keep{var code: Integer} [ ];";
+    assert_eq!(problems_with_builtins(src), []);
+
+    // An `out` parameter of the program must be given a value, like a procedure's.
+    let prelude = "type Text;\nprocedure set{out x: Text};\nprogram {out result: Text};\n";
+    let src = "program {out result: Text} [ ];";
+    assert_eq!(
+        found(check_with(prelude, src), src),
+        [problem(
+            "`result` must be given a value before the program ends",
+            "result"
+        )]
+    );
+    let src = "program {out result: Text} [ call set{out x: result}; ];";
+    assert_eq!(found(check_with(prelude, src), src), []);
 }
 
 #[test]
 fn calls_must_name_a_procedure() {
     assert_eq!(
-        problems(&in_main(r#"call writelm{"x"};"#)),
+        problems(&in_program(r#"call writelm{"x"};"#)),
         [problem("there is no procedure named `writelm`", "writelm")]
     );
     assert_eq!(
-        problems_with_builtins(&in_main("call f{1};")),
+        problems_with_builtins(&in_program("call f{1};")),
         [problem(
             "`f` is a function; `call` only works with procedures",
             "f"
@@ -193,7 +249,7 @@ fn calls_must_name_a_procedure() {
 #[test]
 fn variables_must_be_in_scope() {
     assert_eq!(
-        problems(&in_main("call writeln{x};")),
+        problems(&in_program("call writeln{x};")),
         [problem("there is no `x` here", "x")]
     );
 }
@@ -201,10 +257,10 @@ fn variables_must_be_in_scope() {
 #[test]
 fn arguments_go_by_name_by_shorthand_or_to_the_only_parameter() {
     for src in [
-        in_main(r#"call writeln{line: "x"};"#),
-        in_main(r#"call writeln{"x"};"#),
-        format!("{MAIN}procedure say{{line: Text}} [ call writeln{{line}}; ];"),
-        format!("{MAIN}procedure say{{words: Text}} [ call writeln{{words}}; ];"),
+        in_program(r#"call writeln{line: "x"};"#),
+        in_program(r#"call writeln{"x"};"#),
+        format!("{PROGRAM}procedure say{{line: Text}} [ call writeln{{line}}; ];"),
+        format!("{PROGRAM}procedure say{{words: Text}} [ call writeln{{words}}; ];"),
     ] {
         assert_eq!(problems(&src), [], "{src}");
     }
@@ -213,21 +269,21 @@ fn arguments_go_by_name_by_shorthand_or_to_the_only_parameter() {
 #[test]
 fn arguments_that_dont_fit() {
     assert_eq!(
-        problems(&in_main("call writeln{1};")),
+        problems(&in_program("call writeln{1};")),
         [problem(
             "`line` takes `Text`, but this argument is `Integer`",
             "1"
         )]
     );
     assert_eq!(
-        problems(&in_main(r#"call writeln{text: "x"};"#)),
+        problems(&in_program(r#"call writeln{text: "x"};"#)),
         [
             problem("`writeln` needs an argument for `line`", "writeln"),
             problem("`writeln` has no parameter named `text`", r#"text: "x""#),
         ]
     );
     assert_eq!(
-        problems(&in_main(r#"call writeln{"a", "b"};"#)),
+        problems(&in_program(r#"call writeln{"a", "b"};"#)),
         [
             problem("`writeln` needs an argument for `line`", "writeln"),
             problem(
@@ -241,7 +297,7 @@ fn arguments_that_dont_fit() {
         ]
     );
     assert_eq!(
-        problems(&in_main(r#"call writeln{line: "a", line: "b"};"#)),
+        problems(&in_program(r#"call writeln{line: "a", line: "b"};"#)),
         [
             problem("`line` is given more than once", r#"line: "a""#),
             problem("`line` is given more than once", r#"line: "b""#),
@@ -252,11 +308,11 @@ fn arguments_that_dont_fit() {
 #[test]
 fn modes_must_agree() {
     assert_eq!(
-        problems_with_builtins(&in_main(r#"call set{x: "a"};"#)),
+        problems_with_builtins(&in_program(r#"call set{x: "a"};"#)),
         [problem("`x` must be passed as `out`", r#"x: "a""#)]
     );
     assert_eq!(
-        problems(&in_main(r#"call writeln{out "a"};"#)),
+        problems(&in_program(r#"call writeln{out "a"};"#)),
         [
             problem(
                 "`writeln` doesn't change `line`, so pass it without `out`",
@@ -269,7 +325,7 @@ fn modes_must_agree() {
 
 #[test]
 fn only_changeable_variables_are_passed_to_be_changed_and_only_once() {
-    let src = format!("{MAIN}procedure p{{y: Text}} [ call set{{out x: y}}; ];");
+    let src = format!("{PROGRAM}procedure p{{y: Text}} [ call set{{out x: y}}; ];");
     assert_eq!(
         problems_with_builtins(&src),
         [problem(
@@ -278,7 +334,7 @@ fn only_changeable_variables_are_passed_to_be_changed_and_only_once() {
         )]
     );
 
-    let src = format!("{MAIN}procedure p{{out y: Text}} [ call two{{out a: y, out b: y}}; ];");
+    let src = format!("{PROGRAM}procedure p{{out y: Text}} [ call two{{out a: y, out b: y}}; ];");
     assert_eq!(
         problems_with_builtins(&src),
         [
@@ -296,10 +352,10 @@ fn only_changeable_variables_are_passed_to_be_changed_and_only_once() {
 
 #[test]
 fn overloads_are_told_apart_by_their_headings() {
-    let src = in_main(r#"call show{1}; call show{"a"};"#);
+    let src = in_program(r#"call show{1}; call show{"a"};"#);
     assert_eq!(problems_with_builtins(&src), []);
 
-    let src = in_main("call show{x: 1};");
+    let src = in_program("call show{x: 1};");
     assert_eq!(
         problems_with_builtins(&src),
         [problem(
@@ -309,7 +365,7 @@ fn overloads_are_told_apart_by_their_headings() {
     );
 
     let alike = format!("{PRELUDE}procedure show{{n: Integer}};\nprocedure show{{m: Integer}};\n");
-    let src = in_main("call show{1};");
+    let src = in_program("call show{1};");
     assert_eq!(
         found(check_with(&alike, &src), &src),
         [problem("this call could mean more than one `show`", "show")]
@@ -318,7 +374,7 @@ fn overloads_are_told_apart_by_their_headings() {
 
 #[test]
 fn syntax_errors_come_back_with_the_checkers_problems() {
-    let src = in_main(r#"call writelm{"x"}; call"#);
+    let src = in_program(r#"call writelm{"x"}; call"#);
     assert_eq!(
         problems(&src),
         [
@@ -341,7 +397,7 @@ fn calls_resolve_to_the_operator_they_call() {
     );
 
     let src = format!(
-        "{MAIN}procedure say{{line: Text}} [ ];\nprocedure hi{{}} [ call say{{line: \"hi\"}}; ];"
+        "{PROGRAM}procedure say{{line: Text}} [ ];\nprocedure hi{{}} [ call say{{line: \"hi\"}}; ];"
     );
     assert_eq!(
         check(&src).resolution(position(&src, "call say", "call ".len())),
@@ -355,7 +411,7 @@ fn calls_resolve_to_the_operator_they_call() {
 #[test]
 fn overloaded_calls_resolve_by_heading() {
     let prelude = test_prelude();
-    let src = in_main(r#"call show{1}; call show{"a"};"#);
+    let src = in_program(r#"call show{1}; call show{"a"};"#);
     let checked = check_with(&prelude, &src);
 
     assert_eq!(
@@ -376,14 +432,14 @@ fn overloaded_calls_resolve_by_heading() {
 
 #[test]
 fn calls_that_dont_resolve_have_no_resolution() {
-    let unknown = in_main(r#"call writelm{"x"};"#);
+    let unknown = in_program(r#"call writelm{"x"};"#);
     assert_eq!(
         check(&unknown).resolution(position(&unknown, "writelm", 0)),
         None
     );
 
     let alike = format!("{PRELUDE}procedure show{{n: Integer}};\nprocedure show{{m: Integer}};\n");
-    let src = in_main("call show{1};");
+    let src = in_program("call show{1};");
     assert_eq!(
         check_with(&alike, &src).resolution(position(&src, "show{1}", 0)),
         None
@@ -394,16 +450,17 @@ fn calls_that_dont_resolve_have_no_resolution() {
 fn names_that_look_alike_are_alike() {
     // The parameter is written with `é` as one character, the argument with `e` and a combining
     // accent; both are the same name.
-    let src = format!("{MAIN}procedure say{{caf\u{e9}: Text}} [ call writeln{{cafe\u{301}}}; ];");
+    let src =
+        format!("{PROGRAM}procedure say{{caf\u{e9}: Text}} [ call writeln{{cafe\u{301}}}; ];");
     assert_eq!(problems(&src), []);
 }
 
 #[test]
 fn integer_literals_must_fit_in_64_bits() {
-    let src = in_main("call show{9223372036854775807};");
+    let src = in_program("call show{9223372036854775807};");
     assert_eq!(problems_with_builtins(&src), []);
 
-    let src = in_main("call show{9223372036854775808};");
+    let src = in_program("call show{9223372036854775808};");
     assert_eq!(
         problems_with_builtins(&src),
         [problem(
@@ -416,7 +473,7 @@ fn integer_literals_must_fit_in_64_bits() {
 
 #[test]
 fn out_parameters_must_be_given_a_value() {
-    let src = format!("{MAIN}procedure give{{out y: Text}} [ ];");
+    let src = format!("{PROGRAM}procedure give{{out y: Text}} [ ];");
     assert_eq!(
         problems(&src),
         [problem(
@@ -426,14 +483,14 @@ fn out_parameters_must_be_given_a_value() {
     );
 
     // Passing it on as an `out` argument gives it a value.
-    let src = format!("{MAIN}procedure give{{out y: Text}} [ call set{{out x: y}}; ];");
+    let src = format!("{PROGRAM}procedure give{{out y: Text}} [ call set{{out x: y}}; ];");
     assert_eq!(problems_with_builtins(&src), []);
 }
 
 #[test]
 fn out_parameters_have_no_value_until_given_one() {
     let read_first = format!(
-        "{MAIN}procedure give{{out y: Text}} [ call writeln{{y}}; call set{{out x: y}}; ];"
+        "{PROGRAM}procedure give{{out y: Text}} [ call writeln{{y}}; call set{{out x: y}}; ];"
     );
     assert_eq!(
         problems_with_builtins(&read_first),
@@ -441,13 +498,13 @@ fn out_parameters_have_no_value_until_given_one() {
     );
 
     let read_after = format!(
-        "{MAIN}procedure give{{out y: Text}} [ call set{{out x: y}}; call writeln{{y}}; ];"
+        "{PROGRAM}procedure give{{out y: Text}} [ call set{{out x: y}}; call writeln{{y}}; ];"
     );
     assert_eq!(problems_with_builtins(&read_after), []);
 
     // The value arrives when the call returns, so the call's other arguments can't read it.
     let same_call =
-        format!("{MAIN}procedure give{{out y: Text}} [ call both{{out a: y, b: y}}; ];");
+        format!("{PROGRAM}procedure give{{out y: Text}} [ call both{{out a: y, b: y}}; ];");
     assert_eq!(
         problems_with_builtins(&same_call),
         [problem("`y` has no value yet here", "b: y")]
@@ -457,7 +514,7 @@ fn out_parameters_have_no_value_until_given_one() {
 #[test]
 fn each_argument_of_a_resolved_call_knows_its_parameter() {
     let src = format!(
-        "{MAIN}procedure two{{a: Text, b: Text}} [ ];\n\
+        "{PROGRAM}procedure two{{a: Text, b: Text}} [ ];\n\
          procedure p{{a: Text}} [ call two{{a, b: \"x\"}}; call writeln{{\"y\"}}; ];"
     );
     let checked = check(&src);
@@ -476,7 +533,7 @@ fn each_argument_of_a_resolved_call_knows_its_parameter() {
     );
 
     // An argument of a call that didn't resolve has no parameter.
-    let unknown = in_main(r#"call writelm{"x"};"#);
+    let unknown = in_program(r#"call writelm{"x"};"#);
     assert_eq!(
         check(&unknown).parameter(position(&unknown, "\"x\"", 0)),
         None

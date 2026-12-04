@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn diagnostics_come_from_the_checker_and_the_parser() {
-        let found = diagnostics("procedure main{} [\n    call wrïteln{\"x\"};\n    call\n];");
+        let found = diagnostics("program {} [\n    call wrïteln{\"x\"};\n    call\n];");
         let [unknown, unfinished] = &found[..] else {
             panic!("expected two diagnostics, got {found:?}");
         };

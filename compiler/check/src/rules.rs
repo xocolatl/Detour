@@ -7,13 +7,14 @@
 //!   all have definitions;
 //! - every type a heading names exists, and no two types share a name;
 //! - no heading names two parameters alike, and a function's parameters are all `const`;
-//! - the program has a `main`, which is a procedure without parameters;
+//! - the program has exactly one `program` declaration, with a body, and its heading asks only
+//!   for what the prelude's `program` says the runtime supplies, declared the same way;
 //! - every call names a procedure, and every variable an argument uses is in scope;
 //! - each call's arguments fit exactly one of the procedures with that name;
 //! - only a variable that may be changed is passed as `var` or `out`, and no variable is passed
 //!   that way twice in one call;
 //! - a variable has a value before it is read, and an `out` parameter has one before its
-//!   procedure returns;
+//!   procedure returns or the program ends;
 //! - every integer literal fits in an Integer.
 //!
 //! Besides the violations, the rules work out which operator each call resolves to, for the
@@ -49,7 +50,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     builtins(f, &mut found)?;
     types(f, &mut found)?;
     parameters(f, &mut found)?;
-    entry_point(f, &mut found)?;
+    program(f, &mut found)?;
     literals(f, &mut found)?;
     assignment(f, &mut found)?;
     let (calls, arguments) = calls(f, &mut found)?;
@@ -66,13 +67,13 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
 fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     let operators = in_program(
         &rename(
-            &project(&f.operators, &["operator", "name"])?,
-            "operator",
+            &project(&f.operators, &["routine", "name"])?,
+            "routine",
             "declaration",
         )?,
         f,
     )?;
-    let bodiless = and_not(&operators, &rename(&f.bodies, "operator", "declaration")?)?;
+    let bodiless = and_not(&operators, &rename(&f.bodies, "routine", "declaration")?)?;
     report(found, &bodiless, |row| {
         format!(
             "`{}` has no body; only the prelude declares built-in operators",
@@ -115,7 +116,7 @@ fn types(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 
 /// Headings that name two parameters alike, and functions with parameters they could change.
 fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let parameters = project(&f.parameters, &["operator", "parameter", "declaration"])?;
+    let parameters = project(&f.parameters, &["routine", "parameter", "declaration"])?;
     let others = rename(&parameters, "declaration", "other")?;
     let duplicates = project(
         &and_relconst(
@@ -134,7 +135,7 @@ fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     // A function sees its parameters only as values; changing them is for procedures.
     let functions = project(
         &and(&f.operators, &constant("kind", "function"))?,
-        &["operator"],
+        &["routine"],
     )?;
     let changeable = and_not(&f.parameters, &constant("mode", "const"))?;
     report(
@@ -151,28 +152,66 @@ fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     Ok(())
 }
 
-/// The program's `main`: there must be one, and it must be a procedure without parameters.
-fn entry_point(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let operators = rename(&f.operators, "operator", "declaration")?;
-    let main = in_program(&and(&operators, &constant("name", "main"))?, f)?;
-    if main.cardinality() == 0 {
+/// The program's `program` declaration: there must be exactly one, with a body, and its heading
+/// may ask only for what the prelude's `program` says the runtime supplies, declared exactly as
+/// there. The heading can leave out whatever the program doesn't use.
+fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    let declared = in_program(&rename(&f.programs, "routine", "declaration")?, f)?;
+    if declared.cardinality() == 0 {
         found.push(Diagnostic {
             span: 0..0,
-            message: "a program needs a procedure called `main`".to_owned(),
+            message: "a program needs a `program` declaration, which is where it starts".to_owned(),
         });
     }
 
-    report(found, &and(&main, &constant("kind", "function"))?, |_| {
-        "`main` must be a procedure".to_owned()
+    let ours = project(&declared, &["declaration"])?;
+    let several = more_than_one(&ours, "declaration", &["declaration"])?;
+    report(found, &and(&several, &f.declarations)?, |_| {
+        "there is more than one `program`".to_owned()
     });
 
-    let with_parameters = rename(
-        &project(&f.parameters, &["operator"])?,
-        "operator",
-        "declaration",
+    let bodiless = and_not(&declared, &rename(&f.bodies, "routine", "declaration")?)?;
+    report(found, &bodiless, |_| {
+        "this `program` has no body; only the prelude declares `program` without one".to_owned()
+    });
+
+    // What the program asks for, against what the prelude's `program` supplies.
+    let theirs = rename(&ours, "declaration", "routine")?;
+    let preludes = and_not(&f.programs, &theirs)?;
+    let supplied = rename_all(
+        &project(
+            &and(&f.parameters, &preludes)?,
+            &["parameter", "type", "mode"],
+        )?,
+        &[("type", "supplied_type"), ("mode", "supplied_mode")],
     )?;
-    report(found, &and(&main, &with_parameters)?, |_| {
-        "`main` doesn't take parameters".to_owned()
+    let asked = project(
+        &and(&f.parameters, &theirs)?,
+        &["parameter", "type", "mode", "declaration"],
+    )?;
+
+    let unknown = and_not(&asked, &project(&supplied, &["parameter"])?)?;
+    report(found, &in_program(&unknown, f)?, |row| {
+        format!("the runtime doesn't supply `{}`", row.text("parameter"))
+    });
+
+    let matched = and(&asked, &supplied)?;
+    let wrong_type = and_relconst(&matched, &Relconst::not_equal("type", "supplied_type"))?;
+    report(found, &in_program(&wrong_type, f)?, |row| {
+        format!(
+            "the runtime supplies `{}` as `{}`, not `{}`",
+            row.text("parameter"),
+            row.text("supplied_type"),
+            row.text("type")
+        )
+    });
+    let wrong_mode = and_relconst(&matched, &Relconst::not_equal("mode", "supplied_mode"))?;
+    report(found, &in_program(&wrong_mode, f)?, |row| {
+        format!(
+            "`{}` must be `{}`, as the runtime supplies it",
+            row.text("parameter"),
+            row.text("supplied_mode")
+        )
     });
 
     Ok(())
@@ -207,9 +246,9 @@ fn assignment(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     let out_parameters = rename_all(
         &project(
             &and(&f.parameters, &constant("mode", "out"))?,
-            &["operator", "parameter", "declaration"],
+            &["routine", "parameter", "declaration"],
         )?,
-        &[("operator", "caller"), ("parameter", "variable")],
+        &[("routine", "caller"), ("parameter", "variable")],
     )?;
 
     // Every argument that names one of its caller's `out` parameters, with its mode and step.
@@ -233,24 +272,33 @@ fn assignment(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         "assigned",
     )?;
 
-    // An `out` parameter of a procedure with a body that no step gives a value.
+    // An `out` parameter of a routine with a body that no step gives a value.
     let procedures = rename_all(
-        &project(&f.operators, &["operator", "name"])?,
-        &[("operator", "caller"), ("name", "procedure")],
+        &project(&f.operators, &["routine", "name"])?,
+        &[("routine", "caller"), ("name", "procedure")],
     )?;
-    let with_bodies = and(&out_parameters, &rename(&f.bodies, "operator", "caller")?)?;
-    let never = and_not(
-        &with_bodies,
-        &project(&assignments, &["caller", "variable"])?,
+    let with_bodies = and(&out_parameters, &rename(&f.bodies, "routine", "caller")?)?;
+    let never = and(
+        &and_not(
+            &with_bodies,
+            &project(&assignments, &["caller", "variable"])?,
+        )?,
+        &f.declarations,
     )?;
+    report(found, &and(&never, &procedures)?, |row| {
+        format!(
+            "`{}` must be given a value before `{}` returns",
+            row.text("variable"),
+            row.text("procedure")
+        )
+    });
     report(
         found,
-        &and(&and(&never, &procedures)?, &f.declarations)?,
+        &and(&never, &rename(&f.programs, "routine", "caller")?)?,
         |row| {
             format!(
-                "`{}` must be given a value before `{}` returns",
-                row.text("variable"),
-                row.text("procedure")
+                "`{}` must be given a value before the program ends",
+                row.text("variable")
             )
         },
     );
@@ -312,9 +360,9 @@ fn calls(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(Relation, Relation),
     let argument_calls = project(&f.arguments, &["argument", "call"])?;
     let callers = project(&f.calls, &["call", "caller"])?;
     let in_scope = rename_all(
-        &project(&f.parameters, &["operator", "parameter", "type", "mode"])?,
+        &project(&f.parameters, &["routine", "parameter", "type", "mode"])?,
         &[
-            ("operator", "caller"),
+            ("routine", "caller"),
             ("parameter", "variable"),
             ("mode", "variable_mode"),
         ],
@@ -333,15 +381,15 @@ fn calls(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(Relation, Relation),
     let candidates = and(
         &call_names,
         &rename_all(
-            &project(&procedures, &["operator", "name"])?,
-            &[("operator", "candidate"), ("name", "procedure")],
+            &project(&procedures, &["routine", "name"])?,
+            &[("routine", "candidate"), ("name", "procedure")],
         )?,
     )?;
     let pairs = project(&candidates, &["call", "candidate"])?;
     let candidate_parameters = rename_all(
-        &project(&f.parameters, &["operator", "parameter", "type", "mode"])?,
+        &project(&f.parameters, &["routine", "parameter", "type", "mode"])?,
         &[
-            ("operator", "candidate"),
+            ("routine", "candidate"),
             ("type", "parameter_type"),
             ("mode", "parameter_mode"),
         ],

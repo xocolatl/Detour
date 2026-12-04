@@ -28,6 +28,7 @@ pub struct File {
 pub enum Item {
     Type(TypeDeclaration),
     Operator(Operator),
+    Program(Program),
 }
 
 /// `type Name;`: a type with no definition, which is built in.
@@ -51,6 +52,20 @@ pub struct Operator {
     pub parameters: Vec<Parameter>,
     /// The type after `->`. Every function has one and no procedure does.
     pub result: Option<Name>,
+    pub body: Option<Block>,
+    pub span: Span,
+}
+
+/// `program {heading} [ ... ];`: where the program starts.
+///
+/// The runtime runs the body, supplying what the heading asks for, such as
+/// `var exit_code: Integer`. The program has no name, so it can't be called. The prelude's
+/// `program` has no body: its heading says what the runtime can supply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    /// The `program` keyword, which stands in for a name when the declaration is pointed at.
+    pub keyword: Span,
+    pub parameters: Vec<Parameter>,
     pub body: Option<Block>,
     pub span: Span,
 }

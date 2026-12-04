@@ -6,22 +6,22 @@
 //! exits; the parent checks what it wrote and how it ended.
 
 use std::env;
-use std::process::{self, Command, Output};
+use std::process::{self, Command, ExitCode, Output};
 
-use detour_runtime::{Text, fail, run, writeln};
+use detour_runtime::{Supplied, Text, fail, run, writeln};
 
 const CHILD: &str = "DETOUR_RUNTIME_TEST_PROGRAM";
 
 /// In the parent, runs `test` again as a child process and returns its output. In the child,
-/// runs `program` under the runtime and exits with the status it returns.
-fn as_program(test: &str, program: impl FnOnce()) -> Output {
+/// runs `program` under the runtime and ends the process with the status it returns.
+fn as_program(test: &str, program: impl FnOnce(&mut Supplied)) -> Output {
     if env::var_os(CHILD).is_some() {
+        // The test harness would end the process with its own status, so the child ends it
+        // itself. An `ExitCode` can't be looked inside, only compared, so it finds out which
+        // status it has that way.
         let status = run(program);
-        process::exit(if status == process::ExitCode::SUCCESS {
-            0
-        } else {
-            1
-        });
+        let code = (0..=u8::MAX).find(|&code| status == ExitCode::from(code));
+        process::exit(code.map_or(1, i32::from));
     }
 
     Command::new(env::current_exe().unwrap())
@@ -41,7 +41,7 @@ fn stderr(output: &Output) -> String {
 
 #[test]
 fn hello_world() {
-    let output = as_program("hello_world", || {
+    let output = as_program("hello_world", |_| {
         writeln(&Text::literal("Hello, world!"));
     });
 
@@ -51,7 +51,7 @@ fn hello_world() {
 
 #[test]
 fn an_error_halts_the_program() {
-    let output = as_program("an_error_halts_the_program", || {
+    let output = as_program("an_error_halts_the_program", |_| {
         writeln(&Text::literal("before"));
         fail("something went wrong");
     });
@@ -59,4 +59,34 @@ fn an_error_halts_the_program() {
     assert_eq!(output.status.code(), Some(1));
     assert!(stdout(&output).contains("before\n"));
     assert!(stderr(&output).contains("error: something went wrong\n"));
+}
+
+#[test]
+fn the_program_sets_its_exit_code() {
+    let output = as_program("the_program_sets_its_exit_code", |supplied| {
+        assert_eq!(supplied.exit_code, 0);
+        supplied.exit_code = 3;
+    });
+
+    assert_eq!(output.status.code(), Some(3));
+}
+
+#[test]
+fn a_negative_exit_code_is_an_error() {
+    let output = as_program("a_negative_exit_code_is_an_error", |supplied| {
+        supplied.exit_code = -1;
+    });
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("error: `exit_code` must be from 0 to 255, but is -1\n"));
+}
+
+#[test]
+fn an_exit_code_above_255_is_an_error() {
+    let output = as_program("an_exit_code_above_255_is_an_error", |supplied| {
+        supplied.exit_code = 256;
+    });
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("error: `exit_code` must be from 0 to 255, but is 256\n"));
 }

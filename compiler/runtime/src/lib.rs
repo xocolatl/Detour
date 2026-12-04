@@ -1,7 +1,8 @@
 //! The runtime every compiled Detour program links with.
 //!
 //! The compiler turns a program into Rust that calls into this crate: for the operators the
-//! prelude declares without a body, and for the entry point that starts the program. The
+//! prelude declares without a body, and to start the program, handing it what the prelude's
+//! `program` declaration says the runtime supplies (see [`run`]). The
 //! values a program works with are the relational engine's own (see [`Text`]), so they move
 //! between a program and its relations without being converted.
 //!
@@ -16,10 +17,21 @@ use std::process::{self, ExitCode};
 
 pub use detour_algebra::Text;
 
-/// Runs a program, given its `main` procedure, and returns the status the process should end
-/// with. The generated `main` function of every program is just a call to this.
-pub fn run(main: impl FnOnce()) -> ExitCode {
-    main();
+/// What the runtime supplies to a program: one field for each attribute of the heading of the
+/// prelude's `program` declaration. A program's own `program` takes whichever of them it asks
+/// for, in the way the prelude declares them.
+#[derive(Debug)]
+pub struct Supplied {
+    /// `var exit_code: Integer`: the status the process ends with.
+    pub exit_code: i64,
+}
+
+/// Runs a program, given its `program` declaration as a function of what the runtime supplies,
+/// and returns the status the process should end with. The generated `main` function of every
+/// program is just a call to this.
+pub fn run(program: impl FnOnce(&mut Supplied)) -> ExitCode {
+    let mut supplied = Supplied { exit_code: 0 };
+    program(&mut supplied);
 
     // Everything written so far must reach its destination before the program ends, and a
     // failure to deliver it is an error like any other.
@@ -27,7 +39,16 @@ pub fn run(main: impl FnOnce()) -> ExitCode {
         fail(&format!("couldn't write to standard output: {error}"));
     }
 
-    ExitCode::SUCCESS
+    // A process's exit status is a single byte. Integer is far wider, so a program can set an
+    // exit code that can't be one; until it can be given a type of its own, that is an error
+    // when the program ends.
+    match u8::try_from(supplied.exit_code) {
+        Ok(status) => ExitCode::from(status),
+        Err(_) => fail(&format!(
+            "`exit_code` must be from 0 to 255, but is {}",
+            supplied.exit_code
+        )),
+    }
 }
 
 /// `procedure writeln{line: Text}`: writes `line` to standard output, followed by a line break.

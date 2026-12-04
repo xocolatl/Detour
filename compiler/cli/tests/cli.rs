@@ -69,7 +69,7 @@ fn procedures_parameters_and_overloads() {
     // still build: they pass `var` and `out` parameters on.
     let file = program(
         "procedures.detour",
-        r#"procedure main{} [
+        r#"program {} [
     call twice{"hi"};
     call type{"t"};
     call show{"s"};
@@ -91,18 +91,29 @@ procedure give{out y: Text} [ call give{out y}; call writeln{y}; ];
 }
 
 #[test]
-fn problems_are_reported_with_their_positions() {
+fn the_program_gets_its_exit_code_from_the_runtime() {
+    // Nothing can change the exit code yet, but passing it on must build and keep it at 0.
     let file = program(
-        "mistake.detour",
-        "procedure main{} [ call writelm{\"x\"}; ];\n",
+        "exit-code.detour",
+        "program {var exit_code: Integer} [ call keep{var exit_code}; ];
+procedure keep{var code: Integer} [ ];
+",
     );
+
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+#[test]
+fn problems_are_reported_with_their_positions() {
+    let file = program("mistake.detour", "program {} [ call writelm{\"x\"}; ];\n");
 
     for command in ["check", "build", "run"] {
         let output = detour(&[command, &file]);
         assert_eq!(output.status.code(), Some(1), "{command}");
         assert_eq!(
             stderr(&output),
-            format!("{file}:1:25: error: there is no procedure named `writelm`\n"),
+            format!("{file}:1:19: error: there is no procedure named `writelm`\n"),
             "{command}"
         );
         assert_eq!(stdout(&output), "", "{command}");
