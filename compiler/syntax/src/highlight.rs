@@ -73,6 +73,19 @@ mod tests {
     }
 
     #[test]
+    fn comments_of_both_kinds() {
+        assert_eq!(
+            classes("/* a /* nested */\nnote */ type T; -- done"),
+            [
+                ("/* a /* nested */\nnote */", Comment),
+                ("type", Keyword),
+                ("T", Type),
+                ("-- done", Comment),
+            ]
+        );
+    }
+
+    #[test]
     fn unhandled_code_keeps_only_its_comments_and_literals() {
         assert_eq!(
             classes("type Square is Rectangle { constraint side = 1, }; -- later"),

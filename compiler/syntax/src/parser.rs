@@ -89,13 +89,24 @@ impl<'s> Parser<'s> {
         };
 
         // Deal first with what doesn't depend on the grammar. Comments and literals are
-        // highlighted wherever they are. A character that can't start a token is reported once
-        // and then left out, so that it doesn't also derail the parse around it.
+        // highlighted wherever they are. A character that can't start a token, or a `*/` that
+        // closes no comment, is reported once and then left out, so that it doesn't also
+        // derail the parse around it.
         for token in lex(src) {
             let span = token.span.clone();
             match token.kind {
                 TokenKind::Comment => {
                     parser.mark(&span, Highlight::Comment);
+                    continue;
+                }
+                TokenKind::UnterminatedComment => {
+                    parser.mark(&span, Highlight::Comment);
+                    let opening = span.start..span.start + "/*".len();
+                    parser.error(opening, "this comment has no closing `*/`".to_owned());
+                    continue;
+                }
+                TokenKind::UnmatchedCommentEnd => {
+                    parser.error(span, "this `*/` closes no comment".to_owned());
                     continue;
                 }
                 TokenKind::Unknown => {
@@ -955,6 +966,14 @@ mod tests {
         assert_eq!(
             problems(r#"procedure p{} [ call q{"a\q"}; ];"#),
             [problem(r"`\q` isn't an escape", r"\q")]
+        );
+        assert_eq!(
+            problems("type Text; /* /* nested */\ntype Integer;"),
+            [problem("this comment has no closing `*/`", "/*")]
+        );
+        assert_eq!(
+            problems("type Text; /* note */ */\ntype Integer;"),
+            [problem("this `*/` closes no comment", "*/")]
         );
         assert_eq!(
             problems("type Text; @"),

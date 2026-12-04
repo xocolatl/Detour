@@ -5,9 +5,15 @@
 //! can report it with an accurate position. Comments are kept as tokens because the editor
 //! needs to highlight them.
 //!
-//! No token spans more than one line. Comments and text literals stop at the end of their line
-//! even when unterminated, which keeps one bad line from swallowing the rest of the file and
-//! lets the language server report positions line by line.
+//! Only block comments can span lines. A block comment runs from `/*` to its matching `*/`, and
+//! block comments nest, so each `/*` inside one needs a `*/` of its own; an unclosed block
+//! comment runs to the end of the text. Line comments, from `--`, and text literals stop at the
+//! end of their line, even when a literal is unterminated, so that one bad line doesn't swallow
+//! the rest of the file.
+//!
+//! A `*/` outside any comment is a token of its own, so that closing one comment too many can
+//! be reported as such. The exception is `*/*`, which is a `*` followed by a comment, as in
+//! `x*/*note*/y`.
 //!
 //! Keywords are contextual, so the lexer doesn't recognise them: every name, keyword or not,
 //! is a [`TokenKind::Word`]. Words follow Unicode's identifier syntax (UAX #31): a character
@@ -29,8 +35,12 @@ pub enum TokenKind {
     Text,
     /// A text literal with no closing quote before the end of the line.
     UnterminatedText,
-    /// From `--` to the end of the line.
+    /// From `--` to the end of the line, or from `/*` to its matching `*/`.
     Comment,
+    /// A block comment with no matching `*/`, which runs to the end of the text.
+    UnterminatedComment,
+    /// A `*/` outside any comment.
+    UnmatchedCommentEnd,
     /// Punctuation or an operator, such as `{`, `:=` or `<>`.
     Symbol,
     /// A character that can't start any token.
@@ -58,14 +68,26 @@ pub fn lex(src: &str) -> Vec<Token> {
         let start = pos;
         let rest = &src[pos..];
 
-        // The first character decides what kind of token this is. `--` is checked before the
-        // symbols, so that it always starts a comment rather than being read as two minuses.
+        // The first character decides what kind of token this is. `--` and `/*` are checked
+        // before the symbols, so that they always start comments rather than being read as
+        // symbols.
         let kind = if c.is_whitespace() {
             pos += c.len_utf8();
             continue;
         } else if rest.starts_with("--") {
             pos += rest.find(['\n', '\r']).unwrap_or(rest.len());
             TokenKind::Comment
+        } else if rest.starts_with("/*") {
+            let (len, closed) = block_comment_len(rest);
+            pos += len;
+            if closed {
+                TokenKind::Comment
+            } else {
+                TokenKind::UnterminatedComment
+            }
+        } else if rest.starts_with("*/") && !rest.starts_with("*/*") {
+            pos += "*/".len();
+            TokenKind::UnmatchedCommentEnd
         } else if is_xid_start(c) || c == '_' {
             pos += len_while(rest, is_xid_continue);
             TokenKind::Word
@@ -110,6 +132,38 @@ pub fn lex(src: &str) -> Vec<Token> {
 /// The length in bytes of the start of `s` whose characters all satisfy `pred`.
 fn len_while(s: &str, pred: impl Fn(char) -> bool) -> usize {
     s.find(|c| !pred(c)).unwrap_or(s.len())
+}
+
+/// The length of the block comment at the start of `rest`, and whether it is closed.
+///
+/// `rest` must begin with `/*`. Each `/*` opens a comment and each `*/` closes the innermost
+/// open one, so the comment ends at the `*/` that closes the first `/*`. The `*` of a `/*` can't
+/// also be part of a `*/`: `/*/` opens a comment without closing it.
+fn block_comment_len(rest: &str) -> (usize, bool) {
+    // Both delimiters are ASCII, and no byte of a longer UTF-8 character is, so scanning bytes
+    // finds them exactly, and the comment always ends on a character boundary.
+    let bytes = rest.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        match &bytes[i..] {
+            [b'/', b'*', ..] => {
+                depth += 1;
+                i += 2;
+            }
+            [b'*', b'/', ..] => {
+                depth -= 1;
+                i += 2;
+                if depth == 0 {
+                    return (i, true);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+
+    // The text ended inside the comment.
+    (rest.len(), false)
 }
 
 /// The length of the text literal at the start of `rest`, and whether it has a closing quote.
@@ -175,6 +229,41 @@ mod tests {
             kinds("a -- note\r\nb"),
             [(Word, "a"), (Comment, "-- note"), (Word, "b")]
         );
+    }
+
+    #[test]
+    fn block_comments_nest_and_may_span_lines() {
+        assert_eq!(
+            kinds("a/*b*/c"),
+            [(Word, "a"), (Comment, "/*b*/"), (Word, "c")]
+        );
+        assert_eq!(kinds("/**/"), [(Comment, "/**/")]);
+        assert_eq!(
+            kinds("/* one\n/* two */\nstill one */ x"),
+            [(Comment, "/* one\n/* two */\nstill one */"), (Word, "x")]
+        );
+
+        // An unclosed comment runs to the end, and the `*` that opens one can't also close it.
+        assert_eq!(kinds("/* /* */ x"), [(UnterminatedComment, "/* /* */ x")]);
+        assert_eq!(kinds("/*/ x"), [(UnterminatedComment, "/*/ x")]);
+
+        // A `*/` outside a comment closes nothing, unless its `/` opens a comment.
+        assert_eq!(
+            kinds("/* a */ */ x"),
+            [
+                (Comment, "/* a */"),
+                (UnmatchedCommentEnd, "*/"),
+                (Word, "x")
+            ]
+        );
+        assert_eq!(
+            kinds("x*/*c*/y"),
+            [(Word, "x"), (Symbol, "*"), (Comment, "/*c*/"), (Word, "y")]
+        );
+
+        // A line comment hides a `/*`, and a block comment hides a `--`.
+        assert_eq!(kinds("-- /*\nx"), [(Comment, "-- /*"), (Word, "x")]);
+        assert_eq!(kinds("/* -- */ x"), [(Comment, "/* -- */"), (Word, "x")]);
     }
 
     #[test]

@@ -16,6 +16,7 @@ use std::error::Error;
 use std::fs;
 
 use detour_check::{PRELUDE_PATH, check, check_prelude};
+use detour_syntax::ast::Span;
 use detour_syntax::highlight::{Highlight, highlight};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
 use lsp_types::notification::{
@@ -211,26 +212,29 @@ fn is_prelude(uri: &Uri) -> bool {
 ///
 /// The protocol gives each token's position relative to the token before it: a change of line,
 /// then a column that is relative to the previous token's column when both are on the same
-/// line. The encoding assumes no token spans lines, which the lexer guarantees.
+/// line. A token can't span lines, so a block comment that does is sent as one token for each
+/// line it is on.
 pub fn semantic_tokens(text: &str) -> Vec<SemanticToken> {
     let lines = LineIndex::new(text);
 
     let mut result = Vec::new();
     let mut previous = Position::new(0, 0);
     for (span, class) in highlight(text) {
-        let start = lines.position(span.start);
-        result.push(SemanticToken {
-            delta_line: start.line - previous.line,
-            delta_start: if start.line == previous.line {
-                start.character - previous.character
-            } else {
-                start.character
-            },
-            length: utf16_len(&text[span]),
-            token_type: Highlight::ALL.iter().position(|&h| h == class).unwrap() as u32,
-            token_modifiers_bitset: 0,
-        });
-        previous = start;
+        for piece in lines.split(span) {
+            let start = lines.position(piece.start);
+            result.push(SemanticToken {
+                delta_line: start.line - previous.line,
+                delta_start: if start.line == previous.line {
+                    start.character - previous.character
+                } else {
+                    start.character
+                },
+                length: utf16_len(&text[piece]),
+                token_type: Highlight::ALL.iter().position(|&h| h == class).unwrap() as u32,
+                token_modifiers_bitset: 0,
+            });
+            previous = start;
+        }
     }
 
     result
@@ -259,10 +263,32 @@ impl<'t> LineIndex<'t> {
     }
 
     fn position(&self, offset: usize) -> Position {
-        let line = self.starts.partition_point(|&start| start <= offset) - 1;
+        let line = self.line(offset);
         let column = utf16_len(&self.text[self.starts[line]..offset]);
 
         Position::new(line as u32, column)
+    }
+
+    /// The line that the byte at `offset` is on, counting from 0.
+    fn line(&self, offset: usize) -> usize {
+        self.starts.partition_point(|&start| start <= offset) - 1
+    }
+
+    /// The parts of `span` on each line it touches, without the line breaks. Empty parts, such
+    /// as a blank line inside a comment, are left out.
+    fn split(&self, span: Span) -> Vec<Span> {
+        (self.line(span.start)..=self.line(span.end))
+            .filter_map(|line| {
+                // A line ends where the next one starts, less the line break.
+                let end = match self.starts.get(line + 1) {
+                    Some(&next) if self.text[..next].ends_with("\r\n") => next - 2,
+                    Some(&next) => next - 1,
+                    None => self.text.len(),
+                };
+                let part = self.starts[line].max(span.start)..end.min(span.end);
+                (!part.is_empty()).then_some(part)
+            })
+            .collect()
     }
 }
 
@@ -307,6 +333,14 @@ mod tests {
     fn columns_count_utf16_code_units() {
         // é is one UTF-16 unit and 😀 is two, so the literal is 5 units long.
         assert_eq!(positions("\"é😀\" 1"), [(0, 0, 5), (0, 6, 1)]);
+    }
+
+    #[test]
+    fn a_comment_across_lines_is_a_token_per_line() {
+        assert_eq!(
+            positions("/* 1\r\n\n 2 */ 3"),
+            [(0, 0, 4), (2, 0, 5), (0, 6, 1)]
+        );
     }
 
     #[test]
