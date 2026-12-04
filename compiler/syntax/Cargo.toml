@@ -1,0 +1,8 @@
+[package]
+name = "detour-syntax"
+version = "0.1.0"
+edition.workspace = true
+description = "Lexing and highlighting of Detour source text"
+publish = false
+
+[dependencies]
