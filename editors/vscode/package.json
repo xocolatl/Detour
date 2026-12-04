@@ -1,0 +1,50 @@
+{
+  "name": "detour",
+  "displayName": "Detour",
+  "description": "Language support for Detour, backed by the Detour language server",
+  "version": "0.0.1",
+  "publisher": "toylangs",
+  "private": true,
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "detour",
+        "aliases": [
+          "Detour"
+        ],
+        "extensions": [
+          ".detour"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "configuration": {
+      "title": "Detour",
+      "properties": {
+        "detour.server.path": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `detour-language-server` executable. When empty, the debug build in this repository's `compiler/target` directory is used if it exists, and otherwise `detour-language-server` is looked up on the `PATH`."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[detour]": {
+        "editor.semanticHighlighting.enabled": true
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "11.0.0"
+  },
+  "overrides": {
+    "minimatch": "11.0.9"
+  }
+}
