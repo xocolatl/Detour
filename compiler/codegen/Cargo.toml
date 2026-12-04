@@ -1,0 +1,10 @@
+[package]
+name = "detour-codegen"
+version = "0.1.0"
+edition.workspace = true
+description = "Generates Rust from checked Detour programs"
+publish = false
+
+[dependencies]
+detour-check = { path = "../check" }
+detour-syntax = { path = "../syntax" }

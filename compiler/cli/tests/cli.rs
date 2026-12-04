@@ -1,0 +1,136 @@
+//! Runs the `detour` command the way a programmer would, on real programs.
+//!
+//! Building runs Cargo on the generated crates, so these tests are slower than the others. They
+//! share one cache in Cargo's directory for test files, so the runtime is compiled only once.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+const HELLO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/hello.detour");
+
+fn detour(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_detour"))
+        .args(args)
+        .env("DETOUR_CACHE", scratch().join("cache"))
+        .output()
+        .unwrap()
+}
+
+/// A directory for this test run's files.
+fn scratch() -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("detour")
+}
+
+/// Writes `source` to a file named `name` in the scratch directory and returns its path.
+fn program(name: &str, source: &str) -> String {
+    let path = scratch().join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, source).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn hello_world_runs() {
+    let output = detour(&["run", HELLO]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "Hello, world!\n");
+}
+
+#[test]
+fn hello_world_runs_as_a_release_build() {
+    let output = detour(&["run", "--release", HELLO]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "Hello, world!\n");
+}
+
+#[test]
+fn build_writes_an_executable() {
+    let executable = scratch().join("hello-built");
+    let output = detour(&["build", "-o", executable.to_str().unwrap(), HELLO]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let run = Command::new(&executable).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(stdout(&run), "Hello, world!\n");
+}
+
+#[test]
+fn procedures_parameters_and_overloads() {
+    // `keep` and `give` are never called, since running them would never end, but they must
+    // still build: they pass `var` and `out` parameters on.
+    let file = program(
+        "procedures.detour",
+        r#"procedure main{} [
+    call twice{"hi"};
+    call type{"t"};
+    call show{"s"};
+    call show{1};
+];
+procedure say{line: Text} [ call writeln{line}; ];
+procedure twice{line: Text} [ call say{line}; call say{line: line}; ];
+procedure type{t: Text} [ call writeln{t}; ];
+procedure show{n: Integer} [ ];
+procedure show{t: Text} [ call writeln{t}; ];
+procedure keep{var v: Text} [ call writeln{v}; call keep{var v}; ];
+procedure give{out y: Text} [ call give{out y}; call writeln{y}; ];
+"#,
+    );
+
+    let output = detour(&["run", &file]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "hi\nhi\nt\ns\n");
+}
+
+#[test]
+fn problems_are_reported_with_their_positions() {
+    let file = program(
+        "mistake.detour",
+        "procedure main{} [ call writelm{\"x\"}; ];\n",
+    );
+
+    for command in ["check", "build", "run"] {
+        let output = detour(&[command, &file]);
+        assert_eq!(output.status.code(), Some(1), "{command}");
+        assert_eq!(
+            stderr(&output),
+            format!("{file}:1:25: error: there is no procedure named `writelm`\n"),
+            "{command}"
+        );
+        assert_eq!(stdout(&output), "", "{command}");
+    }
+    assert!(!scratch().join("mistake").exists());
+}
+
+#[test]
+fn a_correct_program_checks_quietly() {
+    let output = detour(&["check", HELLO]);
+    assert!(output.status.success());
+    assert_eq!(stderr(&output), "");
+}
+
+#[test]
+fn misuse_is_reported() {
+    for args in [
+        &[][..],
+        &["check"],
+        &["frobnicate", HELLO],
+        &["check", "--release", HELLO],
+    ] {
+        let output = detour(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(stderr(&output).starts_with("detour: usage:"), "{args:?}");
+    }
+
+    let output = detour(&["check", "no-such-file.detour"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).starts_with("detour: couldn't read no-such-file.detour"));
+}

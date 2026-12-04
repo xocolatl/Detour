@@ -1,0 +1,10 @@
+[package]
+name = "detour"
+version = "0.1.0"
+edition.workspace = true
+description = "The detour command: checks, builds and runs Detour programs"
+publish = false
+
+[dependencies]
+detour-check = { path = "../check" }
+detour-codegen = { path = "../codegen" }
