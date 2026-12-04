@@ -274,7 +274,7 @@ impl<'s> Parser<'s> {
                 None
             }
             _ => {
-                self.expected("a type, function or procedure declaration");
+                self.expected("a type, function, or procedure declaration");
                 None
             }
         }

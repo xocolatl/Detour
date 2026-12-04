@@ -1,12 +1,12 @@
 //! The facts the checker reasons about, gathered from the syntax trees into relations.
 //!
-//! Every declaration, call and argument is given a number that identifies it, unique across
+//! Every declaration, call, and argument is given a number that identifies it, unique across
 //! the prelude and the program. Where something is in the source is kept apart from what it
 //! is: positions live in relations of their own, keyed by those numbers, so that the rules can
 //! join facts freely without positions getting in the way, and join the positions back in only
 //! to report a violation.
 //!
-//! Only the program is gathered for the facts the rules check, namely its bodies, calls and the
+//! Only the program is gathered for the facts the rules check, namely its bodies, calls, and the
 //! types its headings use. The prelude is trusted, and a problem in it couldn't be reported
 //! against the program's text anyway; its own tests make sure it is sound.
 //!
@@ -28,9 +28,9 @@ pub(crate) struct Facts {
     /// `"procedure"`, and `operator` is the operator's declaration number.
     pub operators: Relation,
     /// `{operator, parameter, type, mode, declaration}`: every parameter of every heading.
-    /// `mode` is `"const"`, `"var"` or `"out"`.
+    /// `mode` is `"const"`, `"var"`, or `"out"`.
     pub parameters: Relation,
-    /// `{declaration, file, start, end}`: where each type, operator and parameter is
+    /// `{declaration, file, start, end}`: where each type, operator, and parameter is
     /// declared, as the span of its name.
     pub declarations: Relation,
     /// `{use, type}`: every type named in one of the program's headings.

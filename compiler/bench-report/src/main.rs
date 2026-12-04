@@ -102,7 +102,7 @@ fn report(home: &Path, baselines: &[String], threshold: f64) -> io::Result<Strin
     Ok(render(baselines, &runs, &results, threshold))
 }
 
-/// Reads commits.log, one tab-separated line per run: baseline, date, rustc version, CPU and
+/// Reads commits.log, one tab-separated line per run: baseline, date, rustc version, CPU, and
 /// commit subject. A missing log just means no run descriptions. When a commit was benchmarked
 /// more than once, its last line wins.
 fn read_runs(path: &Path) -> io::Result<HashMap<String, Run>> {
@@ -130,7 +130,7 @@ fn read_runs(path: &Path) -> io::Result<HashMap<String, Run>> {
 
 /// Reads every benchmark result saved under `baseline`, keyed by the benchmark's full id.
 ///
-/// Criterion keeps each benchmark in a directory of its own, nested by group, function and
+/// Criterion keeps each benchmark in a directory of its own, nested by group, function, and
 /// input, and each saved run in a subdirectory named after its baseline. A run's directory
 /// holds benchmark.json, which names the benchmark, and estimates.json, which holds the
 /// statistics.

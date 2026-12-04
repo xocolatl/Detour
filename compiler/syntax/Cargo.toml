@@ -2,7 +2,7 @@
 name = "detour-syntax"
 version = "0.1.0"
 edition.workspace = true
-description = "Lexing, parsing and highlighting of Detour source text"
+description = "Lexing, parsing, and highlighting of Detour source text"
 publish = false
 
 [dependencies]

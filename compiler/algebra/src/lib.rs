@@ -9,7 +9,7 @@
 //! their layouts.
 //!
 //! The operators follow Algebra A from *The Third Manifesto*, Appendix A: [`and`], [`or`],
-//! [`not`], [`rename`], [`remove`], [`compose`] and [`tclose`], plus [`and_not`], the finite
+//! [`not`], [`rename`], [`remove`], [`compose`], and [`tclose`], plus [`and_not`], the finite
 //! form of `a ◄AND► (◄NOT► b)`. Restriction and extension are ◄AND► with a [`Relconst`], a
 //! relation that stands for an operator: see [`and_relconst`] and [`and_not_relconst`].
 

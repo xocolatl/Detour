@@ -25,7 +25,7 @@
 #
 # Results go to compiler/benchmarks, as criterion baselines named after the first 12
 # characters of each commit's hash. commits.log there records, for every commit benchmarked,
-# the date, rustc version, CPU and commit subject, since results are comparable only from the
+# the date, rustc version, CPU, and commit subject, since results are comparable only from the
 # same machine and compiler. A commit counts as benchmarked once it has a line in that log, so
 # a run that is interrupted carries on where it stopped. Each commit's benchmark output goes
 # to runs/<commit>.log and the report to reports/<date>.md, and the report is also printed.

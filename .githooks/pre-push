@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Formatting, lints and tests for every commit being pushed.
+# Formatting, lints, and tests for every commit being pushed.
 #
 # Git passes one line per ref being pushed on stdin:
 #

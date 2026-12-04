@@ -1,7 +1,7 @@
 //! The operators of Algebra A, over finite relations.
 //!
 //! Algebra A (*The Third Manifesto*, Appendix A) needs only ◄AND►, ◄OR►, ◄NOT►, ◄RENAME►,
-//! ◄REMOVE►, ◄COMPOSE► and ◄TCLOSE►. Restriction, extension and summarization are all special
+//! ◄REMOVE►, ◄COMPOSE►, and ◄TCLOSE►. Restriction, extension, and summarization are all special
 //! cases of ◄AND►, with relations that stand for operators. Those relations live in the
 //! relconst module, which so far covers comparisons; summarization isn't supported yet.
 //!

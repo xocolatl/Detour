@@ -20,7 +20,7 @@
 //! types have finitely many values, so that every value can be tried; otherwise it is an
 //! [`Error::Infinite`].
 //!
-//! So far the relconsts are the comparisons `=`, `<>`, `<`, `<=`, `>` and `>=`. The orderings
+//! So far the relconsts are the comparisons `=`, `<>`, `<`, `<=`, `>`, and `>=`. The orderings
 //! compare values of a type in the order they sort in: integers by number, text by its
 //! characters, and `false` before `true`. Arithmetic, such as Algebra A's `PLUS{x, y, z}`,
 //! comes later.

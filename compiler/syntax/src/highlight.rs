@@ -1,7 +1,7 @@
 //! Classifying tokens for syntax highlighting.
 //!
 //! Highlighting comes from the parser, which knows the role of every word it understands:
-//! whether it is a keyword in that position, or names a type, an operator, a parameter or a
+//! whether it is a keyword in that position, or names a type, an operator, a parameter, or a
 //! variable. Detour's keywords are contextual, so the same word can be a keyword in one place
 //! and a name in another, and only the parser can tell which. Comments and literals are
 //! highlighted wherever they appear.
@@ -40,7 +40,7 @@ impl Highlight {
 
 /// The highlighted tokens of `src`, in source order, as byte ranges.
 ///
-/// Punctuation, operators and the words of code the parser doesn't handle yet aren't
+/// Punctuation, operators, and the words of code the parser doesn't handle yet aren't
 /// highlighted, so the ranges don't cover the whole text.
 pub fn highlight(src: &str) -> Vec<(Range<usize>, Highlight)> {
     parse(src).highlights

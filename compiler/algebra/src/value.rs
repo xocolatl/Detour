@@ -106,7 +106,7 @@ impl fmt::Display for Value {
 /// Text written as a literal in a program is used where it is, without being copied, so a
 /// literal costs nothing at run time. Any other text is shared through a reference count. Either
 /// way, copying a `Text` never copies its characters. Which form a value takes never shows:
-/// comparing, ordering and hashing go by the characters alone.
+/// comparing, ordering, and hashing go by the characters alone.
 #[derive(Clone)]
 pub struct Text(Form);
 

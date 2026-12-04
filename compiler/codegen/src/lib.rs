@@ -11,7 +11,7 @@
 //! and `::core::primitive::i64`, so no Detour name can hide them.
 //!
 //! Names. A procedure keeps its Detour name, unless the program has several procedures of that
-//! name: overloads become `__show_1`, `__show_2` and so on, in the order they are declared.
+//! name: overloads become `__show_1`, `__show_2`, and so on, in the order they are declared.
 //! Detour names can't start with `__`, so made-up names never clash with real ones. A Detour
 //! name that is a Rust keyword becomes a raw identifier, such as `r#type`, except for the
 //! keywords that can't be raw (`self`, `Self`, `super`, `crate`), which go into the `__`

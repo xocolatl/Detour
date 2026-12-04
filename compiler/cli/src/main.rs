@@ -1,4 +1,4 @@
-//! The `detour` command: checks, builds and runs Detour programs.
+//! The `detour` command: checks, builds, and runs Detour programs.
 //!
 //! ```text
 //! detour check <file>                         report the program's problems
