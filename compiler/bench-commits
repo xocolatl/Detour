@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+#
+# Benchmarks a series of commits and reports how performance changed from each to the next.
+#
+# Usage: compiler/bench-commits [<revision range>]
+#
+# With no range, it benchmarks every commit on the current branch since the most recent one
+# that already has results, and reports from that commit onwards, so running it each night
+# measures the day's work against where it started. With a range, such as main~10..main, it
+# reports on every commit in the range, benchmarking any that have no results yet.
+#
+# Each commit is checked out into a scratch worktree under compiler/target and benchmarked
+# there, so the working tree is never touched and can keep changing while this runs. The
+# worktree keeps its own build directory between runs, so cargo only rebuilds what changed.
+# Its name ends in .noindex, which keeps Spotlight from indexing the fresh build files while
+# the benchmarks run; that indexing once slowed a whole run by up to 30%.
+#
+# Runs here are meant to happen overnight, so they measure for longer than the quick settings
+# in the benchmark file: 3 seconds of warm-up and 5 of measurement per benchmark, over 50
+# samples. That makes each median steadier and a one-off disturbance less likely to show,
+# at the cost of roughly 7 minutes per commit.
+#
+# The report flags a change only when it is at least 10% and beyond each run's own noise; see
+# bench-report for why.
+#
+# Results go to compiler/benchmarks, as criterion baselines named after the first 12
+# characters of each commit's hash. commits.log there records, for every commit benchmarked,
+# the date, rustc version, CPU and commit subject, since results are comparable only from the
+# same machine and compiler. A commit counts as benchmarked once it has a line in that log, so
+# a run that is interrupted carries on where it stopped. Each commit's benchmark output goes
+# to runs/<commit>.log and the report to reports/<date>.md, and the report is also printed.
+#
+# On macOS the run keeps the machine awake until it finishes.
+
+set -euo pipefail
+
+if command -v caffeinate >/dev/null && [ -z "${DETOUR_BENCH_AWAKE:-}" ]; then
+    DETOUR_BENCH_AWAKE=1 exec caffeinate -i "$0" "$@"
+fi
+
+root=$(git rev-parse --show-toplevel)
+home="$root/compiler/benchmarks"
+scratch="$root/compiler/target/bench-commits.noindex"
+log="$home/commits.log"
+mkdir -p "$home/runs" "$home/reports"
+touch "$log"
+
+rustc_version=$(rustc -V)
+cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || uname -m)
+
+benchmarked() {
+    grep -q "^$1	" "$log"
+}
+
+has_benchmarks() {
+    git cat-file -e "$1:compiler/algebra/benches/algebra.rs" 2>/dev/null
+}
+
+# Checks out the given commit in the scratch worktree, creating the worktree if needed.
+# `cargo clean` deletes the directory without telling git, so first forget any worktrees that
+# have gone missing.
+checkout() {
+    git worktree prune
+    if [ -e "$scratch/.git" ]; then
+        git -C "$scratch" checkout --quiet --force --detach "$1"
+    else
+        rm -rf "$scratch"
+        git worktree add --quiet --detach "$scratch" "$1"
+    fi
+}
+
+# Choose the commits, oldest first. Without a range, walk back from HEAD to the most recent
+# commit with results, which is kept as the starting point of the report.
+commits=()
+if [ $# -gt 0 ]; then
+    while read -r sha; do
+        commits+=("$sha")
+    done < <(git rev-list --reverse --first-parent "$1")
+else
+    while read -r sha; do
+        commits=("$sha" ${commits[@]+"${commits[@]}"})
+        if benchmarked "${sha:0:12}"; then
+            break
+        fi
+    done < <(git rev-list --first-parent HEAD)
+fi
+
+reported=()
+failed=0
+for sha in ${commits[@]+"${commits[@]}"}; do
+    name=${sha:0:12}
+    subject=$(git log -1 --format=%s "$sha" | tr '\t' ' ')
+
+    if ! has_benchmarks "$sha"; then
+        continue
+    fi
+    if benchmarked "$name"; then
+        reported+=("$name")
+        continue
+    fi
+
+    echo "bench-commits: benchmarking $name $subject" >&2
+    checkout "$sha"
+
+    # Build first, as a separate step, so that compiling never overlaps the measurements.
+    # The baseline is named after the commit. Criterion compares a run only with an earlier
+    # run of the same name, so this saves the results without comparing them; the report does
+    # the comparing.
+    if (
+        cd "$scratch/compiler"
+        export CRITERION_HOME="$home"
+        cargo bench --locked -p detour-algebra --bench algebra --no-run &&
+            cargo bench --locked -p detour-algebra --bench algebra -- --save-baseline "$name" \
+                --warm-up-time 3 --measurement-time 5 --sample-size 50
+    ) >"$home/runs/$name.log" 2>&1; then
+        printf '%s\t%s\t%s\t%s\t%s\n' \
+            "$name" "$(date '+%Y-%m-%d %H:%M')" "$rustc_version" "$cpu" "$subject" >>"$log"
+        reported+=("$name")
+    else
+        echo "bench-commits: $name failed; see $home/runs/$name.log" >&2
+        failed=1
+    fi
+done
+
+if [ ${#reported[@]} -eq 0 ]; then
+    echo "bench-commits: no commits with benchmarks to report on" >&2
+    exit "$failed"
+fi
+
+report="$home/reports/$(date '+%Y-%m-%d-%H%M').md"
+cargo run --quiet --manifest-path "$root/compiler/Cargo.toml" -p detour-bench-report -- \
+    "$home" "${reported[@]}" >"$report"
+cat "$report"
+echo "bench-commits: report saved to $report" >&2
+
+exit "$failed"

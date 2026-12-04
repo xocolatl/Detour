@@ -1,0 +1,9 @@
+[package]
+name = "detour-bench-report"
+version = "0.1.0"
+edition.workspace = true
+description = "Reports how benchmark results changed across a series of commits"
+publish = false
+
+[dependencies]
+serde_json = "1"

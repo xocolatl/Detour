@@ -180,6 +180,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "detour-bench-report"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "detour-language-server"
 version = "0.1.0"
 dependencies = [

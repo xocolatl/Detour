@@ -9,13 +9,15 @@
 //! Building the inputs is never timed.
 //!
 //! Results are kept in compiler/benchmarks (set by .cargo/config.toml), outside the target
-//! directory, so they survive `cargo clean`. To track performance across commits:
+//! directory, so they survive `cargo clean`.
+//!
+//! To benchmark every commit in a range and get a report of what each one changed, run
+//! compiler/bench-commits; it is meant to be left running overnight. For quick checks while
+//! working:
 //!
 //!     cargo bench -p detour-algebra                        # compare with the previous run
 //!     cargo bench -p detour-algebra -- --save-baseline X   # keep this run as baseline X
 //!     cargo bench -p detour-algebra -- --baseline X        # compare a new run with X
-//!     cargo bench -p detour-algebra -- --load-baseline Y --baseline X
-//!                                                          # compare Y with X, no re-run
 
 use std::hint::black_box;
 use std::time::Duration;
@@ -288,8 +290,8 @@ fn closures(c: &mut Criterion) {
     group.finish();
 }
 
-/// Short warm-up and measurement times keep a full run to a few minutes, which matters more
-/// for tracking every change than squeezing out the last bit of precision.
+/// Short warm-up and measurement times keep an interactive run to a few minutes. Command-line
+/// options override these, which is how compiler/bench-commits measures for longer overnight.
 fn config() -> Criterion {
     Criterion::default()
         .warm_up_time(Duration::from_secs(1))
