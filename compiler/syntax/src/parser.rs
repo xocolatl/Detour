@@ -498,35 +498,33 @@ impl<'s> Parser<'s> {
     }
 
     /// What a text literal stands for: the text between its quotes, with each escape replaced
-    /// by the character it stands for. `closed` says whether the literal has its closing quote.
-    /// The only escapes so far are `\"` and `\\`.
+    /// by the character it stands for (see [`decode_escape`]). `closed` says whether the literal
+    /// has its closing quote. An invalid escape is reported and kept as written.
     fn text_value(&mut self, span: &Span, closed: bool) -> String {
         let src = self.src;
         let inner_start = span.start + 1;
         let inner_end = if closed { span.end - 1 } else { span.end };
+        let inner = &src[inner_start..inner_end];
 
-        let mut value = String::with_capacity(inner_end - inner_start);
-        let mut chars = src[inner_start..inner_end].char_indices();
-        while let Some((i, c)) = chars.next() {
-            if c != '\\' {
-                value.push(c);
-                continue;
-            }
+        let mut value = String::with_capacity(inner.len());
+        let mut rest = inner;
+        while let Some(backslash) = rest.find('\\') {
+            value.push_str(&rest[..backslash]);
 
-            match chars.next() {
-                Some((_, escaped @ ('"' | '\\'))) => value.push(escaped),
-                Some((j, other)) => {
-                    let escape = inner_start + i..inner_start + j + other.len_utf8();
-                    let message =
-                        format!("`\\{other}` isn't an escape; only `\\\"` and `\\\\` are");
-                    self.error(escape, message);
-                    value.push('\\');
-                    value.push(other);
+            let escape = &rest[backslash..];
+            let at = inner_start + (inner.len() - rest.len()) + backslash;
+            let (len, decoded) = decode_escape(escape);
+            match decoded {
+                Ok(c) => value.push(c),
+                Err(message) => {
+                    self.error(at..at + len, message);
+                    value.push_str(&escape[..len]);
                 }
-                // A backslash at the very end of an unterminated literal.
-                None => value.push('\\'),
             }
+
+            rest = &escape[len..];
         }
+        value.push_str(rest);
 
         value
     }
@@ -575,6 +573,109 @@ impl<'s> Parser<'s> {
                 _ => {}
             }
         }
+    }
+}
+
+/// Decodes the escape at the start of `escape`, which begins with a backslash. Returns how many
+/// bytes the escape takes up, and either the character it stands for or why it isn't valid.
+///
+/// The escapes are the ones C and Rust share:
+///
+/// | escape     | character                                                 |
+/// |------------|-----------------------------------------------------------|
+/// | `\n`       | line feed                                                 |
+/// | `\r`       | carriage return                                           |
+/// | `\t`       | tab                                                       |
+/// | `\0`       | null                                                      |
+/// | `\\`       | backslash                                                 |
+/// | `\"`       | double quote                                              |
+/// | `\'`       | single quote                                              |
+/// | `\a`       | bell                                                      |
+/// | `\b`       | backspace                                                 |
+/// | `\f`       | form feed                                                 |
+/// | `\v`       | vertical tab                                              |
+/// | `\xHH`     | the ASCII character with code HH, from `\x00` to `\x7F`   |
+/// | `\u{H...}` | the Unicode character with code point H..., in 1–6 digits |
+///
+/// The digits are hexadecimal. C's octal escapes are left out, since `\012` would be hard to
+/// tell from `\0` followed by digits. A lone backslash at the end of an unterminated literal is
+/// kept as it is, since the missing quote has already been reported.
+fn decode_escape(escape: &str) -> (usize, Result<char, String>) {
+    let Some(kind) = escape[1..].chars().next() else {
+        return (1, Ok('\\'));
+    };
+
+    let simple = match kind {
+        'n' => Some('\n'),
+        'r' => Some('\r'),
+        't' => Some('\t'),
+        '0' => Some('\0'),
+        '\\' | '"' | '\'' => Some(kind),
+        'a' => Some('\u{7}'),
+        'b' => Some('\u{8}'),
+        'f' => Some('\u{c}'),
+        'v' => Some('\u{b}'),
+        _ => None,
+    };
+    if let Some(c) = simple {
+        return (2, Ok(c));
+    }
+
+    match kind {
+        'x' => match escape
+            .get(2..4)
+            .filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            Some(digits) => {
+                let code = u8::from_str_radix(digits, 16).expect("two hexadecimal digits");
+                if code <= 0x7F {
+                    (4, Ok(char::from(code)))
+                } else {
+                    let message = format!(
+                        "`\\x{digits}` is beyond ASCII; write characters past `\\x7F` as `\\u{{...}}`"
+                    );
+                    (4, Err(message))
+                }
+            }
+            None => (
+                2,
+                Err("`\\x` must be followed by two hexadecimal digits".to_owned()),
+            ),
+        },
+
+        'u' => {
+            let braced = "`\\u` must be followed by hexadecimal digits in braces, as in `\\u{e9}`";
+            let Some(body) = escape[2..].strip_prefix('{') else {
+                return (2, Err(braced.to_owned()));
+            };
+            let Some(close) = body.find('}') else {
+                return (2, Err(braced.to_owned()));
+            };
+
+            let digits = &body[..close];
+            let len = 2 + 1 + close + 1;
+            if digits.is_empty()
+                || digits.len() > 6
+                || !digits.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                let message = format!("`\\u{{{digits}}}` needs one to six hexadecimal digits");
+                return (len, Err(message));
+            }
+
+            let code = u32::from_str_radix(digits, 16).expect("one to six hexadecimal digits");
+            match char::from_u32(code) {
+                Some(c) => (len, Ok(c)),
+                None => (
+                    len,
+                    Err(format!("`\\u{{{digits}}}` isn't a Unicode character")),
+                ),
+            }
+        }
+
+        other => (
+            1 + other.len_utf8(),
+            Err(format!("`\\{other}` isn't an escape")),
+        ),
     }
 }
 
@@ -721,11 +822,8 @@ mod tests {
             )]
         );
         assert_eq!(
-            problems(r#"procedure p{} [ call q{"a\n"}; ];"#),
-            [problem(
-                r#"`\n` isn't an escape; only `\"` and `\\` are"#,
-                r"\n"
-            )]
+            problems(r#"procedure p{} [ call q{"a\q"}; ];"#),
+            [problem(r"`\q` isn't an escape", r"\q")]
         );
         assert_eq!(
             problems("type Text; @"),
@@ -735,6 +833,89 @@ mod tests {
             problems("procedure p{} [ call q{\"abc}; ];")[0],
             problem("this text has no closing quote", "\"abc}; ];")
         );
+    }
+
+    /// The value of a text literal, and the messages of any problems in it.
+    fn text_literal(literal: &str) -> (String, Vec<String>) {
+        let src = format!("procedure p{{}} [ call q{{{literal}}}; ];");
+        let parsed = parse(&src);
+        let messages = parsed
+            .diagnostics
+            .iter()
+            .map(|d| d.message.clone())
+            .collect();
+
+        let statements = &operators(&parsed.file)[0].body.as_ref().unwrap().statements;
+        let [Statement::Call(call)] = &statements[..] else {
+            panic!("expected one call in {src}");
+        };
+        let Expression::Text { value, .. } = &call.arguments[0].value else {
+            panic!("expected a text argument in {src}");
+        };
+
+        (value.clone(), messages)
+    }
+
+    #[test]
+    fn every_escape_stands_for_its_character() {
+        assert_eq!(
+            text_literal(r#""\n\r\t\0\\\"\'\a\b\f\v""#),
+            ("\n\r\t\0\\\"'\u{7}\u{8}\u{c}\u{b}".to_owned(), vec![])
+        );
+        assert_eq!(
+            text_literal(r#""\x41\x7f\u{e9}\u{1F600}""#),
+            ("A\u{7f}é😀".to_owned(), vec![])
+        );
+    }
+
+    #[test]
+    fn invalid_escapes_are_reported_and_kept() {
+        let cases = [
+            (r#""\q""#, r"\q", r"`\q` isn't an escape"),
+            (
+                r#""\x80""#,
+                r"\x80",
+                r"`\x80` is beyond ASCII; write characters past `\x7F` as `\u{...}`",
+            ),
+            (
+                r#""\x4""#,
+                r"\x4",
+                r"`\x` must be followed by two hexadecimal digits",
+            ),
+            (
+                r#""\u1F600""#,
+                r"\u1F600",
+                r"`\u` must be followed by hexadecimal digits in braces, as in `\u{e9}`",
+            ),
+            (
+                r#""\u{}""#,
+                r"\u{}",
+                r"`\u{}` needs one to six hexadecimal digits",
+            ),
+            (
+                r#""\u{1234567}""#,
+                r"\u{1234567}",
+                r"`\u{1234567}` needs one to six hexadecimal digits",
+            ),
+            (
+                r#""\u{D800}""#,
+                r"\u{D800}",
+                r"`\u{D800}` isn't a Unicode character",
+            ),
+            (
+                r#""\u{110000}""#,
+                r"\u{110000}",
+                r"`\u{110000}` isn't a Unicode character",
+            ),
+        ];
+
+        for (literal, value, message) in cases {
+            assert_eq!(
+                text_literal(literal),
+                (value.to_owned(), vec![message.to_owned()]),
+                "{literal}"
+            );
+        }
     }
 
     #[test]
