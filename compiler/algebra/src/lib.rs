@@ -25,7 +25,7 @@ pub use error::Error;
 pub use ops::{and, and_not, compose, not, or, remove, rename, tclose};
 pub use relation::{Attribute, Relation, Tuple};
 pub use relconst::{Comparison, Relconst, and_not_relconst, and_relconst};
-pub use value::{Type, Value};
+pub use value::{Text, Type, Value};
 
 /// An attribute name.
 pub type Name = Arc<str>;

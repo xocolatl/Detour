@@ -62,7 +62,7 @@ impl Checked {
         let value = |name: &str| found.position(name).map(|at| &tuple[at]);
 
         let source = match value("file")? {
-            Value::Text(file) if &**file == facts::PRELUDE => Source::Prelude,
+            Value::Text(file) if file.as_str() == facts::PRELUDE => Source::Prelude,
             _ => Source::Program,
         };
         let Value::Integer(operator) = value("operator")? else {

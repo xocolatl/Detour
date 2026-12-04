@@ -465,7 +465,7 @@ impl Row<'_> {
 
     fn text(&self, name: &str) -> &str {
         match self.value(name) {
-            Value::Text(text) => text,
+            Value::Text(text) => text.as_str(),
             other => panic!("`{name}` should be text, but is {other}"),
         }
     }
