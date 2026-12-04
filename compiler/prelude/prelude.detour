@@ -1,0 +1,18 @@
+-- The prelude: what every Detour program can use without declaring it.
+--
+-- Everything here is provided by the compiler and the runtime rather than written in Detour:
+-- a type declared without a definition, or an operator declared without a body, is built in.
+-- The prelude still declares each of them, so that uses are checked against these
+-- declarations exactly like uses of a program's own types and operators, and so that the
+-- editor can show their headings.
+--
+-- The prelude grows with the language: it holds only what the examples so far need.
+
+-- The types of the literals: `3` is an Integer and `"three"` a Text. Boolean is the type of
+-- every condition.
+type Boolean;
+type Integer;
+type Text;
+
+-- Writes `line` to standard output, followed by a line break.
+procedure writeln{line: Text};

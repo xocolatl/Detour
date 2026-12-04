@@ -1,0 +1,8 @@
+-- The smallest complete Detour program: it writes one line and finishes.
+--
+-- Writing is a change to the world outside the program, so it is done by a procedure, and
+-- main is a procedure too. writeln has a single parameter, so its name can be left out.
+
+procedure main{} [
+    call writeln{"Hello, world!"};
+]
