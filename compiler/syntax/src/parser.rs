@@ -334,7 +334,7 @@ impl<'s> Parser<'s> {
         let mut parameters = Vec::new();
         while !self.at_symbol("}") {
             let start = self.here().start;
-            let mode = self.mode();
+            let mode = self.mode(false);
             let name = self.name("a parameter name", Highlight::Parameter)?;
             self.expect_symbol(":")?;
             let ty = self.name("a type", Highlight::Type)?;
@@ -355,16 +355,27 @@ impl<'s> Parser<'s> {
         Some(parameters)
     }
 
-    /// An optional parameter mode. A mode word is a keyword only when a name follows it: in
-    /// `{out: Text}`, `out` is the name.
-    fn mode(&mut self) -> Mode {
+    /// An optional mode. A mode word is a keyword only when what follows it can't be read any
+    /// other way: a name, or in a call's arguments, where `literal_may_follow`, a literal. In
+    /// `{out: Text}` and in the shorthand `{out}`, `out` is a name.
+    fn mode(&mut self, literal_may_follow: bool) -> Mode {
         let mode = match self.word_at(0) {
             Some("out") => Mode::Out,
             Some("var") => Mode::Var,
             Some("const") => Mode::Const,
             _ => return Mode::default(),
         };
-        if self.word_at(1).is_none() {
+        let follows = match self.tokens.get(self.pos + 1).map(|t| t.kind) {
+            Some(TokenKind::Word) => true,
+            Some(
+                TokenKind::Integer
+                | TokenKind::Approximate
+                | TokenKind::Text
+                | TokenKind::UnterminatedText,
+            ) => literal_may_follow,
+            _ => false,
+        };
+        if !follows {
             return Mode::default();
         }
 
@@ -437,7 +448,7 @@ impl<'s> Parser<'s> {
         let mut arguments = Vec::new();
         while !self.at_symbol("}") {
             let start = self.here().start;
-            let mode = self.mode();
+            let mode = self.mode(true);
             let name = if self.word_at(0).is_some() && self.symbol_at(1, ":") {
                 let name = self.name("an argument name", Highlight::Parameter)?;
                 self.bump(); // the `:`
@@ -482,6 +493,12 @@ impl<'s> Parser<'s> {
             }
             TokenKind::Approximate => {
                 self.unsupported(span, "approximate numbers");
+                None
+            }
+            // A name followed by `{` is a function call or a selector, such as `to_text{r}` or
+            // `Port{8080}`, which are valid Detour that isn't handled yet.
+            TokenKind::Word if self.symbol_at(1, "{") => {
+                self.unsupported(span, "function calls and selectors");
                 None
             }
             TokenKind::Word => {
@@ -793,6 +810,24 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_in_a_call_can_come_before_a_literal() {
+        // `out "a"` can only be a mode and a literal, which the checker then rejects; `{out}`
+        // is the shorthand for a variable named `out`.
+        let src = r#"procedure p{} [ call q{out "a"}; call r{out}; ];"#;
+        assert_eq!(problems(src), []);
+
+        let file = parse(src).file;
+        let statements = &operators(&file)[0].body.as_ref().unwrap().statements;
+        let [Statement::Call(q), Statement::Call(r)] = &statements[..] else {
+            panic!("expected two calls");
+        };
+        assert_eq!(q.arguments[0].mode, Mode::Out);
+        assert!(matches!(&q.arguments[0].value, Expression::Text { value, .. } if value == "a"));
+        assert_eq!(r.arguments[0].mode, Mode::Const);
+        assert!(matches!(&r.arguments[0].value, Expression::Name(name) if name.text == "out"));
+    }
+
+    #[test]
     fn mistakes_are_reported_where_they_are() {
         assert_eq!(
             problems("type Text"),
@@ -931,6 +966,13 @@ mod tests {
         assert_eq!(
             problems("procedure p{} [ call q{3.0}; ];"),
             [problem("approximate numbers aren't supported yet", "3.0")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ call writeln{to_text{r}}; ];"),
+            [problem(
+                "function calls and selectors aren't supported yet",
+                "to_text"
+            )]
         );
 
         // The statements around an unsupported one still parse.

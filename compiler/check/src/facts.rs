@@ -1,0 +1,255 @@
+//! The facts the checker reasons about, gathered from the syntax trees into relations.
+//!
+//! Every declaration, call and argument is given a number that identifies it, unique across
+//! the prelude and the program. Where something is in the source is kept apart from what it
+//! is: positions live in relations of their own, keyed by those numbers, so that the rules can
+//! join facts freely without positions getting in the way, and join the positions back in only
+//! to report a violation.
+//!
+//! Only the program is gathered for the facts the rules check, namely its calls and the types
+//! its headings use. The prelude is trusted, and a problem in it couldn't be reported against
+//! the program's text anyway; its own tests make sure it is sound.
+
+use detour_algebra::{Attribute, Error, Relation, Type, Value};
+use detour_syntax::ast::{Call, Expression, File, Item, Mode, Name, OperatorKind, Span, Statement};
+
+/// Which file a declaration comes from.
+pub(crate) const PRELUDE: i64 = 0;
+pub(crate) const PROGRAM: i64 = 1;
+
+pub(crate) struct Facts {
+    /// `{type, declaration}`: every declared type.
+    pub types: Relation,
+    /// `{operator, name, kind}`: every function and procedure. `kind` is `"function"` or
+    /// `"procedure"`, and `operator` is the operator's declaration number.
+    pub operators: Relation,
+    /// `{operator, parameter, type, mode, declaration}`: every parameter of every heading.
+    /// `mode` is `"const"`, `"var"` or `"out"`.
+    pub parameters: Relation,
+    /// `{declaration, file, start, end}`: where each type, operator and parameter is
+    /// declared, as the span of its name.
+    pub declarations: Relation,
+    /// `{use, type}`: every type named in one of the program's headings.
+    pub type_uses: Relation,
+    /// `{use, start, end}`
+    pub use_spans: Relation,
+    /// `{call, caller, procedure}`: every call in the program, the operator it is in, and the
+    /// name it calls.
+    pub calls: Relation,
+    /// `{call, start, end}`: the span of each call's procedure name.
+    pub call_spans: Relation,
+    /// `{argument, call, mode}`
+    pub arguments: Relation,
+    /// `{argument, start, end}`
+    pub argument_spans: Relation,
+    /// `{argument, name}`: the arguments written with a name.
+    pub named: Relation,
+    /// `{argument, type}`: the arguments whose value is a literal, with the literal's type.
+    pub literals: Relation,
+    /// `{argument, variable}`: the arguments whose value is a variable.
+    pub references: Relation,
+}
+
+impl Facts {
+    pub(crate) fn gather(prelude: &File, program: &File) -> Result<Facts, Error> {
+        let mut rows = Rows::default();
+        rows.file(prelude, PRELUDE);
+        rows.file(program, PROGRAM);
+
+        use Type::{Integer, Text};
+        Ok(Facts {
+            types: relation(&[("type", Text), ("declaration", Integer)], rows.types)?,
+            operators: relation(
+                &[("operator", Integer), ("name", Text), ("kind", Text)],
+                rows.operators,
+            )?,
+            parameters: relation(
+                &[
+                    ("operator", Integer),
+                    ("parameter", Text),
+                    ("type", Text),
+                    ("mode", Text),
+                    ("declaration", Integer),
+                ],
+                rows.parameters,
+            )?,
+            declarations: relation(
+                &[
+                    ("declaration", Integer),
+                    ("file", Integer),
+                    ("start", Integer),
+                    ("end", Integer),
+                ],
+                rows.declarations,
+            )?,
+            type_uses: relation(&[("use", Integer), ("type", Text)], rows.type_uses)?,
+            use_spans: relation(SPANS_OF_USES, rows.use_spans)?,
+            calls: relation(
+                &[("call", Integer), ("caller", Integer), ("procedure", Text)],
+                rows.calls,
+            )?,
+            call_spans: relation(SPANS_OF_CALLS, rows.call_spans)?,
+            arguments: relation(
+                &[("argument", Integer), ("call", Integer), ("mode", Text)],
+                rows.arguments,
+            )?,
+            argument_spans: relation(SPANS_OF_ARGUMENTS, rows.argument_spans)?,
+            named: relation(&[("argument", Integer), ("name", Text)], rows.named)?,
+            literals: relation(&[("argument", Integer), ("type", Text)], rows.literals)?,
+            references: relation(
+                &[("argument", Integer), ("variable", Text)],
+                rows.references,
+            )?,
+        })
+    }
+}
+
+const SPANS_OF_USES: &[(&str, Type)] = &[
+    ("use", Type::Integer),
+    ("start", Type::Integer),
+    ("end", Type::Integer),
+];
+const SPANS_OF_CALLS: &[(&str, Type)] = &[
+    ("call", Type::Integer),
+    ("start", Type::Integer),
+    ("end", Type::Integer),
+];
+const SPANS_OF_ARGUMENTS: &[(&str, Type)] = &[
+    ("argument", Type::Integer),
+    ("start", Type::Integer),
+    ("end", Type::Integer),
+];
+
+fn relation(attributes: &[(&str, Type)], rows: Vec<Vec<Value>>) -> Result<Relation, Error> {
+    let layout = attributes
+        .iter()
+        .map(|&(name, ty)| Attribute::new(name, ty))
+        .collect();
+
+    Relation::new(layout, rows)
+}
+
+/// The rows of each relation, collected while walking the syntax trees.
+#[derive(Default)]
+struct Rows {
+    last_number: i64,
+    types: Vec<Vec<Value>>,
+    operators: Vec<Vec<Value>>,
+    parameters: Vec<Vec<Value>>,
+    declarations: Vec<Vec<Value>>,
+    type_uses: Vec<Vec<Value>>,
+    use_spans: Vec<Vec<Value>>,
+    calls: Vec<Vec<Value>>,
+    call_spans: Vec<Vec<Value>>,
+    arguments: Vec<Vec<Value>>,
+    argument_spans: Vec<Vec<Value>>,
+    named: Vec<Vec<Value>>,
+    literals: Vec<Vec<Value>>,
+    references: Vec<Vec<Value>>,
+}
+
+impl Rows {
+    fn number(&mut self) -> i64 {
+        self.last_number += 1;
+        self.last_number
+    }
+
+    /// Records a declaration of `name` in `file`, returning its number.
+    fn declare(&mut self, name: &Name, file: i64) -> i64 {
+        let number = self.number();
+        let [start, end] = span(&name.span);
+        self.declarations
+            .push(vec![number.into(), file.into(), start, end]);
+        number
+    }
+
+    fn file(&mut self, file: &File, which: i64) {
+        for item in &file.items {
+            match item {
+                Item::Type(declaration) => {
+                    let number = self.declare(&declaration.name, which);
+                    self.types
+                        .push(vec![text(&declaration.name), number.into()]);
+                }
+
+                Item::Operator(operator) => {
+                    let number = self.declare(&operator.name, which);
+                    let kind = match operator.kind {
+                        OperatorKind::Function => "function",
+                        OperatorKind::Procedure => "procedure",
+                    };
+                    self.operators
+                        .push(vec![number.into(), text(&operator.name), kind.into()]);
+
+                    for parameter in &operator.parameters {
+                        let declaration = self.declare(&parameter.name, which);
+                        self.parameters.push(vec![
+                            number.into(),
+                            text(&parameter.name),
+                            text(&parameter.ty),
+                            mode(parameter.mode).into(),
+                            declaration.into(),
+                        ]);
+                    }
+
+                    if which == PROGRAM {
+                        let headings_types = operator.parameters.iter().map(|p| &p.ty);
+                        for ty in headings_types.chain(&operator.result) {
+                            let number = self.number();
+                            self.type_uses.push(vec![number.into(), text(ty)]);
+                            let [start, end] = span(&ty.span);
+                            self.use_spans.push(vec![number.into(), start, end]);
+                        }
+
+                        for Statement::Call(call) in
+                            operator.body.iter().flat_map(|b| &b.statements)
+                        {
+                            self.call(number, call);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn call(&mut self, caller: i64, call: &Call) {
+        let number = self.number();
+        self.calls
+            .push(vec![number.into(), caller.into(), text(&call.procedure)]);
+        let [start, end] = span(&call.procedure.span);
+        self.call_spans.push(vec![number.into(), start, end]);
+
+        for argument in &call.arguments {
+            let id = self.number();
+            self.arguments
+                .push(vec![id.into(), number.into(), mode(argument.mode).into()]);
+            let [start, end] = span(&argument.span);
+            self.argument_spans.push(vec![id.into(), start, end]);
+
+            if let Some(name) = &argument.name {
+                self.named.push(vec![id.into(), text(name)]);
+            }
+            match &argument.value {
+                Expression::Integer { .. } => self.literals.push(vec![id.into(), "Integer".into()]),
+                Expression::Text { .. } => self.literals.push(vec![id.into(), "Text".into()]),
+                Expression::Name(variable) => self.references.push(vec![id.into(), text(variable)]),
+            }
+        }
+    }
+}
+
+fn text(name: &Name) -> Value {
+    name.text.as_str().into()
+}
+
+fn mode(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Const => "const",
+        Mode::Var => "var",
+        Mode::Out => "out",
+    }
+}
+
+fn span(span: &Span) -> [Value; 2] {
+    [(span.start as i64).into(), (span.end as i64).into()]
+}

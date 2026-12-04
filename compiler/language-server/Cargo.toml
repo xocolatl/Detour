@@ -6,6 +6,7 @@ description = "Language server for Detour"
 publish = false
 
 [dependencies]
+detour-check = { path = "../check" }
 detour-syntax = { path = "../syntax" }
 lsp-server = "0.10.0"
 lsp-types = "0.97.0"

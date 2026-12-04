@@ -1,0 +1,10 @@
+[package]
+name = "detour-check"
+version = "0.1.0"
+edition.workspace = true
+description = "Relational checking of Detour programs against the prelude"
+publish = false
+
+[dependencies]
+detour-algebra = { path = "../algebra" }
+detour-syntax = { path = "../syntax" }

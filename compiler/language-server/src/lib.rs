@@ -1,8 +1,8 @@
 //! A language server for Detour.
 //!
-//! It provides two things so far, both straight from the compiler's parser: semantic tokens,
-//! so that the editor never needs a grammar of its own, and diagnostics, which put the parser's
-//! errors in the editor as you type.
+//! It provides two things so far, both straight from the compiler: semantic tokens from the
+//! parser, so that the editor never needs a grammar of its own, and diagnostics from the parser
+//! and the checker, which put the compiler's errors in the editor as you type.
 //!
 //! The server is single-threaded and synchronous. It keeps the full text of every open
 //! document, replaced wholesale on each change, and recomputes everything a request needs from
@@ -13,8 +13,8 @@
 use std::collections::HashMap;
 use std::error::Error;
 
+use detour_check::check;
 use detour_syntax::highlight::{Highlight, highlight};
-use detour_syntax::parser::parse;
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
 use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, Notification as _,
@@ -165,12 +165,11 @@ fn update(documents: &mut Documents, notification: Notification) -> Option<Uri> 
     }
 }
 
-/// The parser's errors for `text`, as LSP diagnostics.
+/// The compiler's errors for `text`, from the parser and the checker, as LSP diagnostics.
 pub fn diagnostics(text: &str) -> Vec<Diagnostic> {
     let lines = LineIndex::new(text);
 
-    parse(text)
-        .diagnostics
+    check(text)
         .into_iter()
         .map(|d| Diagnostic {
             range: Range::new(lines.position(d.span.start), lines.position(d.span.end)),
@@ -293,25 +292,24 @@ mod tests {
     }
 
     #[test]
-    fn diagnostics_point_at_the_problem() {
-        let found = diagnostics("type Text\n-- note\ntype Café Bad;");
-        let [missing, extra] = &found[..] else {
+    fn diagnostics_come_from_the_checker_and_the_parser() {
+        let found = diagnostics("procedure main{} [\n    call wrïteln{\"x\"};\n    call\n];");
+        let [unknown, unfinished] = &found[..] else {
             panic!("expected two diagnostics, got {found:?}");
         };
 
-        // A missing `;` is reported at the token found in its place: `type` on line 2.
-        assert_eq!(missing.message, "expected `;`, found `type`");
+        // `ï` takes two bytes but one UTF-16 unit, so the name ends in column 16.
+        assert_eq!(unknown.message, "there is no procedure named `wrïteln`");
         assert_eq!(
-            missing.range,
-            Range::new(Position::new(2, 0), Position::new(2, 4))
+            unknown.range,
+            Range::new(Position::new(1, 9), Position::new(1, 16))
         );
-        assert_eq!(missing.severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(unknown.severity, Some(DiagnosticSeverity::ERROR));
 
-        // `é` takes two bytes but one UTF-16 unit, so `Bad` starts in column 10.
-        assert_eq!(extra.message, "expected `;`, found `Bad`");
+        assert_eq!(unfinished.message, "expected a procedure name, found `]`");
         assert_eq!(
-            extra.range,
-            Range::new(Position::new(2, 10), Position::new(2, 13))
+            unfinished.range,
+            Range::new(Position::new(3, 0), Position::new(3, 1))
         );
     }
 }

@@ -81,22 +81,22 @@ fn highlights_and_diagnoses_a_document() {
         ])
     );
 
-    // A change that breaks the program publishes the error.
+    // A change that breaks the program publishes the checker's error.
     client.notify(
         "textDocument/didChange",
         json!({
             "textDocument": { "uri": uri, "version": 2 },
-            "contentChanges": [{ "text": "type X {" }]
+            "contentChanges": [{ "text": "procedure main{} [ call writeln{1}; ];" }]
         }),
     );
     let diagnostics = client.diagnostics(uri);
     assert_eq!(
         diagnostics[0]["message"],
-        "type definitions aren't supported yet"
+        "`line` takes `Text`, but this argument is `Integer`"
     );
     assert_eq!(
         diagnostics[0]["range"],
-        json!({ "start": { "line": 0, "character": 7 }, "end": { "line": 0, "character": 8 } })
+        json!({ "start": { "line": 0, "character": 32 }, "end": { "line": 0, "character": 33 } })
     );
 
     // Closing the document clears its diagnostics.

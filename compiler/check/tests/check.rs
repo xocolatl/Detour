@@ -1,0 +1,247 @@
+//! Each rule of the checker, on small programs. Every expected problem is given as its message
+//! and the text it points at.
+
+use detour_check::{PRELUDE, check};
+
+const HELLO: &str = include_str!("../../../examples/hello.detour");
+
+/// A program needs a `main`; tests about other rules add this one.
+const MAIN: &str = "procedure main{} [ ];\n";
+
+fn problems(src: &str) -> Vec<(String, &str)> {
+    check(src)
+        .into_iter()
+        .map(|d| (d.message, &src[d.span]))
+        .collect()
+}
+
+fn problem(message: &str, at: &'static str) -> (String, &'static str) {
+    (message.to_owned(), at)
+}
+
+/// `body` inside `main`.
+fn in_main(body: &str) -> String {
+    format!("procedure main{{}} [ {body} ];")
+}
+
+#[test]
+fn hello_world_is_correct() {
+    assert_eq!(problems(HELLO), []);
+}
+
+#[test]
+fn the_prelude_parses_cleanly() {
+    assert!(detour_syntax::parser::parse(PRELUDE).diagnostics.is_empty());
+}
+
+#[test]
+fn types_must_exist_and_be_declared_once() {
+    let src = format!("{MAIN}procedure p{{x: Foo}};");
+    assert_eq!(
+        problems(&src),
+        [problem("there is no type named `Foo`", "Foo")]
+    );
+
+    let src = format!("{MAIN}type Text;");
+    assert_eq!(
+        problems(&src),
+        [problem("there is more than one type named `Text`", "Text")]
+    );
+}
+
+#[test]
+fn a_heading_names_each_parameter_once() {
+    let src = format!("{MAIN}procedure p{{a: Text, a: Integer}};");
+    assert_eq!(
+        problems(&src),
+        [
+            problem("this heading already has a parameter named `a`", "a"),
+            problem("this heading already has a parameter named `a`", "a"),
+        ]
+    );
+}
+
+#[test]
+fn the_entry_point() {
+    assert_eq!(
+        problems("procedure p{} [ ];"),
+        [problem("a program needs a procedure called `main`", "")]
+    );
+    assert_eq!(
+        problems("function main{} -> Integer;"),
+        [problem("`main` must be a procedure", "main")]
+    );
+    assert_eq!(
+        problems("procedure main{a: Text} [ ];"),
+        [problem("`main` doesn't take parameters", "main")]
+    );
+}
+
+#[test]
+fn calls_must_name_a_procedure() {
+    assert_eq!(
+        problems(&in_main(r#"call writelm{"x"};"#)),
+        [problem("there is no procedure named `writelm`", "writelm")]
+    );
+
+    let src = format!(
+        "function f{{x: Integer}} -> Integer;\n{}",
+        in_main("call f{1};")
+    );
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`f` is a function; `call` only works with procedures",
+            "f"
+        )]
+    );
+}
+
+#[test]
+fn variables_must_be_in_scope() {
+    assert_eq!(
+        problems(&in_main("call writeln{x};")),
+        [problem("there is no `x` here", "x")]
+    );
+}
+
+#[test]
+fn arguments_go_by_name_by_shorthand_or_to_the_only_parameter() {
+    for src in [
+        in_main(r#"call writeln{line: "x"};"#),
+        in_main(r#"call writeln{"x"};"#),
+        format!("{MAIN}procedure say{{line: Text}} [ call writeln{{line}}; ];"),
+        format!("{MAIN}procedure say{{words: Text}} [ call writeln{{words}}; ];"),
+    ] {
+        assert_eq!(problems(&src), [], "{src}");
+    }
+}
+
+#[test]
+fn arguments_that_dont_fit() {
+    assert_eq!(
+        problems(&in_main("call writeln{1};")),
+        [problem(
+            "`line` takes `Text`, but this argument is `Integer`",
+            "1"
+        )]
+    );
+    assert_eq!(
+        problems(&in_main(r#"call writeln{text: "x"};"#)),
+        [
+            problem("`writeln` needs an argument for `line`", "writeln"),
+            problem("`writeln` has no parameter named `text`", r#"text: "x""#),
+        ]
+    );
+    assert_eq!(
+        problems(&in_main(r#"call writeln{"a", "b"};"#)),
+        [
+            problem("`writeln` needs an argument for `line`", "writeln"),
+            problem(
+                "say which parameter this argument is for, as in `name: value`",
+                r#""a""#
+            ),
+            problem(
+                "say which parameter this argument is for, as in `name: value`",
+                r#""b""#
+            ),
+        ]
+    );
+    assert_eq!(
+        problems(&in_main(r#"call writeln{line: "a", line: "b"};"#)),
+        [
+            problem("`line` is given more than once", r#"line: "a""#),
+            problem("`line` is given more than once", r#"line: "b""#),
+        ]
+    );
+}
+
+#[test]
+fn modes_must_agree() {
+    let src = format!(
+        "procedure set{{out x: Text}};\n{}",
+        in_main(r#"call set{x: "a"};"#)
+    );
+    assert_eq!(
+        problems(&src),
+        [problem("`x` must be passed as `out`", r#"x: "a""#)]
+    );
+
+    assert_eq!(
+        problems(&in_main(r#"call writeln{out "a"};"#)),
+        [
+            problem(
+                "`writeln` doesn't change `line`, so pass it without `out`",
+                r#"out "a""#
+            ),
+            problem("only a variable can be passed as `out`", r#"out "a""#),
+        ]
+    );
+}
+
+#[test]
+fn only_changeable_variables_are_passed_to_be_changed_and_only_once() {
+    let src = format!(
+        "{MAIN}procedure set{{out x: Text}};\nprocedure p{{y: Text}} [ call set{{out x: y}}; ];"
+    );
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`y` can't be changed here, so it can't be passed as `out`",
+            "out x: y"
+        )]
+    );
+
+    let src = format!(
+        "{MAIN}procedure two{{out a: Text, out b: Text}};\n\
+         procedure p{{out y: Text}} [ call two{{out a: y, out b: y}}; ];"
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "`y` is passed to be changed more than once in this call",
+                "out a: y"
+            ),
+            problem(
+                "`y` is passed to be changed more than once in this call",
+                "out b: y"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn overloads_are_told_apart_by_their_headings() {
+    let show = "procedure show{n: Integer};\nprocedure show{t: Text};\n";
+    let src = format!("{show}{}", in_main(r#"call show{1}; call show{"a"};"#));
+    assert_eq!(problems(&src), []);
+
+    let src = format!("{show}{}", in_main("call show{x: 1};"));
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "none of the `show` procedures take these arguments",
+            "show"
+        )]
+    );
+
+    let alike = "procedure show{n: Integer};\nprocedure show{m: Integer};\n";
+    let src = format!("{alike}{}", in_main("call show{1};"));
+    assert_eq!(
+        problems(&src),
+        [problem("this call could mean more than one `show`", "show")]
+    );
+}
+
+#[test]
+fn syntax_errors_come_back_with_the_checkers_problems() {
+    let src = in_main(r#"call writelm{"x"}; call"#);
+    assert_eq!(
+        problems(&src),
+        [
+            problem("there is no procedure named `writelm`", "writelm"),
+            problem("expected a procedure name, found `]`", "]"),
+        ]
+    );
+}

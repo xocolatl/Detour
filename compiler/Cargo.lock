@@ -187,9 +187,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "detour-check"
+version = "0.1.0"
+dependencies = [
+ "detour-algebra",
+ "detour-syntax",
+]
+
+[[package]]
 name = "detour-language-server"
 version = "0.1.0"
 dependencies = [
+ "detour-check",
  "detour-syntax",
  "lsp-server",
  "lsp-types",
