@@ -292,9 +292,9 @@ fn closures(c: &mut Criterion) {
     group.finish();
 }
 
-/// ◄AND► with relconsts: restricting by `=` and `<>` when the relation supplies both attributes,
-/// and extending by `=` when it supplies one. The values come from a domain of n/10, so that
-/// about a tenth of the pairs are equal.
+/// ◄AND► with relconsts: restricting by `=`, `<>` and `<` when the relation supplies both
+/// attributes, and extending by `=` when it supplies one. The values come from a domain of
+/// n/10, so that about a tenth of the pairs are equal and about half are in order.
 fn relconsts(c: &mut Criterion) {
     let mut group = c.benchmark_group("and_relconst");
     for n in SIZES {
@@ -306,6 +306,9 @@ fn relconsts(c: &mut Criterion) {
         });
         group.bench_with_input(BenchmarkId::new("restrict_not_equal", n), &r, |bench, r| {
             bench.iter(|| black_box(and_relconst(r, &Relconst::not_equal("a", "b")).unwrap()));
+        });
+        group.bench_with_input(BenchmarkId::new("restrict_less", n), &r, |bench, r| {
+            bench.iter(|| black_box(and_relconst(r, &Relconst::less("a", "b")).unwrap()));
         });
         group.bench_with_input(BenchmarkId::new("extend_equal", n), &r, |bench, r| {
             bench.iter(|| black_box(and_relconst(r, &Relconst::equal("a", "c")).unwrap()));

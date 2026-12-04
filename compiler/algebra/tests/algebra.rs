@@ -394,3 +394,76 @@ fn and_not_relconst_uses_the_complement() {
         rel!({a: Integer, b: Integer} [1, 1])
     );
 }
+
+#[test]
+fn ordering_relconsts_restrict() {
+    let r = rel!({a: Integer, b: Integer} [1, 2] [2, 2] [3, 2]);
+    let restrict = |c: Relconst| and_relconst(&r, &c).unwrap();
+    assert_eq!(
+        restrict(Relconst::less("a", "b")),
+        rel!({a: Integer, b: Integer} [1, 2])
+    );
+    assert_eq!(
+        restrict(Relconst::less_or_equal("a", "b")),
+        rel!({a: Integer, b: Integer} [1, 2] [2, 2])
+    );
+    assert_eq!(
+        restrict(Relconst::greater("a", "b")),
+        rel!({a: Integer, b: Integer} [3, 2])
+    );
+    assert_eq!(
+        restrict(Relconst::greater_or_equal("a", "b")),
+        rel!({a: Integer, b: Integer} [2, 2] [3, 2])
+    );
+
+    // Text is ordered by its characters.
+    let names = rel!({x: Text, y: Text} ["ab", "b"] ["b", "ab"]);
+    assert_eq!(
+        and_relconst(&names, &Relconst::less("x", "y")).unwrap(),
+        rel!({x: Text, y: Text} ["ab", "b"])
+    );
+}
+
+#[test]
+fn ordering_relconsts_extend_only_over_finite_types() {
+    // false comes before true, so only false has something greater.
+    assert_eq!(
+        and_relconst(
+            &rel!({p: Boolean} [false] [true]),
+            &Relconst::less("p", "q")
+        )
+        .unwrap(),
+        rel!({p: Boolean, q: Boolean} [false, true])
+    );
+    assert_eq!(
+        and_relconst(&rel!({a: Integer} [1]), &Relconst::less("a", "b")).unwrap_err(),
+        Error::Infinite {
+            operator: "◄AND►",
+            attribute: "b".into()
+        }
+    );
+}
+
+#[test]
+fn each_ordering_is_the_complement_of_another() {
+    let r = rel!({a: Integer, b: Integer} [1, 2] [2, 2] [3, 2]);
+    for (c, opposite) in [
+        (
+            Relconst::less("a", "b"),
+            Relconst::greater_or_equal("a", "b"),
+        ),
+        (
+            Relconst::less_or_equal("a", "b"),
+            Relconst::greater("a", "b"),
+        ),
+    ] {
+        assert_eq!(
+            and_not_relconst(&r, &c).unwrap(),
+            and_relconst(&r, &opposite).unwrap()
+        );
+        assert_eq!(
+            and_not_relconst(&r, &opposite).unwrap(),
+            and_relconst(&r, &c).unwrap()
+        );
+    }
+}

@@ -4,8 +4,7 @@
 //! as a relation: `=` is the relation of every pair of equal values, under two attribute names.
 //! Such a relation is a *relconst*, a relation constant (Algebra A calls it a relcon), and
 //! ◄AND► with one does the work of WHERE and EXTEND (*The Third Manifesto*, Appendix A). With
-//! `EQUAL{a, b}` standing for the
-//! relconst of `=` over attributes `a` and `b`:
+//! `EQUAL{a, b}` standing for the relconst of `=` over attributes `a` and `b`:
 //!
 //! - `R ◄AND► EQUAL{a, b}`, where R has both `a` and `b`, keeps the tuples of R in which they
 //!   are equal: R WHERE a = b.
@@ -15,21 +14,28 @@
 //! A relconst is almost always infinite, so it is never built. ◄AND► with one is worked out from
 //! the finite operand instead, which must supply enough of the relconst's attributes to determine
 //! the rest; in Algebra A's terms, it must supply a key of the relconst. For `=`, either attribute
-//! is a key, since one value determines the other. For `<>`, only both together are. Where the
+//! is a key, since one value determines the other. For `<>` and the orderings, only both
+//! together are. Where the
 //! finite operand doesn't supply a key, the result is finite only if the missing attributes'
 //! types have finitely many values, so that every value can be tried; otherwise it is an
 //! [`Error::Infinite`].
 //!
-//! So far the relconsts are the comparisons `=` and `<>`, which are all the compiler's checker
-//! needs. Ordering comparisons and arithmetic, such as Algebra A's `PLUS{x, y, z}`, come later.
+//! So far the relconsts are the comparisons `=`, `<>`, `<`, `<=`, `>` and `>=`. The orderings
+//! compare values of a type in the order they sort in: integers by number, text by its
+//! characters, and `false` before `true`. Arithmetic, such as Algebra A's `PLUS{x, y, z}`,
+//! comes later.
 
 use crate::{Attribute, Error, Name, Relation, Tuple, Value};
 
-/// The comparisons that relconsts can stand for.
+/// The comparisons that relconsts can stand for, each between a left and a right value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Comparison {
     Equal,
     NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
 }
 
 impl Comparison {
@@ -37,6 +43,10 @@ impl Comparison {
         match self {
             Comparison::Equal => x == y,
             Comparison::NotEqual => x != y,
+            Comparison::Less => x < y,
+            Comparison::LessOrEqual => x <= y,
+            Comparison::Greater => x > y,
+            Comparison::GreaterOrEqual => x >= y,
         }
     }
 
@@ -45,6 +55,10 @@ impl Comparison {
         match self {
             Comparison::Equal => Comparison::NotEqual,
             Comparison::NotEqual => Comparison::Equal,
+            Comparison::Less => Comparison::GreaterOrEqual,
+            Comparison::LessOrEqual => Comparison::Greater,
+            Comparison::Greater => Comparison::LessOrEqual,
+            Comparison::GreaterOrEqual => Comparison::Less,
         }
     }
 }
@@ -60,20 +74,42 @@ pub struct Relconst {
 }
 
 impl Relconst {
-    pub fn equal(left: &str, right: &str) -> Self {
+    pub fn new(comparison: Comparison, left: &str, right: &str) -> Self {
         Relconst {
-            comparison: Comparison::Equal,
+            comparison,
             left: left.into(),
             right: right.into(),
         }
     }
 
+    /// `left = right`
+    pub fn equal(left: &str, right: &str) -> Self {
+        Relconst::new(Comparison::Equal, left, right)
+    }
+
+    /// `left <> right`
     pub fn not_equal(left: &str, right: &str) -> Self {
-        Relconst {
-            comparison: Comparison::NotEqual,
-            left: left.into(),
-            right: right.into(),
-        }
+        Relconst::new(Comparison::NotEqual, left, right)
+    }
+
+    /// `left < right`
+    pub fn less(left: &str, right: &str) -> Self {
+        Relconst::new(Comparison::Less, left, right)
+    }
+
+    /// `left <= right`
+    pub fn less_or_equal(left: &str, right: &str) -> Self {
+        Relconst::new(Comparison::LessOrEqual, left, right)
+    }
+
+    /// `left > right`
+    pub fn greater(left: &str, right: &str) -> Self {
+        Relconst::new(Comparison::Greater, left, right)
+    }
+
+    /// `left >= right`
+    pub fn greater_or_equal(left: &str, right: &str) -> Self {
+        Relconst::new(Comparison::GreaterOrEqual, left, right)
     }
 
     /// ◄NOT►: the relconst of every pair of values this one leaves out.
@@ -89,8 +125,8 @@ impl Relconst {
 ///
 /// If `r` has both of the relconst's attributes, this keeps the tuples of `r` for which the
 /// comparison holds. If it has one, each tuple is extended with every value of the other
-/// attribute for which the comparison holds: a copy of the value for `=`, or, for `<>`, every
-/// other value of the type, provided the type has finitely many.
+/// attribute for which the comparison holds: a copy of the value for `=`, or, for any other
+/// comparison, each value of the type it holds for, provided the type has finitely many.
 pub fn and_relconst(r: &Relation, c: &Relconst) -> Result<Relation, Error> {
     if c.left == c.right {
         return Err(Error::DuplicateAttribute(c.left.clone()));
@@ -136,12 +172,10 @@ pub fn and_relconst(r: &Relation, c: &Relconst) -> Result<Relation, Error> {
             // finite.
             let candidates = match c.comparison {
                 Comparison::Equal => None,
-                Comparison::NotEqual => {
-                    Some(attribute.ty.values().ok_or_else(|| Error::Infinite {
-                        operator: "◄AND►",
-                        attribute: missing.clone(),
-                    })?)
-                }
+                _ => Some(attribute.ty.values().ok_or_else(|| Error::Infinite {
+                    operator: "◄AND►",
+                    attribute: missing.clone(),
+                })?),
             };
 
             // Appending a value to each tuple keeps the tuples in order, and the candidate
