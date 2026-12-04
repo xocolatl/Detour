@@ -11,6 +11,10 @@
 //! appear in the same place, the parser looks one token ahead to decide: `out` is a mode in
 //! `{out port: Port}` but the parameter's name in `{out: Text}`.
 //!
+//! Names are compared after Unicode normalization to NFC, so the parser stores each name in
+//! that form. Names starting with `__` are reserved for the compiler and the runtime, and a
+//! lone `_` is reserved too; both are reported wherever a name is expected.
+//!
 //! As it goes, the parser records how each word it understands should be highlighted, since it
 //! is the only part of the compiler that knows what role a word plays. Comments and literals
 //! are highlighted wherever they appear, so that only the words of unhandled code stay plain.
@@ -20,6 +24,8 @@
 //! ahead to where the next one plausibly starts. It keeps track of brackets while skipping, so
 //! that it doesn't stop inside a nested block. Everything understood before the error is kept,
 //! both in the tree and in the highlighting.
+
+use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
     Argument, Block, Call, Expression, File, Item, Mode, Name, Operator, OperatorKind, Parameter,
@@ -197,10 +203,29 @@ impl<'s> Parser<'s> {
 
         let span = self.bump();
         self.mark(&span, class);
-        Some(Name {
-            text: text.to_owned(),
-            span,
-        })
+        let text = self.name_text(text, &span);
+        Some(Name { text, span })
+    }
+
+    /// The text of a name as names are compared: normalized to NFC, so that names that look
+    /// alike are alike however they were typed.
+    ///
+    /// Names starting with `__` are reserved for the compiler and the runtime, and a lone `_`
+    /// isn't a name at all. Both are reported, but the name is still used, so that one mistake
+    /// doesn't cause others further on.
+    fn name_text(&mut self, text: &str, span: &Span) -> String {
+        if text == "_" {
+            self.error(span.clone(), "`_` can't be used as a name".to_owned());
+        } else if text.starts_with("__") {
+            let message = "names starting with `__` are reserved for the compiler".to_owned();
+            self.error(span.clone(), message);
+        }
+
+        if is_nfc(text) {
+            text.to_owned()
+        } else {
+            text.nfc().collect()
+        }
     }
 
     fn mark(&mut self, span: &Span, class: Highlight) {
@@ -502,9 +527,10 @@ impl<'s> Parser<'s> {
                 None
             }
             TokenKind::Word => {
-                let text = self.src[span.clone()].to_owned();
+                let src = self.src;
                 self.bump();
                 self.mark(&span, Highlight::Variable);
+                let text = self.name_text(&src[span.clone()], &span);
                 Some(Expression::Name(Name { text, span }))
             }
             _ => {
@@ -1010,6 +1036,34 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["Text", "r"]);
+    }
+
+    #[test]
+    fn names_are_normalized_and_some_are_reserved() {
+        assert_eq!(
+            problems("procedure __p{};"),
+            [problem(
+                "names starting with `__` are reserved for the compiler",
+                "__p"
+            )]
+        );
+        assert_eq!(
+            problems("procedure p{_: Text};"),
+            [problem("`_` can't be used as a name", "_")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ call q{__x}; ];"),
+            [problem(
+                "names starting with `__` are reserved for the compiler",
+                "__x"
+            )]
+        );
+        assert_eq!(problems("procedure p{_unused: Text};"), []);
+
+        // An accented letter typed as a letter and a combining accent is stored as the single
+        // character, so that it names the same thing however it was typed.
+        let file = parse("procedure cafe\u{301}{};").file;
+        assert_eq!(operators(&file)[0].name.text, "caf\u{e9}");
     }
 
     #[test]

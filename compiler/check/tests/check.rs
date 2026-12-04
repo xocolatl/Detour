@@ -309,3 +309,11 @@ fn calls_that_dont_resolve_have_no_resolution() {
         None
     );
 }
+
+#[test]
+fn names_that_look_alike_are_alike() {
+    // The parameter is written with `é` as one character, the argument with `e` and a combining
+    // accent; both are the same name.
+    let src = format!("{MAIN}procedure say{{caf\u{e9}: Text}} [ call writeln{{cafe\u{301}}}; ];");
+    assert_eq!(problems(&src), []);
+}

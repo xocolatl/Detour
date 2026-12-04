@@ -10,9 +10,13 @@
 //! lets the language server report positions line by line.
 //!
 //! Keywords are contextual, so the lexer doesn't recognise them: every name, keyword or not,
-//! is a [`TokenKind::Word`].
+//! is a [`TokenKind::Word`]. Words follow Unicode's identifier syntax (UAX #31): a character
+//! with the XID_Start property, or `_`, followed by characters with the XID_Continue property.
+//! Which words may be names, and how names compare, is up to the parser.
 
 use std::ops::Range;
+
+use unicode_ident::{is_xid_continue, is_xid_start};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
@@ -62,8 +66,8 @@ pub fn lex(src: &str) -> Vec<Token> {
         } else if rest.starts_with("--") {
             pos += rest.find(['\n', '\r']).unwrap_or(rest.len());
             TokenKind::Comment
-        } else if c.is_alphabetic() || c == '_' {
-            pos += len_while(rest, |c| c.is_alphanumeric() || c == '_');
+        } else if is_xid_start(c) || c == '_' {
+            pos += len_while(rest, is_xid_continue);
             TokenKind::Word
         } else if c.is_ascii_digit() {
             // A point makes a rational only if a digit follows it. Otherwise the point is a
@@ -185,5 +189,26 @@ mod tests {
     #[test]
     fn unicode_words_and_unknown_characters() {
         assert_eq!(kinds("café @"), [(Word, "café"), (Unknown, "@")]);
+    }
+
+    #[test]
+    fn words_follow_unicodes_identifier_syntax() {
+        // Greek, CJK, a combining accent after its letter, and underscores anywhere. Whether
+        // `__x` may be a name is the parser's business.
+        assert_eq!(
+            kinds("λόγος 変数 cafe\u{301} _x __x x_1"),
+            [
+                (Word, "λόγος"),
+                (Word, "変数"),
+                (Word, "cafe\u{301}"),
+                (Word, "_x"),
+                (Word, "__x"),
+                (Word, "x_1"),
+            ]
+        );
+
+        // A digit can't start a word, and a combining accent can't either.
+        assert_eq!(kinds("1x"), [(Integer, "1"), (Word, "x")]);
+        assert_eq!(kinds("\u{301}x"), [(Unknown, "\u{301}"), (Word, "x")]);
     }
 }
