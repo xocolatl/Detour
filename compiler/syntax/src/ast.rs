@@ -1,0 +1,131 @@
+//! The syntax tree the parser produces.
+//!
+//! Every node records the byte range of the source text it came from, so that later stages can
+//! point at exactly the right place when they report a problem. Names keep their text as
+//! written; nothing here knows what a name refers to. That is settled later, against the
+//! prelude and the program's own declarations.
+//!
+//! The tree covers only what the parser handles so far. It grows with the parser.
+
+use std::ops::Range;
+
+/// A byte range in the source text.
+pub type Span = Range<usize>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Name {
+    pub text: String,
+    pub span: Span,
+}
+
+/// A whole source file: its top-level declarations, which have no order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct File {
+    pub items: Vec<Item>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    Type(TypeDeclaration),
+    Operator(Operator),
+}
+
+/// `type Name;`: a type with no definition, which is built in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeDeclaration {
+    pub name: Name,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperatorKind {
+    Function,
+    Procedure,
+}
+
+/// A function or a procedure. One without a body is built in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Operator {
+    pub kind: OperatorKind,
+    pub name: Name,
+    pub parameters: Vec<Parameter>,
+    /// The type after `->`. Every function has one and no procedure does.
+    pub result: Option<Name>,
+    pub body: Option<Block>,
+    pub span: Span,
+}
+
+/// How a parameter passes its value. `const` is the default when no mode is written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Const,
+    Var,
+    Out,
+}
+
+/// One attribute of an operator's heading, such as `out port: Port`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Parameter {
+    pub mode: Mode,
+    pub name: Name,
+    pub ty: Name,
+    pub span: Span,
+}
+
+/// `[ statement; ... ]`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub statements: Vec<Statement>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Statement {
+    Call(Call),
+}
+
+/// `call name{arguments};`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Call {
+    pub procedure: Name,
+    pub arguments: Vec<Argument>,
+    pub span: Span,
+}
+
+/// One argument of a call.
+///
+/// `name` is absent in two cases that look the same: the shorthand `{port}`, which means
+/// `{port: port}`, and the unnamed argument to a heading with a single attribute. Which one it
+/// is depends on the heading being called, so it is settled later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Argument {
+    pub mode: Mode,
+    pub name: Option<Name>,
+    pub value: Expression,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Expression {
+    /// The digits as written. Their range isn't checked until the type of Integer is settled.
+    Integer {
+        digits: String,
+        span: Span,
+    },
+    /// The text between the quotes, with escapes replaced by what they stand for.
+    Text {
+        value: String,
+        span: Span,
+    },
+    Name(Name),
+}
+
+impl Expression {
+    pub fn span(&self) -> Span {
+        match self {
+            Expression::Integer { span, .. } | Expression::Text { span, .. } => span.clone(),
+            Expression::Name(name) => name.span.clone(),
+        }
+    }
+}

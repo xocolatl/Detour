@@ -1,0 +1,814 @@
+//! Parsing Detour source text into a syntax tree.
+//!
+//! The parser is hand-written recursive descent over the lexer's tokens, with one function per
+//! construct. It covers only part of the language so far: type declarations without a
+//! definition, functions and procedures, and blocks of `call` statements. Valid Detour that it
+//! doesn't handle yet is reported as not supported yet, rather than as a mistake, so the
+//! diagnostics double as a list of what is still to do.
+//!
+//! Keywords are contextual: a word is a keyword only where the grammar expects that keyword,
+//! and anywhere else it is an ordinary name. Where a keyword is optional and a name could
+//! appear in the same place, the parser looks one token ahead to decide: `out` is a mode in
+//! `{out port: Port}` but the parameter's name in `{out: Text}`.
+//!
+//! As it goes, the parser records how each word it understands should be highlighted, since it
+//! is the only part of the compiler that knows what role a word plays. Comments and literals
+//! are highlighted wherever they appear, so that only the words of unhandled code stay plain.
+//!
+//! The parser never stops at the first error. When a declaration or statement goes wrong, it
+//! reports the problem, then starts again just after the construct's first token and skips
+//! ahead to where the next one plausibly starts. It keeps track of brackets while skipping, so
+//! that it doesn't stop inside a nested block. Everything understood before the error is kept,
+//! both in the tree and in the highlighting.
+
+use crate::ast::{
+    Argument, Block, Call, Expression, File, Item, Mode, Name, Operator, OperatorKind, Parameter,
+    Span, Statement, TypeDeclaration,
+};
+use crate::highlight::Highlight;
+use crate::lexer::{Token, TokenKind, lex};
+
+/// A problem found in the source text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub span: Span,
+    pub message: String,
+}
+
+/// What parsing produces. The tree holds everything that parsed; the diagnostics say what
+/// didn't. The highlights are in source order.
+#[derive(Clone, Debug, Default)]
+pub struct Parse {
+    pub file: File,
+    pub diagnostics: Vec<Diagnostic>,
+    pub highlights: Vec<(Span, Highlight)>,
+}
+
+pub fn parse(src: &str) -> Parse {
+    let mut parser = Parser::new(src);
+    let file = parser.file();
+    parser.highlights.sort_by_key(|(span, _)| span.start);
+
+    Parse {
+        file,
+        diagnostics: parser.diagnostics,
+        highlights: parser.highlights,
+    }
+}
+
+/// Words that start a top-level declaration. Skipping past a broken declaration stops at one.
+const DECLARATION_STARTS: [&str; 5] = ["type", "function", "procedure", "var", "const"];
+
+/// Words that start statements the parser doesn't handle yet.
+const UNSUPPORTED_STATEMENTS: [&str; 4] = ["var", "if", "transaction", "return"];
+
+struct Parser<'s> {
+    src: &'s str,
+    /// Every token but comments and unknown characters, which are dealt with up front.
+    tokens: Vec<Token>,
+    pos: usize,
+    diagnostics: Vec<Diagnostic>,
+    highlights: Vec<(Span, Highlight)>,
+}
+
+impl<'s> Parser<'s> {
+    fn new(src: &'s str) -> Self {
+        let mut parser = Parser {
+            src,
+            tokens: Vec::new(),
+            pos: 0,
+            diagnostics: Vec::new(),
+            highlights: Vec::new(),
+        };
+
+        // Deal first with what doesn't depend on the grammar. Comments and literals are
+        // highlighted wherever they are. A character that can't start a token is reported once
+        // and then left out, so that it doesn't also derail the parse around it.
+        for token in lex(src) {
+            let span = token.span.clone();
+            match token.kind {
+                TokenKind::Comment => {
+                    parser.mark(&span, Highlight::Comment);
+                    continue;
+                }
+                TokenKind::Unknown => {
+                    let message = format!("`{}` isn't part of Detour's syntax", &src[span.clone()]);
+                    parser.error(span, message);
+                    continue;
+                }
+                TokenKind::Integer | TokenKind::Approximate => {
+                    parser.mark(&span, Highlight::Number)
+                }
+                TokenKind::Text => parser.mark(&span, Highlight::String),
+                TokenKind::UnterminatedText => {
+                    parser.mark(&span, Highlight::String);
+                    parser.error(span, "this text has no closing quote".to_owned());
+                }
+                TokenKind::Word | TokenKind::Symbol => {}
+            }
+
+            parser.tokens.push(token);
+        }
+
+        parser
+    }
+
+    // Looking at tokens. `n` counts tokens ahead of the current one.
+
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.pos)
+    }
+
+    fn text(&self, token: &Token) -> &'s str {
+        &self.src[token.span.clone()]
+    }
+
+    /// The text of the token `n` ahead, if it is a word.
+    fn word_at(&self, n: usize) -> Option<&'s str> {
+        let token = self.tokens.get(self.pos + n)?;
+        (token.kind == TokenKind::Word).then(|| self.text(token))
+    }
+
+    fn symbol_at(&self, n: usize, symbol: &str) -> bool {
+        self.tokens
+            .get(self.pos + n)
+            .is_some_and(|t| t.kind == TokenKind::Symbol && self.text(t) == symbol)
+    }
+
+    fn at_symbol(&self, symbol: &str) -> bool {
+        self.symbol_at(0, symbol)
+    }
+
+    /// The span of the current token, or an empty span at the end of the text.
+    fn here(&self) -> Span {
+        self.peek()
+            .map_or(self.src.len()..self.src.len(), |t| t.span.clone())
+    }
+
+    /// Describes the current token for an error message.
+    fn found(&self) -> String {
+        match self.peek() {
+            None => "the end of the file".to_owned(),
+            Some(t) if matches!(t.kind, TokenKind::Text | TokenKind::UnterminatedText) => {
+                "a text literal".to_owned()
+            }
+            Some(t) => format!("`{}`", self.text(t)),
+        }
+    }
+
+    // Consuming tokens and recording what was found.
+
+    /// Moves past the current token, which must exist, and returns its span.
+    fn bump(&mut self) -> Span {
+        let span = self.here();
+        self.pos += 1;
+        span
+    }
+
+    fn keyword(&mut self) -> Span {
+        let span = self.bump();
+        self.mark(&span, Highlight::Keyword);
+        span
+    }
+
+    fn eat_symbol(&mut self, symbol: &str) -> bool {
+        let found = self.at_symbol(symbol);
+        if found {
+            self.bump();
+        }
+        found
+    }
+
+    fn expect_symbol(&mut self, symbol: &str) -> Option<Span> {
+        if self.at_symbol(symbol) {
+            Some(self.bump())
+        } else {
+            self.expected(&format!("`{symbol}`"));
+            None
+        }
+    }
+
+    /// A name, highlighted as `class`. `what` describes it for the error if there is none.
+    fn name(&mut self, what: &str, class: Highlight) -> Option<Name> {
+        let Some(text) = self.word_at(0) else {
+            self.expected(what);
+            return None;
+        };
+
+        let span = self.bump();
+        self.mark(&span, class);
+        Some(Name {
+            text: text.to_owned(),
+            span,
+        })
+    }
+
+    fn mark(&mut self, span: &Span, class: Highlight) {
+        self.highlights.push((span.clone(), class));
+    }
+
+    fn error(&mut self, span: Span, message: String) {
+        self.diagnostics.push(Diagnostic { span, message });
+    }
+
+    /// Reports that the current token isn't what the grammar needs.
+    fn expected(&mut self, what: &str) {
+        let message = format!("expected {what}, found {}", self.found());
+        self.error(self.here(), message);
+    }
+
+    /// Reports valid Detour that the parser doesn't handle yet.
+    fn unsupported(&mut self, span: Span, what: &str) {
+        self.error(span, format!("{what} aren't supported yet"));
+    }
+
+    // The grammar.
+
+    fn file(&mut self) -> File {
+        let mut items = Vec::new();
+        while self.peek().is_some() {
+            let start = self.pos;
+            match self.item() {
+                Some(item) => items.push(item),
+                None => self.recover_declaration(start),
+            }
+        }
+
+        File { items }
+    }
+
+    /// One top-level declaration. Nothing but a declaration can start at the top level, so the
+    /// words that start one are always keywords here.
+    fn item(&mut self) -> Option<Item> {
+        match self.word_at(0) {
+            Some("type") => self.type_declaration(),
+            Some("function" | "procedure") => self.operator(),
+            Some(word @ ("var" | "const")) => {
+                let span = self.here();
+                self.unsupported(span, &format!("`{word}` declarations"));
+                None
+            }
+            _ => {
+                self.expected("a type, function or procedure declaration");
+                None
+            }
+        }
+    }
+
+    /// `type Name;`
+    fn type_declaration(&mut self) -> Option<Item> {
+        let start = self.keyword().start;
+        let name = self.name("a type name", Highlight::Type)?;
+
+        // A type with a definition, such as `type Square is Rectangle { ... }`, is valid Detour
+        // that isn't handled yet.
+        if self.at_symbol("{") || self.word_at(0) == Some("is") {
+            let span = self.here();
+            self.unsupported(span, "type definitions");
+            return None;
+        }
+
+        let end = self.expect_symbol(";")?.end;
+
+        Some(Item::Type(TypeDeclaration {
+            name,
+            span: start..end,
+        }))
+    }
+
+    /// `function name{heading} -> Type [ ... ];` or `procedure name{heading} [ ... ];`. Like
+    /// every declaration, it ends with `;`. With nothing before the `;` but the heading, the
+    /// operator has no body and is built in.
+    fn operator(&mut self) -> Option<Item> {
+        let kind = match self.word_at(0) {
+            Some("function") => OperatorKind::Function,
+            _ => OperatorKind::Procedure,
+        };
+        let start = self.keyword().start;
+        let name = self.name("a name", Highlight::Function)?;
+        let parameters = self.heading()?;
+        let result = if self.eat_symbol("->") {
+            Some(self.name("a type", Highlight::Type)?)
+        } else {
+            None
+        };
+
+        // Only functions return a value. A mistake here doesn't stop the parse, since the rest
+        // of the declaration is still worth checking.
+        match (kind, &result) {
+            (OperatorKind::Function, None) => self.error(
+                name.span.clone(),
+                "a function must say what type it returns, as in `-> Integer`".to_owned(),
+            ),
+            (OperatorKind::Procedure, Some(ty)) => self.error(
+                ty.span.clone(),
+                "a procedure doesn't return a value, so it can't have `->`".to_owned(),
+            ),
+            _ => {}
+        }
+
+        let body = if self.at_symbol("[") {
+            Some(self.block()?)
+        } else if self.at_symbol(";") {
+            None
+        } else {
+            self.expected("`[` or `;`");
+            return None;
+        };
+        let end = self.expect_symbol(";")?.end;
+
+        Some(Item::Operator(Operator {
+            kind,
+            name,
+            parameters,
+            result,
+            body,
+            span: start..end,
+        }))
+    }
+
+    /// `{mode name: Type, ...}`, where a trailing comma is allowed.
+    fn heading(&mut self) -> Option<Vec<Parameter>> {
+        self.expect_symbol("{")?;
+
+        let mut parameters = Vec::new();
+        while !self.at_symbol("}") {
+            let start = self.here().start;
+            let mode = self.mode();
+            let name = self.name("a parameter name", Highlight::Parameter)?;
+            self.expect_symbol(":")?;
+            let ty = self.name("a type", Highlight::Type)?;
+
+            let span = start..ty.span.end;
+            parameters.push(Parameter {
+                mode,
+                name,
+                ty,
+                span,
+            });
+            if !self.eat_symbol(",") {
+                break;
+            }
+        }
+        self.expect_symbol("}")?;
+
+        Some(parameters)
+    }
+
+    /// An optional parameter mode. A mode word is a keyword only when a name follows it: in
+    /// `{out: Text}`, `out` is the name.
+    fn mode(&mut self) -> Mode {
+        let mode = match self.word_at(0) {
+            Some("out") => Mode::Out,
+            Some("var") => Mode::Var,
+            Some("const") => Mode::Const,
+            _ => return Mode::default(),
+        };
+        if self.word_at(1).is_none() {
+            return Mode::default();
+        }
+
+        self.keyword();
+        mode
+    }
+
+    /// `[ statement ... ]`
+    fn block(&mut self) -> Option<Block> {
+        let start = self.expect_symbol("[")?.start;
+
+        let mut statements = Vec::new();
+        while self.peek().is_some() && !self.at_symbol("]") {
+            let first = self.pos;
+            match self.statement() {
+                Some(statement) => statements.push(statement),
+                None => self.recover_statement(first),
+            }
+        }
+        let end = self.expect_symbol("]")?.end;
+
+        Some(Block {
+            statements,
+            span: start..end,
+        })
+    }
+
+    fn statement(&mut self) -> Option<Statement> {
+        // Any word followed by `:=` is an assignment, even one spelled like a keyword.
+        let word = self.word_at(0);
+        if word.is_some() && self.symbol_at(1, ":=") {
+            let span = self.here();
+            self.unsupported(span, "assignments");
+            return None;
+        }
+
+        match word {
+            Some("call") => self.call().map(Statement::Call),
+            Some(word) if UNSUPPORTED_STATEMENTS.contains(&word) => {
+                let span = self.here();
+                self.unsupported(span, &format!("`{word}` statements"));
+                None
+            }
+            _ => {
+                self.expected("a statement");
+                None
+            }
+        }
+    }
+
+    /// `call name{arguments};`
+    fn call(&mut self) -> Option<Call> {
+        let start = self.keyword().start;
+        let procedure = self.name("a procedure name", Highlight::Function)?;
+        let arguments = self.arguments()?;
+        let end = self.expect_symbol(";")?.end;
+
+        Some(Call {
+            procedure,
+            arguments,
+            span: start..end,
+        })
+    }
+
+    /// `{mode name: value, ...}`, where each name can be left out and a trailing comma is
+    /// allowed.
+    fn arguments(&mut self) -> Option<Vec<Argument>> {
+        self.expect_symbol("{")?;
+
+        let mut arguments = Vec::new();
+        while !self.at_symbol("}") {
+            let start = self.here().start;
+            let mode = self.mode();
+            let name = if self.word_at(0).is_some() && self.symbol_at(1, ":") {
+                let name = self.name("an argument name", Highlight::Parameter)?;
+                self.bump(); // the `:`
+                Some(name)
+            } else {
+                None
+            };
+            let value = self.expression()?;
+
+            let span = start..value.span().end;
+            arguments.push(Argument {
+                mode,
+                name,
+                value,
+                span,
+            });
+            if !self.eat_symbol(",") {
+                break;
+            }
+        }
+        self.expect_symbol("}")?;
+
+        Some(arguments)
+    }
+
+    fn expression(&mut self) -> Option<Expression> {
+        let Some((kind, span)) = self.peek().map(|t| (t.kind, t.span.clone())) else {
+            self.expected("an expression");
+            return None;
+        };
+
+        match kind {
+            TokenKind::Integer => {
+                self.bump();
+                let digits = self.src[span.clone()].to_owned();
+                Some(Expression::Integer { digits, span })
+            }
+            TokenKind::Text | TokenKind::UnterminatedText => {
+                self.bump();
+                let value = self.text_value(&span, kind == TokenKind::Text);
+                Some(Expression::Text { value, span })
+            }
+            TokenKind::Approximate => {
+                self.unsupported(span, "approximate numbers");
+                None
+            }
+            TokenKind::Word => {
+                let text = self.src[span.clone()].to_owned();
+                self.bump();
+                self.mark(&span, Highlight::Variable);
+                Some(Expression::Name(Name { text, span }))
+            }
+            _ => {
+                self.expected("an expression");
+                None
+            }
+        }
+    }
+
+    /// What a text literal stands for: the text between its quotes, with each escape replaced
+    /// by the character it stands for. `closed` says whether the literal has its closing quote.
+    /// The only escapes so far are `\"` and `\\`.
+    fn text_value(&mut self, span: &Span, closed: bool) -> String {
+        let src = self.src;
+        let inner_start = span.start + 1;
+        let inner_end = if closed { span.end - 1 } else { span.end };
+
+        let mut value = String::with_capacity(inner_end - inner_start);
+        let mut chars = src[inner_start..inner_end].char_indices();
+        while let Some((i, c)) = chars.next() {
+            if c != '\\' {
+                value.push(c);
+                continue;
+            }
+
+            match chars.next() {
+                Some((_, escaped @ ('"' | '\\'))) => value.push(escaped),
+                Some((j, other)) => {
+                    let escape = inner_start + i..inner_start + j + other.len_utf8();
+                    let message =
+                        format!("`\\{other}` isn't an escape; only `\\\"` and `\\\\` are");
+                    self.error(escape, message);
+                    value.push('\\');
+                    value.push(other);
+                }
+                // A backslash at the very end of an unterminated literal.
+                None => value.push('\\'),
+            }
+        }
+
+        value
+    }
+
+    // Recovering from errors.
+
+    /// Skips the rest of a declaration that failed to parse, starting again just after its
+    /// first token. It stops after a `;` at the top level, or before a word that starts a
+    /// declaration there.
+    fn recover_declaration(&mut self, start: usize) {
+        self.pos = start + 1;
+        let mut depth = 0usize;
+        while let Some(token) = self.peek() {
+            let (kind, text) = (token.kind, self.text(token));
+            if depth == 0 && kind == TokenKind::Word && DECLARATION_STARTS.contains(&text) {
+                break;
+            }
+
+            self.pos += 1;
+            match (kind, text) {
+                (TokenKind::Symbol, "{" | "[" | "(") => depth += 1,
+                (TokenKind::Symbol, "}" | "]" | ")") => depth = depth.saturating_sub(1),
+                (TokenKind::Symbol, ";") if depth == 0 => break,
+                _ => {}
+            }
+        }
+    }
+
+    /// Skips the rest of a statement that failed to parse, starting again just after its first
+    /// token. Every statement ends with `;`, so it stops after a `;` at the block's own level,
+    /// or before the `]` that ends the enclosing block.
+    fn recover_statement(&mut self, start: usize) {
+        self.pos = start + 1;
+        let mut depth = 0usize;
+        while let Some(token) = self.peek() {
+            let (kind, text) = (token.kind, self.text(token));
+            if depth == 0 && kind == TokenKind::Symbol && text == "]" {
+                break;
+            }
+
+            self.pos += 1;
+            match (kind, text) {
+                (TokenKind::Symbol, "{" | "[" | "(") => depth += 1,
+                (TokenKind::Symbol, "}" | "]" | ")") => depth = depth.saturating_sub(1),
+                (TokenKind::Symbol, ";") if depth == 0 => break,
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PRELUDE: &str = include_str!("../../prelude/prelude.detour");
+    const HELLO: &str = include_str!("../../../examples/hello.detour");
+
+    /// Each diagnostic's message, with the text it points at.
+    fn problems(src: &str) -> Vec<(String, &str)> {
+        parse(src)
+            .diagnostics
+            .into_iter()
+            .map(|d| (d.message, &src[d.span]))
+            .collect()
+    }
+
+    fn problem(message: &str, at: &'static str) -> (String, &'static str) {
+        (message.to_owned(), at)
+    }
+
+    fn operators(file: &File) -> Vec<&Operator> {
+        file.items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Operator(operator) => Some(operator),
+                Item::Type(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_prelude_and_hello_world_parse_cleanly() {
+        assert_eq!(problems(PRELUDE), []);
+        assert_eq!(problems(HELLO), []);
+    }
+
+    #[test]
+    fn the_hello_world_tree() {
+        let file = parse(HELLO).file;
+        let [Item::Operator(main)] = file.items.as_slice() else {
+            panic!("expected one operator, got {file:?}");
+        };
+        assert_eq!(main.kind, OperatorKind::Procedure);
+        assert_eq!(main.name.text, "main");
+        assert!(main.parameters.is_empty() && main.result.is_none());
+
+        let statements = &main.body.as_ref().unwrap().statements;
+        let [Statement::Call(call)] = statements.as_slice() else {
+            panic!("expected one call, got {statements:?}");
+        };
+        assert_eq!(call.procedure.text, "writeln");
+        let [argument] = call.arguments.as_slice() else {
+            panic!("expected one argument, got {:?}", call.arguments);
+        };
+        assert_eq!((argument.mode, &argument.name), (Mode::Const, &None));
+        assert!(
+            matches!(&argument.value, Expression::Text { value, .. } if value == "Hello, world!")
+        );
+    }
+
+    #[test]
+    fn headings_modes_and_results() {
+        let src = "function f{a: Integer, out: Text,} -> Boolean;
+                   procedure p{out o: Text, var v: Integer, const c: Text};";
+        assert_eq!(problems(src), []);
+
+        let file = parse(src).file;
+        let [f, p] = operators(&file)[..] else {
+            panic!("expected two operators");
+        };
+        let names = |o: &Operator| {
+            o.parameters
+                .iter()
+                .map(|p| p.name.text.clone())
+                .collect::<Vec<_>>()
+        };
+        let modes = |o: &Operator| o.parameters.iter().map(|p| p.mode).collect::<Vec<_>>();
+        assert_eq!(names(f), ["a", "out"]);
+        assert_eq!(modes(f), [Mode::Const, Mode::Const]);
+        assert_eq!(f.result.as_ref().unwrap().text, "Boolean");
+        assert!(f.body.is_none());
+        assert_eq!(modes(p), [Mode::Out, Mode::Var, Mode::Const]);
+    }
+
+    #[test]
+    fn argument_forms() {
+        let src = r#"procedure p{} [ call q{x: 1, y}; call r{out z}; call s{"a \"b\" \\"}; ];"#;
+        assert_eq!(problems(src), []);
+
+        let file = parse(src).file;
+        let calls: Vec<&Call> = operators(&file)[0]
+            .body
+            .as_ref()
+            .unwrap()
+            .statements
+            .iter()
+            .map(|Statement::Call(call)| call)
+            .collect();
+
+        let [x, y] = &calls[0].arguments[..] else {
+            panic!("expected two arguments");
+        };
+        assert_eq!(x.name.as_ref().unwrap().text, "x");
+        assert!(matches!(&x.value, Expression::Integer { digits, .. } if digits == "1"));
+        assert!(y.name.is_none());
+        assert!(matches!(&y.value, Expression::Name(name) if name.text == "y"));
+
+        assert_eq!(calls[1].arguments[0].mode, Mode::Out);
+        assert!(
+            matches!(&calls[2].arguments[0].value, Expression::Text { value, .. } if value == r#"a "b" \"#)
+        );
+    }
+
+    #[test]
+    fn mistakes_are_reported_where_they_are() {
+        assert_eq!(
+            problems("type Text"),
+            [problem("expected `;`, found the end of the file", "")]
+        );
+        // The `;` ends a declaration with a body too.
+        assert_eq!(
+            problems("procedure p{} [ call q{}; ] type Text;"),
+            [problem("expected `;`, found `type`", "type")]
+        );
+        assert_eq!(
+            problems("procedure p{a Integer};"),
+            [problem("expected `:`, found `Integer`", "Integer")]
+        );
+        assert_eq!(
+            problems("procedure p{} -> Integer;"),
+            [problem(
+                "a procedure doesn't return a value, so it can't have `->`",
+                "Integer"
+            )]
+        );
+        assert_eq!(
+            problems("function f{};"),
+            [problem(
+                "a function must say what type it returns, as in `-> Integer`",
+                "f"
+            )]
+        );
+        assert_eq!(
+            problems(r#"procedure p{} [ call q{"a\n"}; ];"#),
+            [problem(
+                r#"`\n` isn't an escape; only `\"` and `\\` are"#,
+                r"\n"
+            )]
+        );
+        assert_eq!(
+            problems("type Text; @"),
+            [problem("`@` isn't part of Detour's syntax", "@")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ call q{\"abc}; ];")[0],
+            problem("this text has no closing quote", "\"abc}; ];")
+        );
+    }
+
+    #[test]
+    fn valid_detour_not_handled_yet_is_reported_as_such() {
+        assert_eq!(
+            problems("type Square is Rectangle { {side: Approximate := width}, }"),
+            [problem("type definitions aren't supported yet", "is")]
+        );
+        assert_eq!(
+            problems("var db: Database { r: Relation {a: Integer} key {a}, }"),
+            [problem("`var` declarations aren't supported yet", "var")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ call q{3.0}; ];"),
+            [problem("approximate numbers aren't supported yet", "3.0")]
+        );
+
+        // The statements around an unsupported one still parse.
+        let src = "procedure p{} [ x := 1; if c [ call q{}; ] else [ call r{}; ]; call s{}; ];";
+        assert_eq!(
+            problems(src),
+            [
+                problem("assignments aren't supported yet", "x"),
+                problem("`if` statements aren't supported yet", "if"),
+            ]
+        );
+        let file = parse(src).file;
+        let statements = &operators(&file)[0].body.as_ref().unwrap().statements;
+        assert!(matches!(&statements[..], [Statement::Call(c)] if c.procedure.text == "s"));
+    }
+
+    #[test]
+    fn parsing_resumes_after_a_broken_declaration() {
+        let src = "type 42; type Text; procedure p{a} [ call q{}; ]; procedure r{};";
+        assert_eq!(
+            problems(src),
+            [
+                problem("expected a type name, found `42`", "42"),
+                problem("expected `:`, found `}`", "}"),
+            ]
+        );
+
+        let names: Vec<String> = parse(src)
+            .file
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Type(t) => t.name.text.clone(),
+                Item::Operator(o) => o.name.text.clone(),
+            })
+            .collect();
+        assert_eq!(names, ["Text", "r"]);
+    }
+
+    #[test]
+    fn keywords_are_keywords_only_where_the_grammar_expects_them() {
+        let src = "procedure type{out: Text, out var: Text};";
+        let classes: Vec<(&str, Highlight)> = parse(src)
+            .highlights
+            .into_iter()
+            .map(|(span, class)| (&src[span], class))
+            .collect();
+
+        assert_eq!(
+            classes,
+            [
+                ("procedure", Highlight::Keyword),
+                ("type", Highlight::Function),
+                ("out", Highlight::Parameter),
+                ("Text", Highlight::Type),
+                ("out", Highlight::Keyword),
+                ("var", Highlight::Parameter),
+                ("Text", Highlight::Type),
+            ]
+        );
+    }
+}

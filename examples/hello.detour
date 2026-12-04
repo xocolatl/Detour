@@ -5,4 +5,4 @@
 
 procedure main{} [
     call writeln{"Hello, world!"};
-]
+];

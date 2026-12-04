@@ -1,28 +1,33 @@
 //! A language server for Detour.
 //!
-//! So far it provides only semantic tokens: syntax highlighting that comes from the compiler's
-//! own classification of the source text, so that the editor never needs a grammar of its own.
+//! It provides two things so far, both straight from the compiler's parser: semantic tokens,
+//! so that the editor never needs a grammar of its own, and diagnostics, which put the parser's
+//! errors in the editor as you type.
 //!
 //! The server is single-threaded and synchronous. It keeps the full text of every open
 //! document, replaced wholesale on each change, and recomputes everything a request needs from
 //! that text. Documents are small enough for this to be fast, and it means there is no state to
-//! get out of step with the editor.
+//! get out of step with the editor. Diagnostics are published whenever a document is opened or
+//! changed, and cleared when it is closed.
 
 use std::collections::HashMap;
 use std::error::Error;
 
 use detour_syntax::highlight::{Highlight, highlight};
+use detour_syntax::parser::parse;
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
 use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, Notification as _,
+    PublishDiagnostics,
 };
 use lsp_types::request::{Request as _, SemanticTokensFullRequest};
 use lsp_types::{
-    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    SemanticToken, SemanticTokenType, SemanticTokens, SemanticTokensFullOptions,
-    SemanticTokensLegend, SemanticTokensOptions, SemanticTokensParams, SemanticTokensResult,
+    Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams, Position, PublishDiagnosticsParams, Range, SemanticToken,
+    SemanticTokenType, SemanticTokens, SemanticTokensFullOptions, SemanticTokensLegend,
+    SemanticTokensOptions, SemanticTokensParams, SemanticTokensResult,
     SemanticTokensServerCapabilities, ServerCapabilities, TextDocumentSyncCapability,
-    TextDocumentSyncKind,
+    TextDocumentSyncKind, Uri,
 };
 
 /// The text of each open document, by URI.
@@ -55,8 +60,9 @@ pub fn run(connection: &Connection) -> Result<(), Box<dyn Error + Send + Sync>> 
     // wait for its `initialized`.
     connection.initialize(serde_json::to_value(capabilities())?)?;
 
-    // Requests get a response each; notifications only update the open documents. The server
-    // never sends requests of its own, so any responses it receives are ignored.
+    // Requests get a response each. Notifications update the open documents, and any document
+    // that changed gets fresh diagnostics. The server never sends requests of its own, so any
+    // responses it receives are ignored.
     let mut documents = Documents::new();
     for message in &connection.receiver {
         match message {
@@ -69,7 +75,22 @@ pub fn run(connection: &Connection) -> Result<(), Box<dyn Error + Send + Sync>> 
                     .sender
                     .send(Message::Response(respond(request, &documents)))?;
             }
-            Message::Notification(notification) => update(&mut documents, notification),
+            Message::Notification(notification) => {
+                if let Some(uri) = update(&mut documents, notification) {
+                    let text = documents.get(uri.as_str());
+                    let params = PublishDiagnosticsParams {
+                        diagnostics: text.map(|text| diagnostics(text)).unwrap_or_default(),
+                        uri,
+                        version: None,
+                    };
+                    connection
+                        .sender
+                        .send(Message::Notification(Notification::new(
+                            PublishDiagnostics::METHOD.to_owned(),
+                            params,
+                        )))?;
+                }
+            }
             Message::Response(_) => {}
         }
     }
@@ -112,75 +133,112 @@ fn respond(request: Request, documents: &Documents) -> Response {
     }
 }
 
-/// Keeps `documents` in step with the client's open files.
+/// Keeps `documents` in step with the client's open files, returning the URI of the document
+/// whose diagnostics need publishing again, if any.
 ///
 /// Notifications get no response, so one the server can't parse is simply dropped.
-fn update(documents: &mut Documents, notification: Notification) {
+fn update(documents: &mut Documents, notification: Notification) -> Option<Uri> {
     let params = notification.params;
     match notification.method.as_str() {
         DidOpenTextDocument::METHOD => {
-            if let Ok(p) = serde_json::from_value::<DidOpenTextDocumentParams>(params) {
-                documents.insert(
-                    p.text_document.uri.as_str().to_owned(),
-                    p.text_document.text,
-                );
-            }
+            let p = serde_json::from_value::<DidOpenTextDocumentParams>(params).ok()?;
+            documents.insert(
+                p.text_document.uri.as_str().to_owned(),
+                p.text_document.text,
+            );
+            Some(p.text_document.uri)
         }
         DidChangeTextDocument::METHOD => {
             // The server asks for full-text sync, so the last change holds the whole document.
-            if let Ok(mut p) = serde_json::from_value::<DidChangeTextDocumentParams>(params)
-                && let Some(change) = p.content_changes.pop()
-            {
-                documents.insert(p.text_document.uri.as_str().to_owned(), change.text);
-            }
+            let mut p = serde_json::from_value::<DidChangeTextDocumentParams>(params).ok()?;
+            let change = p.content_changes.pop()?;
+            documents.insert(p.text_document.uri.as_str().to_owned(), change.text);
+            Some(p.text_document.uri)
         }
         DidCloseTextDocument::METHOD => {
-            if let Ok(p) = serde_json::from_value::<DidCloseTextDocumentParams>(params) {
-                documents.remove(p.text_document.uri.as_str());
-            }
+            // Publishing for a closed document clears its diagnostics.
+            let p = serde_json::from_value::<DidCloseTextDocumentParams>(params).ok()?;
+            documents.remove(p.text_document.uri.as_str());
+            Some(p.text_document.uri)
         }
-        _ => {}
+        _ => None,
     }
+}
+
+/// The parser's errors for `text`, as LSP diagnostics.
+pub fn diagnostics(text: &str) -> Vec<Diagnostic> {
+    let lines = LineIndex::new(text);
+
+    parse(text)
+        .diagnostics
+        .into_iter()
+        .map(|d| Diagnostic {
+            range: Range::new(lines.position(d.span.start), lines.position(d.span.end)),
+            severity: Some(DiagnosticSeverity::ERROR),
+            source: Some("detour".to_owned()),
+            message: d.message,
+            ..Default::default()
+        })
+        .collect()
 }
 
 /// Encodes the highlighted tokens of `text` as LSP semantic tokens.
 ///
 /// The protocol gives each token's position relative to the token before it: a change of line,
 /// then a column that is relative to the previous token's column when both are on the same
-/// line. Columns and lengths are in UTF-16 code units, the protocol's default encoding. The
-/// encoding assumes no token spans lines, which the lexer guarantees.
+/// line. The encoding assumes no token spans lines, which the lexer guarantees.
 pub fn semantic_tokens(text: &str) -> Vec<SemanticToken> {
-    let mut result = Vec::new();
-    let (mut line, mut line_start, mut scanned) = (0, 0, 0);
-    let (mut previous_line, mut previous_start) = (0, 0);
-    for (span, class) in highlight(text) {
-        // Count the line breaks between the last token and this one. The protocol accepts
-        // `\n`, `\r\n` and a lone `\r`; for `\r\n` the line is counted at the `\n`.
-        for (offset, c) in text[scanned..span.start].char_indices() {
-            let at = scanned + offset;
-            if c == '\n' || (c == '\r' && text.as_bytes().get(at + 1) != Some(&b'\n')) {
-                line += 1;
-                line_start = at + 1;
-            }
-        }
-        scanned = span.start;
+    let lines = LineIndex::new(text);
 
-        let start = utf16_len(&text[line_start..span.start]);
+    let mut result = Vec::new();
+    let mut previous = Position::new(0, 0);
+    for (span, class) in highlight(text) {
+        let start = lines.position(span.start);
         result.push(SemanticToken {
-            delta_line: line - previous_line,
-            delta_start: if line == previous_line {
-                start - previous_start
+            delta_line: start.line - previous.line,
+            delta_start: if start.line == previous.line {
+                start.character - previous.character
             } else {
-                start
+                start.character
             },
             length: utf16_len(&text[span]),
             token_type: Highlight::ALL.iter().position(|&h| h == class).unwrap() as u32,
             token_modifiers_bitset: 0,
         });
-        (previous_line, previous_start) = (line, start);
+        previous = start;
     }
 
     result
+}
+
+/// Converts byte offsets in a text into the protocol's positions: a line number, and a column
+/// counted in UTF-16 code units, the protocol's default encoding.
+struct LineIndex<'t> {
+    text: &'t str,
+    /// The byte offset at which each line starts. The protocol counts `\n`, `\r\n` and a lone
+    /// `\r` as line breaks; for `\r\n` the new line starts after the `\n`.
+    starts: Vec<usize>,
+}
+
+impl<'t> LineIndex<'t> {
+    fn new(text: &'t str) -> Self {
+        let bytes = text.as_bytes();
+        let mut starts = vec![0];
+        for (at, &byte) in bytes.iter().enumerate() {
+            if byte == b'\n' || (byte == b'\r' && bytes.get(at + 1) != Some(&b'\n')) {
+                starts.push(at + 1);
+            }
+        }
+
+        LineIndex { text, starts }
+    }
+
+    fn position(&self, offset: usize) -> Position {
+        let line = self.starts.partition_point(|&start| start <= offset) - 1;
+        let column = utf16_len(&self.text[self.starts[line]..offset]);
+
+        Position::new(line as u32, column)
+    }
 }
 
 /// The length of `s` in UTF-16 code units.
@@ -194,12 +252,11 @@ fn token_type(class: Highlight) -> SemanticTokenType {
         Highlight::Keyword => SemanticTokenType::KEYWORD,
         Highlight::Type => SemanticTokenType::TYPE,
         Highlight::Function => SemanticTokenType::FUNCTION,
+        Highlight::Parameter => SemanticTokenType::PARAMETER,
         Highlight::Variable => SemanticTokenType::VARIABLE,
-        Highlight::Property => SemanticTokenType::PROPERTY,
         Highlight::Number => SemanticTokenType::NUMBER,
         Highlight::String => SemanticTokenType::STRING,
         Highlight::Comment => SemanticTokenType::COMMENT,
-        Highlight::Operator => SemanticTokenType::OPERATOR,
     }
 }
 
@@ -207,7 +264,8 @@ fn token_type(class: Highlight) -> SemanticTokenType {
 mod tests {
     use super::*;
 
-    /// (delta line, delta start, length) for each token.
+    /// (delta line, delta start, length) for each token. Numbers are highlighted wherever they
+    /// appear, so they make convenient tokens to position.
     fn positions(text: &str) -> Vec<(u32, u32, u32)> {
         semantic_tokens(text)
             .into_iter()
@@ -217,20 +275,43 @@ mod tests {
 
     #[test]
     fn positions_are_relative_to_the_previous_token() {
-        assert_eq!(positions("var x\n  y"), [(0, 0, 3), (0, 4, 1), (1, 2, 1)]);
+        assert_eq!(positions("1 22\n  3"), [(0, 0, 1), (0, 2, 2), (1, 2, 1)]);
     }
 
     #[test]
     fn columns_count_utf16_code_units() {
         // é is one UTF-16 unit and 😀 is two, so the literal is 5 units long.
-        assert_eq!(positions("\"é😀\" x"), [(0, 0, 5), (0, 6, 1)]);
+        assert_eq!(positions("\"é😀\" 1"), [(0, 0, 5), (0, 6, 1)]);
     }
 
     #[test]
     fn all_line_endings_start_new_lines() {
         assert_eq!(
-            positions("a\r\nb\rc\nd"),
+            positions("1\r\n2\r3\n4"),
             [(0, 0, 1), (1, 0, 1), (1, 0, 1), (1, 0, 1)]
+        );
+    }
+
+    #[test]
+    fn diagnostics_point_at_the_problem() {
+        let found = diagnostics("type Text\n-- note\ntype Café Bad;");
+        let [missing, extra] = &found[..] else {
+            panic!("expected two diagnostics, got {found:?}");
+        };
+
+        // A missing `;` is reported at the token found in its place: `type` on line 2.
+        assert_eq!(missing.message, "expected `;`, found `type`");
+        assert_eq!(
+            missing.range,
+            Range::new(Position::new(2, 0), Position::new(2, 4))
+        );
+        assert_eq!(missing.severity, Some(DiagnosticSeverity::ERROR));
+
+        // `é` takes two bytes but one UTF-16 unit, so `Bad` starts in column 10.
+        assert_eq!(extra.message, "expected `;`, found `Bad`");
+        assert_eq!(
+            extra.range,
+            Range::new(Position::new(2, 10), Position::new(2, 13))
         );
     }
 }
