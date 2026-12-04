@@ -13,9 +13,9 @@
 use detour_algebra::{Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{Call, Expression, File, Item, Mode, Name, OperatorKind, Span, Statement};
 
-/// Which file a declaration comes from.
-pub(crate) const PRELUDE: i64 = 0;
-pub(crate) const PROGRAM: i64 = 1;
+/// Which file a declaration comes from, as the `file` attribute of `declarations`.
+pub(crate) const PRELUDE: &str = "prelude";
+pub(crate) const PROGRAM: &str = "program";
 
 pub(crate) struct Facts {
     /// `{type, declaration}`: every declared type.
@@ -76,7 +76,7 @@ impl Facts {
             declarations: relation(
                 &[
                     ("declaration", Integer),
-                    ("file", Integer),
+                    ("file", Text),
                     ("start", Integer),
                     ("end", Integer),
                 ],
@@ -155,7 +155,7 @@ impl Rows {
     }
 
     /// Records a declaration of `name` in `file`, returning its number.
-    fn declare(&mut self, name: &Name, file: i64) -> i64 {
+    fn declare(&mut self, name: &Name, file: &str) -> i64 {
         let number = self.number();
         let [start, end] = span(&name.span);
         self.declarations
@@ -163,7 +163,7 @@ impl Rows {
         number
     }
 
-    fn file(&mut self, file: &File, which: i64) {
+    fn file(&mut self, file: &File, which: &str) {
         for item in &file.items {
             match item {
                 Item::Type(declaration) => {

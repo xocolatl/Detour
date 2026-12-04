@@ -1,7 +1,7 @@
 //! Each rule of the checker, on small programs. Every expected problem is given as its message
 //! and the text it points at.
 
-use detour_check::{PRELUDE, check};
+use detour_check::{Declaration, PRELUDE, Source, check};
 
 const HELLO: &str = include_str!("../../../examples/hello.detour");
 
@@ -10,6 +10,7 @@ const MAIN: &str = "procedure main{} [ ];\n";
 
 fn problems(src: &str) -> Vec<(String, &str)> {
     check(src)
+        .diagnostics
         .into_iter()
         .map(|d| (d.message, &src[d.span]))
         .collect()
@@ -243,5 +244,68 @@ fn syntax_errors_come_back_with_the_checkers_problems() {
             problem("there is no procedure named `writelm`", "writelm"),
             problem("expected a procedure name, found `]`", "]"),
         ]
+    );
+}
+
+/// Where `needle` first appears in `haystack`, skipping `skip` bytes of it: the position of a
+/// name in a declaration or call.
+fn position(haystack: &str, needle: &str, skip: usize) -> usize {
+    haystack.find(needle).unwrap() + skip
+}
+
+#[test]
+fn calls_resolve_to_the_operator_they_call() {
+    let checked = check(HELLO);
+    let call = position(HELLO, "call writeln", "call ".len());
+    assert_eq!(
+        checked.resolution(call),
+        Some(Declaration {
+            source: Source::Prelude,
+            position: position(PRELUDE, "procedure writeln", "procedure ".len()),
+        })
+    );
+}
+
+#[test]
+fn overloaded_calls_resolve_by_heading() {
+    let src = format!(
+        "procedure show{{n: Integer}};\nprocedure show{{t: Text}};\n{}",
+        in_main(r#"call show{1}; call show{"a"};"#)
+    );
+    let checked = check(&src);
+    let integer = position(&src, "show{n", 0);
+    let text = position(&src, "show{t", 0);
+
+    assert_eq!(
+        checked.resolution(position(&src, "show{1}", 0)),
+        Some(Declaration {
+            source: Source::Program,
+            position: integer
+        })
+    );
+    assert_eq!(
+        checked.resolution(position(&src, "show{\"a\"}", 0)),
+        Some(Declaration {
+            source: Source::Program,
+            position: text
+        })
+    );
+}
+
+#[test]
+fn calls_that_dont_resolve_have_no_resolution() {
+    let unknown = in_main(r#"call writelm{"x"};"#);
+    assert_eq!(
+        check(&unknown).resolution(position(&unknown, "writelm", 0)),
+        None
+    );
+
+    let alike = format!(
+        "procedure show{{n: Integer}};\nprocedure show{{m: Integer}};\n{}",
+        in_main("call show{1};")
+    );
+    assert_eq!(
+        check(&alike).resolution(position(&alike, "show{1}", 0)),
+        None
     );
 }

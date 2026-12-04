@@ -11,6 +11,9 @@
 //! - only a variable that may be changed is passed as `var` or `out`, and no variable is passed
 //!   that way twice in one call.
 //!
+//! Besides the violations, the rules work out which operator each call resolves to, for the
+//! stages after checking.
+//!
 //! Fitting arguments to a heading follows the language's rules. A named argument goes to the
 //! parameter of that name. An unnamed variable goes to the parameter named like it, if there is
 //! one: `{line}` is shorthand for `{line: line}`. Otherwise an unnamed argument goes to the only
@@ -27,14 +30,24 @@ use detour_syntax::parser::Diagnostic;
 
 use crate::facts::{Facts, PROGRAM};
 
-pub(crate) fn violations(f: &Facts) -> Result<Vec<Diagnostic>, Error> {
+/// What applying the rules produces: the violations, and the calls that resolved.
+pub(crate) struct Outcome {
+    pub diagnostics: Vec<Diagnostic>,
+    /// `{call, file, operator}`, as described for [`crate::Checked::calls`].
+    pub calls: Relation,
+}
+
+pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     let mut found = Vec::new();
     types(f, &mut found)?;
     parameters(f, &mut found)?;
     entry_point(f, &mut found)?;
-    calls(f, &mut found)?;
+    let calls = calls(f, &mut found)?;
 
-    Ok(found)
+    Ok(Outcome {
+        diagnostics: found,
+        calls,
+    })
 }
 
 /// Unknown types in headings, and types declared more than once.
@@ -108,7 +121,8 @@ fn entry_point(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 }
 
 /// Calls: what they name, the variables their arguments use, and whether the arguments fit.
-fn calls(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+/// Returns the calls that resolved to exactly one procedure.
+fn calls(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<Relation, Error> {
     let procedures = and(&f.operators, &constant("kind", "procedure"))?;
     let functions = and(&f.operators, &constant("kind", "function"))?;
     let names = |operators: &Relation| -> Result<Relation, Error> {
@@ -300,18 +314,33 @@ fn calls(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             )
         },
     );
-    report(
-        found,
-        &at_call(&more_than_one(&fits, "candidate", &["call"])?)?,
-        |row| {
-            format!(
-                "this call could mean more than one `{}`",
-                row.text("procedure")
-            )
-        },
-    );
+    let ambiguous = more_than_one(&fits, "candidate", &["call"])?;
+    report(found, &at_call(&ambiguous)?, |row| {
+        format!(
+            "this call could mean more than one `{}`",
+            row.text("procedure")
+        )
+    });
 
-    Ok(())
+    // A call that exactly one procedure fits resolves to it. The stages after checking find
+    // calls and operators in the syntax trees by position, so that is how they are given: a
+    // call by where its procedure name is, an operator by its file and where its name is.
+    let resolved = and_not(&fits, &ambiguous)?;
+    let calls_at = rename(
+        &project(&f.call_spans, &["call", "start"])?,
+        "start",
+        "position",
+    )?;
+    let operators_at = rename_all(
+        &project(&f.declarations, &["declaration", "file", "start"])?,
+        &[("declaration", "candidate"), ("start", "operator")],
+    )?;
+    let located = project(
+        &and(&and(&resolved, &calls_at)?, &operators_at)?,
+        &["position", "file", "operator"],
+    )?;
+
+    rename(&located, "position", "call")
 }
 
 /// Arguments passed as `var` or `out`: they must be variables that may be changed, and no

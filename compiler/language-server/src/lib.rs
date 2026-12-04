@@ -170,6 +170,7 @@ pub fn diagnostics(text: &str) -> Vec<Diagnostic> {
     let lines = LineIndex::new(text);
 
     check(text)
+        .diagnostics
         .into_iter()
         .map(|d| Diagnostic {
             range: Range::new(lines.position(d.span.start), lines.position(d.span.end)),
