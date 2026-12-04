@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+#
+# Formatting, lints and tests for every commit being pushed.
+#
+# Git passes one line per ref being pushed on stdin:
+#
+#     <local ref> <local object> <remote ref> <remote object>
+#
+# The tip of each pushed ref is checked out into a scratch worktree and checked there, so
+# uncommitted changes in the working tree can't make the checks pass or fail. The scratch
+# worktree lives at a fixed place inside compiler/target, which git ignores, and is kept
+# between pushes along with its own build directory, so cargo only rebuilds what changed.
+# It builds separately from the main working tree so that it never replaces the language
+# server binary the editor is using.
+
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+scratch="$root/compiler/target/pre-push"
+status=0
+
+# An object name of all zeros means the ref is being deleted. Its length depends on the hash
+# the repository uses, so derive it from a real object name.
+zero=$(git hash-object --stdin </dev/null | tr '[:xdigit:]' '0')
+
+# Runs a command, showing its output only if it fails. A passing push stays quiet.
+quietly() {
+    local log
+    log=$(mktemp)
+    if ! "$@" >"$log" 2>&1; then
+        cat "$log" >&2
+        rm -f "$log"
+        return 1
+    fi
+    rm -f "$log"
+}
+
+# Checks out the given commit in the scratch worktree, creating the worktree if needed.
+# `cargo clean` deletes the directory without telling git, so first forget any worktrees that
+# have gone missing.
+checkout() {
+    git worktree prune
+    if [ -e "$scratch/.git" ]; then
+        git -C "$scratch" checkout --quiet --force --detach "$1"
+    else
+        rm -rf "$scratch"
+        git worktree add --quiet --detach "$scratch" "$1"
+    fi
+}
+
+while read -r local_ref local_object _remote_ref _remote_object; do
+    if [ "$local_object" = "$zero" ]; then
+        continue
+    fi
+
+    echo "pre-push: checking $local_ref at ${local_object:0:12}" >&2
+    checkout "$local_object" </dev/null
+
+    if [ ! -d "$scratch/compiler" ]; then
+        echo "pre-push: no compiler/ directory in $local_ref; nothing to check" >&2
+        continue
+    fi
+
+    # --locked fails if Cargo.lock doesn't match the committed Cargo.toml files.
+    if ! (
+        cd "$scratch/compiler"
+        quietly cargo fmt --check &&
+            quietly cargo clippy --locked --all-targets -- -D warnings &&
+            quietly cargo test --locked
+    ) </dev/null; then
+        echo "pre-push: $local_ref failed the checks above" >&2
+        status=1
+    fi
+done
+
+exit "$status"

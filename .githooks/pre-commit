@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+#
+# Fast checks on exactly what is about to be committed.
+#
+# Every check reads the staged version of a file from the index rather than the copy in the
+# working tree, so a file that is only partly staged is judged by what will actually go into
+# the commit. Checks that need the whole project to build, clippy and the tests, are in
+# pre-push.
+#
+# Enable these hooks in a clone with:
+#
+#     git config core.hooksPath .githooks
+
+set -euo pipefail
+
+status=0
+
+fail() {
+    echo "pre-commit: $*" >&2
+    status=1
+}
+
+# rustfmt can't see Cargo.toml when it reads from stdin, so give it the workspace's edition.
+# The manifest may not be staged at all, as in a commit that touches no Rust, so a failed
+# lookup falls back to the current edition instead of failing the hook.
+edition=$(git show :compiler/Cargo.toml 2>/dev/null | sed -n 's/^edition = "\(.*\)"$/\1/p' || true)
+edition=${edition:-2024}
+
+# Whitespace errors and leftover conflict markers anywhere in the staged changes.
+if ! git diff --cached --check; then
+    fail "fix the whitespace errors or conflict markers above"
+fi
+
+# Check each file being added or changed, according to its kind. Names are NUL-separated so
+# that unusual file names survive the trip.
+while IFS= read -r -d '' file; do
+    case "$file" in
+        *.rs)
+            # rustfmt --check always succeeds on stdin, so compare its output with the staged
+            # text instead. A file rustfmt can't parse fails here too, thanks to pipefail.
+            if ! git show ":$file" | rustfmt --edition "$edition" --emit stdout 2>/dev/null \
+                | cmp -s - <(git show ":$file"); then
+                fail "$file isn't formatted; run cargo fmt in compiler/"
+            fi
+            ;;
+
+        *.js)
+            if ! git show ":$file" | node --check -; then
+                fail "$file has a syntax error"
+            fi
+            ;;
+
+        .vscode/*.json | */.vscode/*.json)
+            # VS Code's own settings files allow comments, so they aren't strict JSON.
+            ;;
+
+        *.json)
+            if ! git show ":$file" \
+                | node -e 'JSON.parse(require("fs").readFileSync(0, "utf8"))' 2>/dev/null; then
+                fail "$file isn't valid JSON"
+            fi
+            ;;
+
+        *.xml | *.xsl | *.xslt)
+            if ! git show ":$file" | xmllint --noout -; then
+                fail "$file isn't well-formed XML"
+            fi
+            ;;
+    esac
+done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+
+exit "$status"
