@@ -6,8 +6,9 @@
 //! rule (see [`rules`]): a call to an unknown procedure, for example, is a call ◄AND► the
 //! complement of the procedure names. Only turning violations into messages is plain Rust.
 //!
-//! Besides the problems, checking works out which operator each call resolves to, which is what
-//! the stages after checking need.
+//! Besides the problems, checking works out what the stages after it need: the operator each
+//! call resolves to, and the parameter each of its arguments goes to. Those stages get the
+//! syntax trees from here too, so that nothing is parsed or worked out twice.
 //!
 //! The checker works on whatever the parser managed to build, so a program with syntax errors
 //! is still checked as far as it goes, and its diagnostics come back together with the
@@ -17,6 +18,7 @@ mod facts;
 mod rules;
 
 use detour_algebra::{Attribute, Relation, Type, Value, and};
+use detour_syntax::ast::File;
 use detour_syntax::parser::{Diagnostic, parse};
 
 use crate::facts::Facts;
@@ -32,6 +34,13 @@ pub struct Checked {
     /// the byte position of the call's procedure name in the program, `file` is `"prelude"` or
     /// `"program"`, and `operator` is the byte position of the operator's name in that file.
     pub calls: Relation,
+    /// `{argument, parameter}`: the parameter each argument of a resolved call goes to.
+    /// `argument` is the byte position where the argument starts in the program.
+    pub arguments: Relation,
+    /// The prelude's syntax tree.
+    pub prelude: File,
+    /// The program's syntax tree, as far as it parsed.
+    pub program: File,
 }
 
 /// The file a declaration is in.
@@ -52,12 +61,7 @@ impl Checked {
     /// The operator that the call whose procedure name starts at `position` resolved to, if it
     /// resolved to exactly one.
     pub fn resolution(&self, position: usize) -> Option<Declaration> {
-        let at = Relation::new(
-            vec![Attribute::new("call", Type::Integer)],
-            [vec![Value::from(position as i64)]],
-        )
-        .ok()?;
-        let found = and(&self.calls, &at).ok()?;
+        let found = and(&self.calls, &at("call", position)).ok()?;
         let tuple = found.tuples().first()?;
         let value = |name: &str| found.position(name).map(|at| &tuple[at]);
 
@@ -74,6 +78,25 @@ impl Checked {
             position: *operator as usize,
         })
     }
+
+    /// The parameter that the argument starting at `position` goes to, if its call resolved.
+    pub fn parameter(&self, position: usize) -> Option<String> {
+        let found = and(&self.arguments, &at("argument", position)).ok()?;
+        let tuple = found.tuples().first()?;
+        match &tuple[found.position("parameter")?] {
+            Value::Text(parameter) => Some(parameter.to_string()),
+            _ => None,
+        }
+    }
+}
+
+/// The single-tuple relation `{attribute: position}`, for looking something up by position.
+fn at(attribute: &str, position: usize) -> Relation {
+    Relation::new(
+        vec![Attribute::new(attribute, Type::Integer)],
+        [vec![Value::from(position as i64)]],
+    )
+    .expect("one integer of the attribute's own type")
 }
 
 /// Checks `program` against the prelude and itself.
@@ -94,19 +117,27 @@ pub fn check_with(prelude: &str, program: &str) -> Checked {
 
     // A relational operation can only fail here if the checker itself is wrong, since every
     // relation it works on is one it built. Such a failure is reported rather than allowed to
-    // bring down the editor, and no calls are taken to have resolved.
+    // bring down the editor, and nothing is taken to have resolved.
     let mut diagnostics = parsed.diagnostics;
-    let calls = match Facts::gather(&prelude.file, &parsed.file).and_then(|f| rules::apply(&f)) {
+    let gathered = Facts::gather(&prelude.file, &parsed.file).and_then(|f| rules::apply(&f));
+    let (calls, arguments) = match gathered {
         Ok(outcome) => {
             diagnostics.extend(outcome.diagnostics);
-            outcome.calls
+            (outcome.calls, outcome.arguments)
         }
         Err(error) => {
             diagnostics.push(Diagnostic {
                 span: 0..0,
                 message: format!("internal error in the checker: {error}"),
             });
-            no_calls()
+            (
+                empty(&[
+                    ("call", Type::Integer),
+                    ("file", Type::Text),
+                    ("operator", Type::Integer),
+                ]),
+                empty(&[("argument", Type::Integer), ("parameter", Type::Text)]),
+            )
         }
     };
 
@@ -115,16 +146,21 @@ pub fn check_with(prelude: &str, program: &str) -> Checked {
     });
     diagnostics.dedup();
 
-    Checked { diagnostics, calls }
+    Checked {
+        diagnostics,
+        calls,
+        arguments,
+        prelude: prelude.file,
+        program: parsed.file,
+    }
 }
 
-/// An empty relation with the heading of [`Checked::calls`].
-fn no_calls() -> Relation {
-    let layout = vec![
-        Attribute::new("call", Type::Integer),
-        Attribute::new("file", Type::Text),
-        Attribute::new("operator", Type::Integer),
-    ];
+/// An empty relation with the given heading.
+fn empty(heading: &[(&str, Type)]) -> Relation {
+    let layout = heading
+        .iter()
+        .map(|&(name, ty)| Attribute::new(name, ty))
+        .collect();
 
     Relation::new(layout, Vec::<Vec<Value>>::new()).expect("a heading without duplicates")
 }

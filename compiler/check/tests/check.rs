@@ -453,3 +453,32 @@ fn out_parameters_have_no_value_until_given_one() {
         [problem("`y` has no value yet here", "b: y")]
     );
 }
+
+#[test]
+fn each_argument_of_a_resolved_call_knows_its_parameter() {
+    let src = format!(
+        "{MAIN}procedure two{{a: Text, b: Text}} [ ];\n\
+         procedure p{{a: Text}} [ call two{{a, b: \"x\"}}; call writeln{{\"y\"}}; ];"
+    );
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(
+        checked.parameter(position(&src, "a, b", 0)).as_deref(),
+        Some("a")
+    );
+    assert_eq!(
+        checked.parameter(position(&src, "b: \"x\"", 0)).as_deref(),
+        Some("b")
+    );
+    assert_eq!(
+        checked.parameter(position(&src, "\"y\"", 0)).as_deref(),
+        Some("line")
+    );
+
+    // An argument of a call that didn't resolve has no parameter.
+    let unknown = in_main(r#"call writelm{"x"};"#);
+    assert_eq!(
+        check(&unknown).parameter(position(&unknown, "\"x\"", 0)),
+        None
+    );
+}

@@ -40,6 +40,8 @@ pub(crate) struct Outcome {
     pub diagnostics: Vec<Diagnostic>,
     /// `{call, file, operator}`, as described for [`crate::Checked::calls`].
     pub calls: Relation,
+    /// `{argument, parameter}`, as described for [`crate::Checked::arguments`].
+    pub arguments: Relation,
 }
 
 pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
@@ -50,11 +52,12 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     entry_point(f, &mut found)?;
     literals(f, &mut found)?;
     assignment(f, &mut found)?;
-    let calls = calls(f, &mut found)?;
+    let (calls, arguments) = calls(f, &mut found)?;
 
     Ok(Outcome {
         diagnostics: found,
         calls,
+        arguments,
     })
 }
 
@@ -274,8 +277,9 @@ fn assignment(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 }
 
 /// Calls: what they name, the variables their arguments use, and whether the arguments fit.
-/// Returns the calls that resolved to exactly one procedure.
-fn calls(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<Relation, Error> {
+/// Returns the calls that resolved to exactly one procedure, and the parameter each of their
+/// arguments goes to.
+fn calls(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(Relation, Relation), Error> {
     let procedures = and(&f.operators, &constant("kind", "procedure"))?;
     let functions = and(&f.operators, &constant("kind", "function"))?;
     let names = |operators: &Relation| -> Result<Relation, Error> {
@@ -493,7 +497,21 @@ fn calls(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<Relation, Error> {
         &["position", "file", "operator"],
     )?;
 
-    rename(&located, "position", "call")
+    // The parameter each argument of a resolved call goes to, by where the argument starts.
+    let arguments_at = rename(
+        &project(&f.argument_spans, &["argument", "start"])?,
+        "start",
+        "position",
+    )?;
+    let bound = project(
+        &and(&and(&bindings, &resolved)?, &arguments_at)?,
+        &["position", "parameter"],
+    )?;
+
+    Ok((
+        rename(&located, "position", "call")?,
+        rename(&bound, "position", "argument")?,
+    ))
 }
 
 /// Arguments passed as `var` or `out`: they must be variables that may be changed, and no
