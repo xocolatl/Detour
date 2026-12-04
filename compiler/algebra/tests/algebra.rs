@@ -1,0 +1,258 @@
+use detour_algebra::{
+    Attribute, Error, Relation, Type, Value, and, and_not, compose, not, or, remove, rename, tclose,
+};
+
+/// `rel!({a: Integer, b: Text} [1, "x"] [2, "y"])` builds a relation in the given layout.
+macro_rules! rel {
+    ({ $($attr:ident : $ty:ident),* $(,)? } $([ $($value:expr),* $(,)? ])*) => {{
+        let rows: Vec<Vec<Value>> = vec![$(vec![$(Value::from($value)),*]),*];
+        Relation::new(vec![$(Attribute::new(stringify!($attr), Type::$ty)),*], rows).unwrap()
+    }};
+}
+
+fn names(r: &Relation) -> Vec<&str> {
+    r.layout().iter().map(|attr| &*attr.name).collect()
+}
+
+fn suppliers() -> Relation {
+    rel!({s: Text, city: Text} ["S1", "London"] ["S2", "Paris"] ["S3", "Paris"])
+}
+
+fn shipments() -> Relation {
+    rel!({s: Text, p: Text} ["S1", "P1"] ["S1", "P2"] ["S2", "P1"])
+}
+
+#[test]
+fn construction_discards_duplicate_tuples() {
+    assert_eq!(rel!({a: Integer} [1] [1] [2]).cardinality(), 2);
+}
+
+#[test]
+fn construction_checks_headings_and_tuples() {
+    let layout = || vec![Attribute::new("a", Type::Integer)];
+    assert_eq!(
+        Relation::new(layout(), vec![vec![Value::from("x")]]).unwrap_err(),
+        Error::TypeMismatch {
+            attribute: "a".into(),
+            expected: Type::Integer,
+            found: Type::Text
+        }
+    );
+    assert_eq!(
+        Relation::new(layout(), vec![vec![Value::from(1), Value::from(2)]]).unwrap_err(),
+        Error::Arity {
+            expected: 1,
+            found: 2
+        }
+    );
+    let twice = vec![
+        Attribute::new("a", Type::Integer),
+        Attribute::new("a", Type::Text),
+    ];
+    assert_eq!(
+        Relation::new(twice, Vec::<Vec<Value>>::new()).unwrap_err(),
+        Error::DuplicateAttribute("a".into())
+    );
+}
+
+#[test]
+fn equality_ignores_layout() {
+    assert_eq!(
+        rel!({a: Integer, b: Text} [1, "x"] [2, "y"]),
+        rel!({b: Text, a: Integer} ["y", 2] ["x", 1])
+    );
+    assert_ne!(rel!({a: Integer} [1]), rel!({b: Integer} [1]));
+    assert_ne!(rel!({a: Integer}), rel!({a: Text}));
+    assert_ne!(Relation::dee(), Relation::dum());
+}
+
+#[test]
+fn with_prefix_reorders_and_resorts() {
+    let r = rel!({a: Integer, b: Integer} [1, 2] [2, 1]);
+    let by_b = r.with_prefix(&["b"]).unwrap();
+    assert_eq!(names(&by_b), ["b", "a"]);
+    assert_eq!(*by_b.tuples()[0], [Value::from(1), Value::from(2)]);
+    assert_eq!(by_b, r);
+}
+
+#[test]
+fn with_prefix_shares_tuples_when_already_in_order() {
+    let r = rel!({a: Integer, b: Integer} [1, 2] [2, 1]);
+    let same = r.with_prefix(&["a"]).unwrap();
+    assert!(std::ptr::eq(r.tuples(), same.tuples()));
+}
+
+#[test]
+fn rename_renames_one_attribute() {
+    assert_eq!(
+        rename(&suppliers(), "city", "town").unwrap(),
+        rel!({s: Text, town: Text} ["S1", "London"] ["S2", "Paris"] ["S3", "Paris"])
+    );
+    assert_eq!(
+        rename(&suppliers(), "city", "s").unwrap_err(),
+        Error::DuplicateAttribute("s".into())
+    );
+    assert_eq!(
+        rename(&suppliers(), "x", "y").unwrap_err(),
+        Error::UnknownAttribute("x".into())
+    );
+}
+
+#[test]
+fn remove_projects_and_discards_duplicates() {
+    assert_eq!(
+        remove(&suppliers(), &["s"]).unwrap(),
+        rel!({city: Text} ["London"] ["Paris"])
+    );
+    assert_eq!(
+        remove(&suppliers(), &["s", "city"]).unwrap(),
+        Relation::dee()
+    );
+    assert_eq!(
+        remove(&suppliers(), &["x"]).unwrap_err(),
+        Error::UnknownAttribute("x".into())
+    );
+}
+
+#[test]
+fn and_is_natural_join_with_common_attributes_first() {
+    let joined = and(&suppliers(), &shipments()).unwrap();
+    assert_eq!(
+        joined,
+        rel!({s: Text, city: Text, p: Text}
+            ["S1", "London", "P1"] ["S1", "London", "P2"] ["S2", "Paris", "P1"])
+    );
+    assert_eq!(names(&joined), ["s", "city", "p"]);
+}
+
+#[test]
+fn and_without_common_attributes_is_product() {
+    let product = and(&rel!({a: Integer} [1] [2]), &rel!({b: Text} ["x"] ["y"])).unwrap();
+    assert_eq!(
+        product,
+        rel!({a: Integer, b: Text} [1, "x"] [1, "y"] [2, "x"] [2, "y"])
+    );
+}
+
+#[test]
+fn and_with_dee_and_dum() {
+    assert_eq!(and(&suppliers(), &Relation::dee()).unwrap(), suppliers());
+    assert_eq!(
+        and(&suppliers(), &Relation::dum()).unwrap(),
+        rel!({s: Text, city: Text})
+    );
+}
+
+#[test]
+fn and_rejects_conflicting_types() {
+    assert_eq!(
+        and(&rel!({a: Integer}), &rel!({a: Text})).unwrap_err(),
+        Error::ConflictingTypes {
+            attribute: "a".into(),
+            left: Type::Integer,
+            right: Type::Text
+        }
+    );
+}
+
+#[test]
+fn and_not_keeps_unmatched_tuples() {
+    let shipped = remove(&shipments(), &["p"]).unwrap();
+    assert_eq!(
+        and_not(&suppliers(), &shipped).unwrap(),
+        rel!({s: Text, city: Text} ["S3", "Paris"])
+    );
+    assert_eq!(
+        and_not(&suppliers(), &rel!({n: Integer})).unwrap_err(),
+        Error::Infinite {
+            operator: "◄NOT►",
+            attribute: "n".into()
+        }
+    );
+}
+
+#[test]
+fn not_of_finite_headings() {
+    assert_eq!(not(&Relation::dee()).unwrap(), Relation::dum());
+    assert_eq!(not(&Relation::dum()).unwrap(), Relation::dee());
+    assert_eq!(
+        not(&rel!({p: Boolean, q: Boolean} [true, true])).unwrap(),
+        rel!({p: Boolean, q: Boolean} [false, false] [false, true] [true, false])
+    );
+    assert_eq!(
+        not(&rel!({a: Integer} [1])).unwrap_err(),
+        Error::Infinite {
+            operator: "◄NOT►",
+            attribute: "a".into()
+        }
+    );
+}
+
+#[test]
+fn or_is_union_for_equal_headings() {
+    assert_eq!(
+        or(&rel!({a: Integer} [1] [2]), &rel!({a: Integer} [2] [3])).unwrap(),
+        rel!({a: Integer} [1] [2] [3])
+    );
+}
+
+#[test]
+fn or_ranges_over_finite_missing_attributes() {
+    assert_eq!(
+        or(
+            &rel!({a: Integer} [1]),
+            &rel!({a: Integer, flag: Boolean} [2, true])
+        )
+        .unwrap(),
+        rel!({a: Integer, flag: Boolean} [1, false] [1, true] [2, true])
+    );
+    assert_eq!(
+        or(&rel!({a: Integer}), &rel!({b: Integer})).unwrap_err(),
+        Error::Infinite {
+            operator: "◄OR►",
+            attribute: "b".into()
+        }
+    );
+}
+
+#[test]
+fn compose_removes_common_attributes() {
+    assert_eq!(
+        compose(&suppliers(), &shipments()).unwrap(),
+        rel!({city: Text, p: Text} ["London", "P1"] ["London", "P2"] ["Paris", "P1"])
+    );
+}
+
+#[test]
+fn tclose_follows_paths() {
+    assert_eq!(
+        tclose(&rel!({x: Integer, y: Integer} [1, 2] [2, 3] [3, 4])).unwrap(),
+        rel!({x: Integer, y: Integer} [1, 2] [1, 3] [1, 4] [2, 3] [2, 4] [3, 4])
+    );
+    assert_eq!(
+        tclose(&rel!({x: Integer, y: Integer} [1, 2] [2, 1])).unwrap(),
+        rel!({x: Integer, y: Integer} [1, 1] [1, 2] [2, 1] [2, 2])
+    );
+}
+
+#[test]
+fn tclose_needs_two_attributes_of_one_type() {
+    assert_eq!(
+        tclose(&rel!({x: Integer})).unwrap_err(),
+        Error::TCloseHeading
+    );
+    assert_eq!(
+        tclose(&rel!({x: Integer, y: Text})).unwrap_err(),
+        Error::TCloseHeading
+    );
+}
+
+#[test]
+fn display_uses_relation_literal_syntax() {
+    assert_eq!(Relation::dee().to_string(), "Relation {} { {} }");
+    assert_eq!(Relation::dum().to_string(), "Relation {} {}");
+    assert_eq!(
+        rel!({a: Integer, b: Text} [1, "x"]).to_string(),
+        r#"Relation {a: Integer, b: Text} { {a: 1, b: "x"} }"#
+    );
+}

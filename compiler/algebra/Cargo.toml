@@ -1,0 +1,8 @@
+[package]
+name = "detour-algebra"
+version = "0.1.0"
+edition.workspace = true
+description = "Relation values and the operators of Algebra A for the Detour engine"
+publish = false
+
+[dependencies]

@@ -1,0 +1,28 @@
+//! Relation values and the operators of Algebra A, the core of Detour's relational engine.
+//!
+//! Logically, a relation is a heading (a set of attributes) and a body (a set of tuples), and
+//! neither has any order. Physically, each [`Relation`] carries its own *layout*: the order its
+//! attributes are stored in. Its tuples are kept sorted in that layout, with no duplicates.
+//! An operator that needs its input in a particular order checks the layout and re-sorts only
+//! if the layout doesn't already provide that order (see [`Relation::with_prefix`]).
+//! Layouts never affect results: relations with the same heading and body are equal whatever
+//! their layouts.
+//!
+//! The operators follow Algebra A from *The Third Manifesto*, Appendix A: [`and`], [`or`],
+//! [`not`], [`rename`], [`remove`], [`compose`] and [`tclose`], plus [`and_not`], the finite
+//! form of `a ◄AND► (◄NOT► b)`.
+
+mod error;
+mod ops;
+mod relation;
+mod value;
+
+use std::sync::Arc;
+
+pub use error::Error;
+pub use ops::{and, and_not, compose, not, or, remove, rename, tclose};
+pub use relation::{Attribute, Relation, Tuple};
+pub use value::{Type, Value};
+
+/// An attribute name.
+pub type Name = Arc<str>;
