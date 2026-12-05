@@ -57,6 +57,43 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
   operation's result is of that one's result type. A value is never converted to another type
   to fit an operator, so <code>1 + 2e0</code> is an error.</p>
 
+  <section id="operator-functions">
+    <title>Operators and functions</title>
+
+    <p>Each operator calls a function that the prelude declares (see <ref to="prelude"/>),
+    except <code>not</code>, <code>and</code>, <code>or</code>, and <code>implies</code>, which
+    are the language's own. Which function each operator calls is part of the language:</p>
+
+    <table>
+      <head>
+        <cell>Operator</cell>
+        <cell>Function</cell>
+      </head>
+      <row><cell>binary <code>=</code></cell><cell><code>equal</code></cell></row>
+      <row><cell>binary <code>&lt;></code></cell><cell><code>not_equal</code></cell></row>
+      <row><cell>binary <code>&lt;</code></cell><cell><code>less</code></cell></row>
+      <row><cell>binary <code>&lt;=</code></cell><cell><code>less_or_equal</code></cell></row>
+      <row><cell>binary <code>></code></cell><cell><code>greater</code></cell></row>
+      <row><cell>binary <code>>=</code></cell><cell><code>greater_or_equal</code></cell></row>
+      <row><cell>binary <code>+</code></cell><cell><code>add</code></cell></row>
+      <row><cell>binary <code>-</code></cell><cell><code>subtract</code></cell></row>
+      <row><cell>binary <code>*</code></cell><cell><code>multiply</code></cell></row>
+      <row><cell>binary <code>/</code></cell><cell><code>quotient</code></cell></row>
+      <row><cell>binary <code>div</code></cell><cell><code>divide</code></cell></row>
+      <row><cell>binary <code>mod</code></cell><cell><code>modulo</code></cell></row>
+      <row><cell>binary <code>||</code></cell><cell><code>concatenate</code></cell></row>
+      <row><cell>unary <code>+</code></cell><cell><code>identity</code></cell></row>
+      <row><cell>unary <code>-</code></cell><cell><code>negate</code></cell></row>
+    </table>
+
+    <p>An operation passes its operands to the function as arguments: a binary operator's left
+    operand as <code>left</code> and its right operand as <code>right</code>, and a unary
+    operator's operand as <code>operand</code>. The types an operator takes are those of the
+    function's overloads whose parameters are exactly these, and the operation's result is the
+    result of the overload its operands fit. So <code>1 + 2</code> is the result of
+    <code>add</code> with <code>left</code> 1 and <code>right</code> 2, an Integer.</p>
+  </section>
+
   <section id="integer-operations">
     <title>Operations on Integers</title>
 

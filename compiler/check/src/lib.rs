@@ -59,6 +59,11 @@ pub struct Checked {
     /// `{start, end, type}`: the type of every expression whose type is known, by the byte
     /// range of its text in the program. No two expressions have the same range.
     pub types: Relation,
+    /// `{start, end, file, function}`: each operation whose operator calls a function, and the
+    /// overload of that function its operands fit, by the byte range of the operation's text in
+    /// the program. `file` is `"prelude"` or `"program"`, and `function` is the byte position of
+    /// the function's name in that file.
+    pub functions: Relation,
     /// The prelude's syntax tree.
     pub prelude: File,
     /// The program's syntax tree, as far as it parsed. It is empty when the prelude is checked
@@ -84,22 +89,13 @@ impl Checked {
     /// The operator that the call whose procedure name starts at `position` resolved to, if it
     /// resolved to exactly one.
     pub fn resolution(&self, position: usize) -> Option<Declaration> {
-        let found = self.calls.and(&at("call", position)).ok()?;
-        let tuple = found.tuples().first()?;
-        let value = |name: &str| found.position(name).map(|at| &tuple[at]);
+        declaration(&self.calls.and(&at("call", position)).ok()?, "operator")
+    }
 
-        let source = match value("file")? {
-            Value::Text(file) if file.as_str() == facts::PRELUDE => Source::Prelude,
-            _ => Source::Program,
-        };
-        let Value::Integer(operator) = value("operator")? else {
-            return None;
-        };
-
-        Some(Declaration {
-            source,
-            position: *operator as usize,
-        })
+    /// The function that the operation whose text is the byte range `span` of the program
+    /// calls, if its operator calls one and its operands fit one of the function's overloads.
+    pub fn function(&self, span: &Span) -> Option<Declaration> {
+        declaration(&self.functions.and(&range(span)).ok()?, "function")
     }
 
     /// The type of the local variable whose name is at `position` in its declaration.
@@ -114,18 +110,7 @@ impl Checked {
 
     /// The type of the expression whose text is the byte range `span` of the program.
     pub fn expression_type(&self, span: &Span) -> Option<String> {
-        let at = Relation::new(
-            vec![
-                Attribute::new("start", Type::Integer),
-                Attribute::new("end", Type::Integer),
-            ],
-            [vec![
-                Value::from(span.start as i64),
-                Value::from(span.end as i64),
-            ]],
-        )
-        .ok()?;
-        let found = self.types.and(&at).ok()?;
+        let found = self.types.and(&range(span)).ok()?;
         let tuple = found.tuples().first()?;
         match &tuple[found.position("type")?] {
             Value::Text(ty) => Some(ty.to_string()),
@@ -149,6 +134,41 @@ impl Checked {
             _ => None,
         }
     }
+}
+
+/// The declaration that the first tuple of `found` points at, by its `file` attribute and the
+/// position in `attribute`.
+fn declaration(found: &Relation, attribute: &str) -> Option<Declaration> {
+    let tuple = found.tuples().first()?;
+    let value = |name: &str| found.position(name).map(|at| &tuple[at]);
+
+    let source = match value("file")? {
+        Value::Text(file) if file.as_str() == facts::PRELUDE => Source::Prelude,
+        _ => Source::Program,
+    };
+    let Value::Integer(position) = value(attribute)? else {
+        return None;
+    };
+
+    Some(Declaration {
+        source,
+        position: *position as usize,
+    })
+}
+
+/// The single-tuple relation `{start, end}`, for looking an expression up by its text.
+fn range(span: &Span) -> Relation {
+    Relation::new(
+        vec![
+            Attribute::new("start", Type::Integer),
+            Attribute::new("end", Type::Integer),
+        ],
+        [vec![
+            Value::from(span.start as i64),
+            Value::from(span.end as i64),
+        ]],
+    )
+    .expect("two integers of the attributes' own type")
 }
 
 /// The single-tuple relation `{attribute: position}`, for looking something up by position.
@@ -196,7 +216,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
     // relation it works on is one it built. Such a failure is reported rather than allowed to
     // bring down the editor, and nothing is taken to have resolved.
     let gathered = Facts::gather(&prelude, program.as_ref()).and_then(|f| rules::apply(&f));
-    let (calls, arguments, locals, moves, types) = match gathered {
+    let (calls, arguments, locals, moves, types, functions) = match gathered {
         Ok(outcome) => {
             diagnostics.extend(outcome.diagnostics);
             (
@@ -205,6 +225,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
                 outcome.locals,
                 outcome.moves,
                 outcome.types,
+                outcome.functions,
             )
         }
         Err(error) => {
@@ -226,6 +247,12 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
                     ("end", Type::Integer),
                     ("type", Type::Text),
                 ]),
+                empty(&[
+                    ("start", Type::Integer),
+                    ("end", Type::Integer),
+                    ("file", Type::Text),
+                    ("function", Type::Integer),
+                ]),
             )
         }
     };
@@ -242,6 +269,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
         locals,
         moves,
         types,
+        functions,
         prelude,
         program: program.unwrap_or_default(),
     }

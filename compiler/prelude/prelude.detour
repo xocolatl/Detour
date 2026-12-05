@@ -16,6 +16,55 @@ type Integer;
 type Text;
 type Approximate;
 
+-- The functions the operators call. The language's table of symbols says which one each
+-- operator calls: `a + b` calls `add{left: a, right: b}`, and `-a` calls `negate{operand: a}`.
+-- Each has an overload for every type its operator takes, and no value is converted to another
+-- type to fit one.
+
+-- The comparisons `=`, `<>`, `<`, `<=`, `>`, and `>=`. Every type has equality, but Booleans
+-- aren't ordered.
+function equal{left: Boolean, right: Boolean} -> Boolean;
+function equal{left: Integer, right: Integer} -> Boolean;
+function equal{left: Text, right: Text} -> Boolean;
+function equal{left: Approximate, right: Approximate} -> Boolean;
+function not_equal{left: Boolean, right: Boolean} -> Boolean;
+function not_equal{left: Integer, right: Integer} -> Boolean;
+function not_equal{left: Text, right: Text} -> Boolean;
+function not_equal{left: Approximate, right: Approximate} -> Boolean;
+function less{left: Integer, right: Integer} -> Boolean;
+function less{left: Text, right: Text} -> Boolean;
+function less{left: Approximate, right: Approximate} -> Boolean;
+function less_or_equal{left: Integer, right: Integer} -> Boolean;
+function less_or_equal{left: Text, right: Text} -> Boolean;
+function less_or_equal{left: Approximate, right: Approximate} -> Boolean;
+function greater{left: Integer, right: Integer} -> Boolean;
+function greater{left: Text, right: Text} -> Boolean;
+function greater{left: Approximate, right: Approximate} -> Boolean;
+function greater_or_equal{left: Integer, right: Integer} -> Boolean;
+function greater_or_equal{left: Text, right: Text} -> Boolean;
+function greater_or_equal{left: Approximate, right: Approximate} -> Boolean;
+
+-- Prefix `+` and `-`.
+function identity{operand: Integer} -> Integer;
+function identity{operand: Approximate} -> Approximate;
+function negate{operand: Integer} -> Integer;
+function negate{operand: Approximate} -> Approximate;
+
+-- Arithmetic: `+`, `-`, and `*`, then `div` and `mod`, which round down, on Integers, and `/`
+-- on Approximates.
+function add{left: Integer, right: Integer} -> Integer;
+function add{left: Approximate, right: Approximate} -> Approximate;
+function subtract{left: Integer, right: Integer} -> Integer;
+function subtract{left: Approximate, right: Approximate} -> Approximate;
+function multiply{left: Integer, right: Integer} -> Integer;
+function multiply{left: Approximate, right: Approximate} -> Approximate;
+function divide{left: Integer, right: Integer} -> Integer;
+function modulo{left: Integer, right: Integer} -> Integer;
+function quotient{left: Approximate, right: Approximate} -> Approximate;
+
+-- `||`, which joins two texts.
+function concatenate{left: Text, right: Text} -> Text;
+
 -- Writes `line` to standard output, followed by a line break.
 procedure writeln{line: Text};
 

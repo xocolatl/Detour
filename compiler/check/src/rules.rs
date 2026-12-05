@@ -21,7 +21,8 @@
 //!   out constants and `const` parameters;
 //! - a variable has a value before it is read, and an `out` parameter has one before its
 //!   procedure returns or the program ends;
-//! - every operand has the type its operator takes;
+//! - every operator calls a function that is declared, and every operand has a type its
+//!   operator takes;
 //! - every integer literal fits in an Integer.
 //!
 //! The same rules check the prelude when it is checked on its own, as the editor does when the
@@ -32,6 +33,10 @@
 //! Besides the violations, the rules work out what the stages after checking need: which
 //! operator each call resolves to, the type of each local variable, and where a variable's value
 //! can be moved rather than copied.
+//!
+//! An operator other than the language's own calls the function that the table of symbols
+//! names, such as `add` for `+`, passing its operands as the parameters `left` and `right`, or
+//! `operand`. The overloads of that function are the types the operator takes.
 //!
 //! Fitting arguments to a heading follows the language's rules. A named argument goes to the
 //! parameter of that name. An unnamed variable goes to the parameter named like it, if there is
@@ -62,11 +67,13 @@ pub(crate) struct Outcome {
     pub moves: Relation,
     /// `{start, end, type}`, as described for [`crate::Checked::types`].
     pub types: Relation,
+    /// `{start, end, file, function}`, as described for [`crate::Checked::functions`].
+    pub functions: Relation,
 }
 
 pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     let mut found = Vec::new();
-    let catalog = Catalog::new()?;
+    let catalog = Catalog::new(f)?;
     let v = Variables::work_out(f, &catalog)?;
     builtins(f, &mut found)?;
     types(f, &mut found)?;
@@ -100,6 +107,16 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
         .and(&f.expression_spans)?
         .project(&["start", "end", "type"])?;
 
+    // The function each operation calls is the overload its operands fit, which is the routine
+    // its signature is numbered as. The language's own operators call none.
+    let functions = fitting(f, &catalog, &v.expression_types)?
+        .and(&f.operations.and(&f.symbols)?.project(&["expression"])?)?
+        .rename("signature", "declaration")?
+        .and(&f.declarations.project(&["declaration", "file", "start"])?)?
+        .rename("start", "function")?
+        .and(&f.expression_spans)?
+        .project(&["start", "end", "file", "function"])?;
+
     Ok(Outcome {
         diagnostics: found,
         calls,
@@ -107,6 +124,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
         locals,
         moves,
         types,
+        functions,
     })
 }
 
@@ -304,7 +322,8 @@ fn literals(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Operands of types their operator doesn't take.
+/// Operators that call functions nothing declares, and operands of types their operator doesn't
+/// take.
 ///
 /// For an operator with one signature, each operand of another type than its role's is wrong,
 /// whatever the other operands are. An operator with several signatures, such as `=`, takes its
@@ -316,6 +335,25 @@ fn operations(
     catalog: &Catalog,
     found: &mut Vec<Diagnostic>,
 ) -> Result<(), Error> {
+    // Operations whose operator calls a function that has no overload with the operator's
+    // operands as its parameters, which only a prelude that lacks one can bring about.
+    let undeclared = f
+        .operations
+        .and(&f.symbols)?
+        .and_not(&catalog.roles.project(&["operator", "arity"])?)?
+        .and(&f.expression_spans)?;
+    report(found, &undeclared, |row| {
+        let operands = match row.integer("arity") {
+            1 => "operand",
+            _ => "left, right",
+        };
+        format!(
+            "`{}` calls `{}{{{operands}}}`, which isn't declared",
+            row.text("operator"),
+            row.text("function")
+        )
+    });
+
     let roles = &catalog.roles;
     let overloaded = &catalog.overloaded;
     let operand_types = f
@@ -1115,16 +1153,22 @@ impl Variables {
     }
 }
 
-/// The engine's operators, as the rules need them: each one's operand roles and result, with
-/// their types (see `detour_algebra::operators`). An operator is identified by its symbol and
-/// its number of operands, as the facts identify an operation's.
+/// The operators, as the rules need them: each one's operand roles and result, with their types,
+/// by the operator as it is written and its number of operands, as the facts identify an
+/// operation's.
+///
+/// An operator that the table of symbols names is the function it calls, and each overload of
+/// that function whose parameters are the operator's operands, `left` and `right` or
+/// `operand`, is one of the operator's signatures, numbered as its routine is. The prelude
+/// declares these functions. The operators the language has of its own, `not`, `and`, `or`,
+/// and `implies`, come from the engine (see `detour_algebra::operators`), with their signatures
+/// numbered from 0.
 struct Catalog {
     /// `{operator, arity, signature, role, type}`: the type of each operand role in each of
-    /// each operator's signatures, which are numbered from 0.
+    /// each operator's signatures.
     roles: Relation,
     /// `{operator, arity, signature, type}`: the type of each operator's result in each of its
-    /// signatures. A comparison's result is whether its operands are in its relation, a
-    /// Boolean. The others' is the type of their `result` role.
+    /// signatures.
     results: Relation,
     /// `{operator, arity}`: the operators with more than one signature, whose operands pick one
     /// by their types.
@@ -1132,63 +1176,40 @@ struct Catalog {
 }
 
 impl Catalog {
-    fn new() -> Result<Catalog, Error> {
-        let mut roles: Vec<Vec<Value>> = Vec::new();
-        let mut results: Vec<Vec<Value>> = Vec::new();
-        for operator in Operator::ALL {
-            let names = operator.roles();
-            let arity = names.iter().filter(|name| **name != "result").count() as i64;
-            let symbol = Value::from(operator.symbol());
-
-            for (number, signature) in operator.signatures().iter().enumerate() {
-                for (name, ty) in names.iter().zip(*signature) {
-                    let ty = Value::from(ty.to_string());
-                    if *name == "result" {
-                        results.push(vec![
-                            symbol.clone(),
-                            arity.into(),
-                            (number as i64).into(),
-                            ty,
-                        ]);
-                    } else {
-                        roles.push(vec![
-                            symbol.clone(),
-                            arity.into(),
-                            (number as i64).into(),
-                            Value::from(*name),
-                            ty,
-                        ]);
-                    }
-                }
-            }
-            if !names.contains(&"result") {
-                for number in 0..operator.signatures().len() {
-                    results.push(vec![
-                        symbol.clone(),
-                        arity.into(),
-                        (number as i64).into(),
-                        Value::from("Boolean"),
-                    ]);
-                }
-            }
-        }
-
-        let attributes = |heading: &[(&str, Type)]| -> Vec<Attribute> {
-            heading
-                .iter()
-                .map(|&(name, ty)| Attribute::new(name, ty))
-                .collect()
-        };
-        let roles = Relation::new(
-            attributes(&[
-                ("operator", Type::Text),
-                ("arity", Type::Integer),
-                ("signature", Type::Integer),
-                ("role", Type::Text),
-                ("type", Type::Text),
-            ]),
-            roles,
+    fn new(f: &Facts) -> Result<Catalog, Error> {
+        // Every overload of a function the table names might be a signature of its operator.
+        let candidates = f
+            .operators
+            .and(&constant("kind", "function"))?
+            .project(&["routine", "name"])?
+            .rename_all(&[("routine", "signature"), ("name", "function")])?
+            .and(&f.symbols)?;
+        let parameters = candidates.and(
+            &f.parameters
+                .project(&["routine", "parameter", "type"])?
+                .rename_all(&[("routine", "signature"), ("parameter", "role")])?,
         )?;
+
+        // It is one if its parameters are exactly the operator's operands: it has none that
+        // isn't one, and lacks none.
+        let operands = operand_roles()?;
+        let stray = parameters.and_not(&operands)?;
+        let missing = candidates
+            .and(&operands)?
+            .and_not(&parameters.project(&["signature", "role"])?)?;
+        let signatures = candidates
+            .and_not(&stray.project(&["signature"])?)?
+            .and_not(&missing.project(&["signature"])?)?;
+
+        let (own_roles, own_results) = own_operators(&f.symbols)?;
+        let roles = signatures
+            .and(&parameters)?
+            .project(&["operator", "arity", "signature", "role", "type"])?
+            .or(&own_roles)?;
+        let results = signatures
+            .and(&f.results.rename("routine", "signature")?)?
+            .project(&["operator", "arity", "signature", "type"])?
+            .or(&own_results)?;
         let overloaded = more_than_one(
             &roles.project(&["operator", "arity", "signature"])?,
             "signature",
@@ -1197,18 +1218,87 @@ impl Catalog {
 
         Ok(Catalog {
             roles,
+            results,
             overloaded,
-            results: Relation::new(
-                attributes(&[
-                    ("operator", Type::Text),
-                    ("arity", Type::Integer),
-                    ("signature", Type::Integer),
-                    ("type", Type::Text),
-                ]),
-                results,
-            )?,
         })
     }
+}
+
+/// `{arity, role}`: the roles of an operator's operands, by how many it has.
+fn operand_roles() -> Result<Relation, Error> {
+    Relation::new(
+        vec![
+            Attribute::new("arity", Type::Integer),
+            Attribute::new("role", Type::Text),
+        ],
+        [
+            vec![1_i64.into(), "operand".into()],
+            vec![2_i64.into(), "left".into()],
+            vec![2_i64.into(), "right".into()],
+        ],
+    )
+}
+
+/// The roles and results of the engine's operators that `symbols`, the table of symbols, doesn't
+/// name, which are the operators the language has of its own, as [`Catalog`] has them.
+fn own_operators(symbols: &Relation) -> Result<(Relation, Relation), Error> {
+    let mut roles: Vec<Vec<Value>> = Vec::new();
+    let mut results: Vec<Vec<Value>> = Vec::new();
+    for operator in Operator::ALL {
+        let symbol = Value::from(operator.symbol());
+        let arity = Value::from(operator.arity() as i64);
+        for (number, signature) in operator.signatures().iter().enumerate() {
+            let number = Value::from(number as i64);
+            let (operands, result) = signature.split_at(operator.arity());
+            for (role, ty) in operator.roles().iter().zip(operands) {
+                roles.push(vec![
+                    symbol.clone(),
+                    arity.clone(),
+                    number.clone(),
+                    Value::from(*role),
+                    Value::from(ty.to_string()),
+                ]);
+            }
+
+            // A comparison's result is whether its operands are in its relation, a Boolean.
+            let result = result.first().map_or("Boolean".to_owned(), Type::to_string);
+            results.push(vec![
+                symbol.clone(),
+                arity.clone(),
+                number,
+                Value::from(result),
+            ]);
+        }
+    }
+
+    let attributes = |heading: &[(&str, Type)]| -> Vec<Attribute> {
+        heading
+            .iter()
+            .map(|&(name, ty)| Attribute::new(name, ty))
+            .collect()
+    };
+    let named = symbols.project(&["operator", "arity"])?;
+    let roles = Relation::new(
+        attributes(&[
+            ("operator", Type::Text),
+            ("arity", Type::Integer),
+            ("signature", Type::Integer),
+            ("role", Type::Text),
+            ("type", Type::Text),
+        ]),
+        roles,
+    )?;
+    let results = Relation::new(
+        attributes(&[
+            ("operator", Type::Text),
+            ("arity", Type::Integer),
+            ("signature", Type::Integer),
+            ("type", Type::Text),
+        ]),
+        results,
+    )?;
+
+    Ok((roles.and_not(&named)?, results.and_not(&named)?))
 }
 
 /// `{expression, signature}`: the signature each operation is of. An operator with one
@@ -1339,29 +1429,90 @@ impl Row<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use detour_syntax::ast::{BinaryOperator, UnaryOperator};
+    use detour_syntax::parser::parse;
 
     use super::*;
+    use crate::PRELUDE;
 
-    /// The (operator, arity) pairs of `relation`, as text and number.
-    fn operators(relation: &Relation) -> Vec<(String, i64)> {
-        let (op, arity) = (
-            relation.position("operator").unwrap(),
-            relation.position("arity").unwrap(),
-        );
-        relation
-            .tuples()
-            .iter()
-            .map(|t| match (&t[op], &t[arity]) {
-                (Value::Text(o), Value::Integer(a)) => (o.to_string(), *a),
-                _ => unreachable!(),
-            })
-            .collect()
+    /// Each operator's signatures, by the operator and its number of operands: the type of each
+    /// operand role, in the order of the roles' names, and the type of the result.
+    type Signatures = BTreeMap<(String, i64), BTreeSet<(Vec<(String, String)>, String)>>;
+
+    /// The catalog of the real prelude.
+    fn catalog() -> Catalog {
+        let prelude = parse(PRELUDE).file;
+        Catalog::new(&Facts::gather(&prelude, None).unwrap()).unwrap()
+    }
+
+    /// The signatures in `catalog`.
+    fn declared(catalog: &Catalog) -> Signatures {
+        let text = |relation: &Relation, tuple: &Tuple, name: &str| -> String {
+            match &tuple[relation.position(name).unwrap()] {
+                Value::Text(text) => text.to_string(),
+                Value::Integer(integer) => integer.to_string(),
+                other => panic!("`{name}` is {other}"),
+            }
+        };
+        let key = |relation: &Relation, tuple: &Tuple| {
+            (
+                text(relation, tuple, "operator"),
+                text(relation, tuple, "arity").parse::<i64>().unwrap(),
+                text(relation, tuple, "signature"),
+            )
+        };
+
+        let mut operands: BTreeMap<_, Vec<(String, String)>> = BTreeMap::new();
+        for tuple in catalog.roles.tuples() {
+            let role = text(&catalog.roles, tuple, "role");
+            let ty = text(&catalog.roles, tuple, "type");
+            operands
+                .entry(key(&catalog.roles, tuple))
+                .or_default()
+                .push((role, ty));
+        }
+
+        let mut signatures = Signatures::new();
+        for tuple in catalog.results.tuples() {
+            let (operator, arity, signature) = key(&catalog.results, tuple);
+            let mut roles = operands[&(operator.clone(), arity, signature)].clone();
+            roles.sort();
+            signatures
+                .entry((operator, arity))
+                .or_default()
+                .insert((roles, text(&catalog.results, tuple, "type")));
+        }
+        signatures
+    }
+
+    /// The signatures of the engine's operators.
+    fn implemented() -> Signatures {
+        let mut signatures = Signatures::new();
+        for operator in Operator::ALL {
+            for signature in operator.signatures() {
+                let (operands, result) = signature.split_at(operator.arity());
+                let mut roles: Vec<(String, String)> = operator
+                    .roles()
+                    .iter()
+                    .zip(operands)
+                    .map(|(role, ty)| (role.to_string(), ty.to_string()))
+                    .collect();
+                roles.sort();
+                let result = result.first().map_or("Boolean".to_owned(), Type::to_string);
+                signatures
+                    .entry((operator.symbol().to_owned(), operator.arity() as i64))
+                    .or_default()
+                    .insert((roles, result));
+            }
+        }
+        signatures
     }
 
     #[test]
     fn every_signature_has_a_result_type() {
-        let catalog = Catalog::new().unwrap();
+        let catalog = catalog();
         let signatures = catalog
             .roles
             .project(&["operator", "arity", "signature"])
@@ -1371,33 +1522,45 @@ mod tests {
             .project(&["operator", "arity", "signature"])
             .unwrap();
         assert_eq!(signatures, results);
-        assert_eq!(operators(&catalog.results).len(), results.cardinality());
+        assert_eq!(
+            results.cardinality(),
+            catalog.results.cardinality(),
+            "a signature with two result types"
+        );
+    }
+
+    /// The prelude declares exactly the overloads the engine evaluates, so that what the checker
+    /// accepts is what the program can do.
+    #[test]
+    fn the_prelude_declares_what_the_engine_implements() {
+        assert_eq!(declared(&catalog()), implemented());
     }
 
     /// The facts give operands the roles `left` and `right`, or `operand`, which must be the
-    /// roles the engine's operator has.
+    /// engine's, and the engine names each operator after the function the table of symbols
+    /// says it calls, or after itself when it is one of the language's own.
     #[test]
-    fn the_parsers_operators_are_the_engines() {
-        let roles = |symbol: &str, arity: usize| -> Vec<&'static str> {
-            let operator = Operator::ALL
+    fn the_table_of_symbols_names_the_engines_operators() {
+        let engines = |symbol: &str, arity: usize| -> Operator {
+            Operator::ALL
                 .into_iter()
-                .find(|o| {
-                    o.symbol() == symbol
-                        && o.roles().iter().filter(|r| **r != "result").count() == arity
-                })
-                .unwrap_or_else(|| panic!("no `{symbol}` with {arity} operands"));
-            operator
-                .roles()
-                .iter()
-                .copied()
-                .filter(|r| *r != "result")
-                .collect()
+                .find(|o| o.symbol() == symbol && o.arity() == arity)
+                .unwrap_or_else(|| panic!("no `{symbol}` with {arity} operands"))
         };
-        for operator in BinaryOperator::ALL {
-            assert_eq!(roles(operator.symbol(), 2), ["left", "right"]);
-        }
-        for operator in UnaryOperator::ALL {
-            assert_eq!(roles(operator.symbol(), 1), ["operand"]);
+        let binary = BinaryOperator::ALL
+            .into_iter()
+            .map(|o| (o.symbol(), 2, o.function()));
+        let unary = UnaryOperator::ALL
+            .into_iter()
+            .map(|o| (o.symbol(), 1, o.function()));
+        for (symbol, arity, function) in binary.chain(unary) {
+            let operator = engines(symbol, arity);
+            let operands: &[&str] = match arity {
+                1 => &["operand"],
+                _ => &["left", "right"],
+            };
+            assert_eq!(&operator.roles()[..arity], operands);
+            assert_eq!(operator.name(), function.unwrap_or(symbol));
         }
     }
 }

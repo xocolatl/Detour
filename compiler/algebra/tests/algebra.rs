@@ -502,7 +502,7 @@ fn projecting_onto_an_unknown_attribute_is_an_error() {
 fn arithmetic_relconsts_extend_with_their_result() {
     let r = rel!({a: Integer, b: Integer} [7, 2] [-7, 2]);
     assert_eq!(
-        and_relconst(&r, &Relconst::plus("a", "b", "c")).unwrap(),
+        and_relconst(&r, &Relconst::add("a", "b", "c")).unwrap(),
         rel!({a: Integer, b: Integer, c: Integer} [7, 2, 9] [-7, 2, -5])
     );
     assert_eq!(
@@ -528,7 +528,7 @@ fn arithmetic_relconsts_run_backwards_from_any_key() {
     // a - 1 = v, with v known, determines a.
     let v = rel!({one: Integer, v: Integer} [1, 10]);
     assert_eq!(
-        and_relconst(&v, &Relconst::minus("a", "one", "v")).unwrap(),
+        and_relconst(&v, &Relconst::subtract("a", "one", "v")).unwrap(),
         rel!({one: Integer, v: Integer, a: Integer} [1, 10, 11])
     );
 
@@ -536,7 +536,7 @@ fn arithmetic_relconsts_run_backwards_from_any_key() {
     assert_eq!(
         and_relconst(
             &rel!({b: Integer, c: Integer} [2, 9]),
-            &Relconst::plus("a", "b", "c")
+            &Relconst::add("a", "b", "c")
         )
         .unwrap(),
         rel!({b: Integer, c: Integer, a: Integer} [2, 9, 7])
@@ -556,7 +556,7 @@ fn arithmetic_relconsts_run_backwards_from_any_key() {
     assert_eq!(
         and_relconst(
             &rel!({a: Integer, c: Integer} [0, 0]),
-            &Relconst::times("a", "b", "c")
+            &Relconst::multiply("a", "b", "c")
         )
         .unwrap_err(),
         Error::Infinite {
@@ -570,7 +570,7 @@ fn arithmetic_relconsts_run_backwards_from_any_key() {
 fn arithmetic_relconsts_restrict_when_every_attribute_is_supplied() {
     let r = rel!({a: Integer, b: Integer, c: Integer} [1, 2, 3] [1, 2, 4] [7, 2, 1]);
     assert_eq!(
-        and_relconst(&r, &Relconst::plus("a", "b", "c")).unwrap(),
+        and_relconst(&r, &Relconst::add("a", "b", "c")).unwrap(),
         rel!({a: Integer, b: Integer, c: Integer} [1, 2, 3])
     );
     assert_eq!(
@@ -578,7 +578,7 @@ fn arithmetic_relconsts_restrict_when_every_attribute_is_supplied() {
         rel!({a: Integer, b: Integer, c: Integer} [7, 2, 1])
     );
     assert_eq!(
-        and_not_relconst(&r, &Relconst::plus("a", "b", "c")).unwrap(),
+        and_not_relconst(&r, &Relconst::add("a", "b", "c")).unwrap(),
         rel!({a: Integer, b: Integer, c: Integer} [1, 2, 4] [7, 2, 1])
     );
 
@@ -586,7 +586,7 @@ fn arithmetic_relconsts_restrict_when_every_attribute_is_supplied() {
     assert_eq!(
         and_not_relconst(
             &rel!({a: Integer, b: Integer} [1, 2]),
-            &Relconst::plus("a", "b", "c")
+            &Relconst::add("a", "b", "c")
         )
         .unwrap_err(),
         Error::Infinite {
@@ -601,7 +601,7 @@ fn a_result_that_doesnt_exist_is_no_match() {
     // A sum too large for an Integer, and a division by zero, have no tuple in their relconsts.
     let r = rel!({a: Integer, b: Integer} [9223372036854775807, 1] [1, 1] [1, 0]);
     assert_eq!(
-        and_relconst(&r, &Relconst::plus("a", "b", "c")).unwrap(),
+        and_relconst(&r, &Relconst::add("a", "b", "c")).unwrap(),
         rel!({a: Integer, b: Integer, c: Integer} [1, 0, 1] [1, 1, 2])
     );
     assert_eq!(
@@ -615,7 +615,7 @@ fn arithmetic_relconsts_take_their_types() {
     assert_eq!(
         and_relconst(
             &rel!({a: Text, b: Text} ["x", "y"]),
-            &Relconst::plus("a", "b", "c")
+            &Relconst::add("a", "b", "c")
         )
         .unwrap_err(),
         Error::Signature {

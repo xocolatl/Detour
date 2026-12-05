@@ -896,6 +896,62 @@ fn operators_take_operands_of_their_type() {
 }
 
 #[test]
+fn operators_call_the_functions_the_prelude_declares() {
+    // What an operator takes and gives is what its function's declarations say, so with `add`
+    // declared to give a Text, so does `+`.
+    let prelude = "type Integer;\ntype Text;\nfunction add{left: Integer, right: Integer} -> Text;\n\
+                   program {};\n";
+    let src = "program {} [ var t: Text := 1 + 2; var n: Integer := 1 + 2; ];";
+    assert_eq!(
+        found(check_with(prelude, src), src),
+        [problem(
+            "`n` takes `Integer`, but this value is `Text`",
+            "1 + 2"
+        )]
+    );
+
+    // Each operation calls the overload its operands fit. The language's own operators, such
+    // as `and`, call none.
+    let src = in_program("var a := 1 + 2; var b := 1e0 + 2e0; var c := true and false;");
+    let checked = check(&src);
+    let text = |needle: &str| {
+        let start = position(&src, needle, 0);
+        start..start + needle.len()
+    };
+    let declared = |needle: &str| {
+        Some(Declaration {
+            source: Source::Prelude,
+            position: position(PRELUDE, needle, 0),
+        })
+    };
+    assert_eq!(
+        checked.function(&text("1 + 2")),
+        declared("add{left: Integer")
+    );
+    assert_eq!(
+        checked.function(&text("1e0 + 2e0")),
+        declared("add{left: Approximate")
+    );
+    assert_eq!(checked.function(&text("true and false")), None);
+
+    // An operator calls only an overload whose parameters are its operands, so an `add` or a
+    // `negate` with other parameters doesn't do.
+    let prelude = "type Integer;\nfunction add{x: Integer, y: Integer} -> Integer;\n\
+                   function negate{operand: Integer, extra: Integer} -> Integer;\nprogram {};\n";
+    let src = "program {} [ var n := 1 + 2; var m := -n; ];";
+    assert_eq!(
+        found(check_with(prelude, src), src),
+        [
+            problem(
+                "`+` calls `add{left, right}`, which isn't declared",
+                "1 + 2"
+            ),
+            problem("`-` calls `negate{operand}`, which isn't declared", "-n"),
+        ]
+    );
+}
+
+#[test]
 fn operands_are_read_like_any_value() {
     assert_eq!(
         problems(&in_program("var a := b + 1;")),

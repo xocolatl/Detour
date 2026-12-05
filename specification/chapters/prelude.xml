@@ -13,12 +13,56 @@ type Integer;
 type Text;
 type Approximate;
 
+function equal{left: Boolean, right: Boolean} -> Boolean;
+function equal{left: Integer, right: Integer} -> Boolean;
+function equal{left: Text, right: Text} -> Boolean;
+function equal{left: Approximate, right: Approximate} -> Boolean;
+function not_equal{left: Boolean, right: Boolean} -> Boolean;
+function not_equal{left: Integer, right: Integer} -> Boolean;
+function not_equal{left: Text, right: Text} -> Boolean;
+function not_equal{left: Approximate, right: Approximate} -> Boolean;
+function less{left: Integer, right: Integer} -> Boolean;
+function less{left: Text, right: Text} -> Boolean;
+function less{left: Approximate, right: Approximate} -> Boolean;
+function less_or_equal{left: Integer, right: Integer} -> Boolean;
+function less_or_equal{left: Text, right: Text} -> Boolean;
+function less_or_equal{left: Approximate, right: Approximate} -> Boolean;
+function greater{left: Integer, right: Integer} -> Boolean;
+function greater{left: Text, right: Text} -> Boolean;
+function greater{left: Approximate, right: Approximate} -> Boolean;
+function greater_or_equal{left: Integer, right: Integer} -> Boolean;
+function greater_or_equal{left: Text, right: Text} -> Boolean;
+function greater_or_equal{left: Approximate, right: Approximate} -> Boolean;
+
+function identity{operand: Integer} -> Integer;
+function identity{operand: Approximate} -> Approximate;
+function negate{operand: Integer} -> Integer;
+function negate{operand: Approximate} -> Approximate;
+
+function add{left: Integer, right: Integer} -> Integer;
+function add{left: Approximate, right: Approximate} -> Approximate;
+function subtract{left: Integer, right: Integer} -> Integer;
+function subtract{left: Approximate, right: Approximate} -> Approximate;
+function multiply{left: Integer, right: Integer} -> Integer;
+function multiply{left: Approximate, right: Approximate} -> Approximate;
+function divide{left: Integer, right: Integer} -> Integer;
+function modulo{left: Integer, right: Integer} -> Integer;
+function quotient{left: Approximate, right: Approximate} -> Approximate;
+
+function concatenate{left: Text, right: Text} -> Text;
+
 procedure writeln{line: Text};
 
 program {var exit_code: Integer};
   </example>
 
   <p>The types are the built-in types (see <ref to="built-in-types"/>).</p>
+
+  <p>The functions are the ones the operators call (see <ref to="operator-functions"/>), with
+  an overload for each type an operator takes. What each computes is what its operator does,
+  as the sections on operations on Integers, Approximates, and Texts, and on comparisons and
+  Booleans, describe (see <ref to="integer-operations"/>, <ref to="approximate-operations"/>,
+  <ref to="text-operations"/>, and <ref to="boolean-operations"/>).</p>
 
   <p><code>writeln</code> writes the characters of <code>line</code> to standard output,
   followed by a line feed, U+000A. A failure to write is a runtime error (see

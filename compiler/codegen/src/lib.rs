@@ -34,13 +34,15 @@
 //! `detour_check::Checked::moves`), and clones it, which for `Text` only counts one more
 //! reference, where something does.
 //!
-//! Operations. Each arithmetic operator on Integer or Text is a runtime function, which takes
-//! Integers by value and Texts by reference, as `const` parameters are passed, and returns its
-//! result. A unary `+` is its operand, and a unary `-` applied to an integer literal is a
-//! negative literal, which is how the smallest Integer is written. A comparison is Rust's
-//! comparison of the two operands, held the same way, and `and`, `or`, and `not` are Rust's
-//! `&&`, `||`, and `!`, which evaluate the right operand only when the left doesn't decide.
-//! `a implies b` is `!a || b`, which does the same.
+//! Operations. An operator calls the function the checker resolved it to (see
+//! `detour_check::Checked::function`), a built-in written as [`BUILTINS`] says. Arithmetic and
+//! concatenation are runtime functions, which take Integers by value and Texts by reference, as
+//! `const` parameters are passed, and return their results. A comparison is Rust's comparison of
+//! the two operands, held the same way, and a unary `+` is its operand. A unary `-` applied to
+//! an integer literal is a negative literal, which is how the smallest Integer is written. The
+//! language's own operators call no function: `and`, `or`, and `not` are Rust's `&&`, `||`, and
+//! `!`, which evaluate the right operand only when the left doesn't decide, and `a implies b` is
+//! `!a || b`, which does the same.
 //!
 //! An `if` expression is Rust's `if`, so only the chosen branch is evaluated. Where its value is
 //! passed by reference, as a Text argument is, each branch gives a reference. A branch that is a
@@ -69,9 +71,107 @@ use detour_syntax::ast::{
     Jump, Local, Loop, Mode, Name, Operator, Parameter, Program, Statement, UnaryOperator,
 };
 
-/// The runtime function behind each built-in operator the prelude declares, by its heading as
-/// [`heading`] writes it.
-const BUILTINS: &[(&str, &str)] = &[("writeln{line: Text}", "::detour_runtime::writeln")];
+/// How each built-in operator the prelude declares is written in Rust, by its heading as
+/// [`heading`] writes it. The functions are the ones the operator symbols call.
+const BUILTINS: &[(&str, Builtin)] = {
+    use Builtin::{Function, Infix, Operand};
+    &[
+        ("writeln{line: Text}", Function("::detour_runtime::writeln")),
+        ("equal{left: Boolean, right: Boolean}", Infix("==")),
+        ("equal{left: Integer, right: Integer}", Infix("==")),
+        ("equal{left: Text, right: Text}", Infix("==")),
+        ("equal{left: Approximate, right: Approximate}", Infix("==")),
+        ("not_equal{left: Boolean, right: Boolean}", Infix("!=")),
+        ("not_equal{left: Integer, right: Integer}", Infix("!=")),
+        ("not_equal{left: Text, right: Text}", Infix("!=")),
+        (
+            "not_equal{left: Approximate, right: Approximate}",
+            Infix("!="),
+        ),
+        ("less{left: Integer, right: Integer}", Infix("<")),
+        ("less{left: Text, right: Text}", Infix("<")),
+        ("less{left: Approximate, right: Approximate}", Infix("<")),
+        ("less_or_equal{left: Integer, right: Integer}", Infix("<=")),
+        ("less_or_equal{left: Text, right: Text}", Infix("<=")),
+        (
+            "less_or_equal{left: Approximate, right: Approximate}",
+            Infix("<="),
+        ),
+        ("greater{left: Integer, right: Integer}", Infix(">")),
+        ("greater{left: Text, right: Text}", Infix(">")),
+        ("greater{left: Approximate, right: Approximate}", Infix(">")),
+        (
+            "greater_or_equal{left: Integer, right: Integer}",
+            Infix(">="),
+        ),
+        ("greater_or_equal{left: Text, right: Text}", Infix(">=")),
+        (
+            "greater_or_equal{left: Approximate, right: Approximate}",
+            Infix(">="),
+        ),
+        ("identity{operand: Integer}", Operand),
+        ("identity{operand: Approximate}", Operand),
+        (
+            "negate{operand: Integer}",
+            Function("::detour_runtime::negate"),
+        ),
+        (
+            "negate{operand: Approximate}",
+            Function("::detour_runtime::approximate::negate"),
+        ),
+        (
+            "add{left: Integer, right: Integer}",
+            Function("::detour_runtime::add"),
+        ),
+        (
+            "add{left: Approximate, right: Approximate}",
+            Function("::detour_runtime::approximate::add"),
+        ),
+        (
+            "subtract{left: Integer, right: Integer}",
+            Function("::detour_runtime::subtract"),
+        ),
+        (
+            "subtract{left: Approximate, right: Approximate}",
+            Function("::detour_runtime::approximate::subtract"),
+        ),
+        (
+            "multiply{left: Integer, right: Integer}",
+            Function("::detour_runtime::multiply"),
+        ),
+        (
+            "multiply{left: Approximate, right: Approximate}",
+            Function("::detour_runtime::approximate::multiply"),
+        ),
+        (
+            "divide{left: Integer, right: Integer}",
+            Function("::detour_runtime::divide"),
+        ),
+        (
+            "modulo{left: Integer, right: Integer}",
+            Function("::detour_runtime::modulo"),
+        ),
+        (
+            "quotient{left: Approximate, right: Approximate}",
+            Function("::detour_runtime::approximate::divide"),
+        ),
+        (
+            "concatenate{left: Text, right: Text}",
+            Function("::detour_runtime::concatenate"),
+        ),
+    ]
+};
+
+/// How a built-in operator is written in Rust.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Builtin {
+    /// A call of this runtime function, with the arguments in the order of the parameters.
+    Function(&'static str),
+    /// This Rust operator, between the two operands.
+    Infix(&'static str),
+    /// The operand itself.
+    Operand,
+}
 
 /// The field of `::detour_runtime::Supplied` behind each attribute of the heading of the
 /// prelude's `program` declaration, by the attribute as [`attribute`] writes it.
@@ -490,7 +590,10 @@ impl<'c> Generator<'c> {
                 let Some(&callee) = self.builtins.get(&declaration.position) else {
                     return internal(format!("no built-in at {}", declaration.position));
                 };
-                (callee, builtin(callee)?.to_owned())
+                let Builtin::Function(path) = builtin(callee)? else {
+                    return internal(format!("`{}` isn't a runtime function", heading(callee)));
+                };
+                (callee, path.to_owned())
             }
             Source::Program => {
                 let Some((callee, name)) = self.procedures.get(&declaration.position) else {
@@ -753,7 +856,9 @@ impl<'c> Generator<'c> {
     /// An operation, as a Rust expression whose value is its result. Its operands are passed
     /// the way `const` arguments are.
     fn operation(&self, scope: &Scope, operation: &Expression) -> Result<String, InternalError> {
-        match operation {
+        let operands: Vec<(&str, &Expression)> = match operation {
+            // A negative integer literal, which is how the smallest Integer is written, since
+            // its digits alone are too large for one.
             Expression::Unary {
                 operator: UnaryOperator::Minus,
                 operand,
@@ -762,85 +867,84 @@ impl<'c> Generator<'c> {
                 let Expression::Integer { digits, .. } = &**operand else {
                     unreachable!("matched as an integer literal");
                 };
-                match format!("-{digits}").parse::<i64>() {
+                return match format!("-{digits}").parse::<i64>() {
                     Ok(value) => Ok(format!("{value}_i64")),
                     Err(_) => internal(format!("`-{digits}` doesn't fit in an Integer")),
-                }
-            }
-            Expression::Unary {
-                operator: UnaryOperator::Plus,
-                operand,
-                ..
-            } => self.argument(scope, operand, &self.result_type(operation)?),
-            Expression::Unary {
-                operator: UnaryOperator::Minus,
-                operand,
-                ..
-            } => {
-                let ty = self.result_type(operation)?;
-                let function = match ty.as_str() {
-                    "Approximate" => "::detour_runtime::approximate::negate",
-                    _ => "::detour_runtime::negate",
                 };
-                Ok(format!(
-                    "{function}({})",
-                    self.argument(scope, operand, &ty)?
-                ))
             }
+
+            // The language's own operators.
             Expression::Unary {
                 operator: UnaryOperator::Not,
                 operand,
                 ..
-            } => Ok(format!("(!{})", self.argument(scope, operand, "Boolean")?)),
+            } => return Ok(format!("(!{})", self.argument(scope, operand, "Boolean")?)),
             Expression::Binary {
-                operator,
+                operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
                 left,
                 right,
                 ..
             } => {
-                if let Some(rust) = comparison(*operator) {
-                    // Both operands have the same type, which the operator doesn't fix.
-                    let Some(ty) = self.checked.expression_type(&left.span()) else {
-                        return internal("an operand of a comparison has no type");
-                    };
-                    return Ok(format!(
-                        "({} {rust} {})",
-                        self.argument(scope, left, &ty)?,
-                        self.argument(scope, right, &ty)?
-                    ));
-                }
-
-                if *operator == BinaryOperator::Implies {
-                    return Ok(format!(
-                        "(!{} || {})",
-                        self.argument(scope, left, "Boolean")?,
-                        self.argument(scope, right, "Boolean")?
-                    ));
-                }
-
-                let (function, ty) = binary(*operator, &self.result_type(operation)?)?;
-                match function {
-                    Binary::Function(function) => Ok(format!(
-                        "{function}({}, {})",
-                        self.argument(scope, left, ty)?,
-                        self.argument(scope, right, ty)?
-                    )),
-                    Binary::Infix(rust) => Ok(format!(
-                        "({} {rust} {})",
-                        self.argument(scope, left, ty)?,
-                        self.argument(scope, right, ty)?
-                    )),
-                }
+                let rust = if *operator == BinaryOperator::And {
+                    "&&"
+                } else {
+                    "||"
+                };
+                return Ok(format!(
+                    "({} {rust} {})",
+                    self.argument(scope, left, "Boolean")?,
+                    self.argument(scope, right, "Boolean")?
+                ));
             }
-            _ => internal("not an operation"),
-        }
-    }
+            Expression::Binary {
+                operator: BinaryOperator::Implies,
+                left,
+                right,
+                ..
+            } => {
+                return Ok(format!(
+                    "(!{} || {})",
+                    self.argument(scope, left, "Boolean")?,
+                    self.argument(scope, right, "Boolean")?
+                ));
+            }
 
-    /// The type of an operation's result, as the checker worked it out.
-    fn result_type(&self, operation: &Expression) -> Result<String, InternalError> {
-        match self.checked.expression_type(&operation.span()) {
-            Some(ty) => Ok(ty),
-            None => internal("an operation has no type"),
+            Expression::Unary { operand, .. } => vec![("operand", &**operand)],
+            Expression::Binary { left, right, .. } => {
+                vec![("left", &**left), ("right", &**right)]
+            }
+            _ => return internal("not an operation"),
+        };
+
+        // Every other operator calls the function the checker resolved it to, which is a
+        // built-in. Its operands are passed as the parameters they go to, in the order its
+        // heading declares them.
+        let Some(declaration) = self.checked.function(&operation.span()) else {
+            return internal("an operation that calls no function");
+        };
+        let function = match declaration.source {
+            Source::Prelude => self.builtins.get(&declaration.position).copied(),
+            Source::Program => None,
+        };
+        let Some(function) = function else {
+            return internal(format!("no built-in function at {}", declaration.position));
+        };
+        let mut arguments = Vec::new();
+        for parameter in &function.parameters {
+            let Some((_, operand)) = operands
+                .iter()
+                .find(|(role, _)| *role == parameter.name.text)
+            else {
+                return internal(format!("no operand for `{}`", parameter.name.text));
+            };
+            arguments.push(self.argument(scope, operand, &parameter.ty.text)?);
+        }
+
+        match (builtin(function)?, arguments.as_slice()) {
+            (Builtin::Function(path), _) => Ok(format!("{path}({})", arguments.join(", "))),
+            (Builtin::Infix(rust), [left, right]) => Ok(format!("({left} {rust} {right})")),
+            (Builtin::Operand, [operand]) => Ok(operand.clone()),
+            _ => internal(format!("`{}` can't be written as it is", heading(function))),
         }
     }
 
@@ -953,71 +1057,11 @@ fn literal(literal: &Expression) -> Result<String, InternalError> {
     }
 }
 
-/// How a binary operator other than a comparison is written in Rust.
-enum Binary {
-    /// A call to this runtime function.
-    Function(&'static str),
-    /// This Rust operator, between the operands.
-    Infix(&'static str),
-}
-
-/// How a binary operator other than a comparison is written in Rust, for an operation whose
-/// result is of type `result`, and the Detour type of its operands.
-fn binary(operator: BinaryOperator, result: &str) -> Result<(Binary, &'static str), InternalError> {
-    let function = |name| Binary::Function(name);
-    let approximate = result == "Approximate";
-    Ok(match operator {
-        BinaryOperator::Add if approximate => (
-            function("::detour_runtime::approximate::add"),
-            "Approximate",
-        ),
-        BinaryOperator::Subtract if approximate => (
-            function("::detour_runtime::approximate::subtract"),
-            "Approximate",
-        ),
-        BinaryOperator::Multiply if approximate => (
-            function("::detour_runtime::approximate::multiply"),
-            "Approximate",
-        ),
-        BinaryOperator::Quotient => (
-            function("::detour_runtime::approximate::divide"),
-            "Approximate",
-        ),
-        BinaryOperator::Add => (function("::detour_runtime::add"), "Integer"),
-        BinaryOperator::Subtract => (function("::detour_runtime::subtract"), "Integer"),
-        BinaryOperator::Multiply => (function("::detour_runtime::multiply"), "Integer"),
-        BinaryOperator::Divide => (function("::detour_runtime::divide"), "Integer"),
-        BinaryOperator::Modulo => (function("::detour_runtime::modulo"), "Integer"),
-        BinaryOperator::Concatenate => (function("::detour_runtime::concatenate"), "Text"),
-        BinaryOperator::And => (Binary::Infix("&&"), "Boolean"),
-        BinaryOperator::Or => (Binary::Infix("||"), "Boolean"),
-        _ => {
-            return internal(format!(
-                "`{}` isn't written as a function or an infix operator",
-                operator.symbol()
-            ));
-        }
-    })
-}
-
-/// The Rust operator for a comparison, for a comparison.
-fn comparison(operator: BinaryOperator) -> Option<&'static str> {
-    match operator {
-        BinaryOperator::Equal => Some("=="),
-        BinaryOperator::NotEqual => Some("!="),
-        BinaryOperator::Less => Some("<"),
-        BinaryOperator::LessOrEqual => Some("<="),
-        BinaryOperator::Greater => Some(">"),
-        BinaryOperator::GreaterOrEqual => Some(">="),
-        _ => None,
-    }
-}
-
-/// The runtime function behind a built-in operator.
-fn builtin(operator: &Operator) -> Result<&'static str, InternalError> {
+/// How a built-in operator is written in Rust.
+fn builtin(operator: &Operator) -> Result<Builtin, InternalError> {
     let heading = heading(operator);
     match BUILTINS.iter().find(|(h, _)| *h == heading) {
-        Some((_, path)) => Ok(path),
+        Some((_, written)) => Ok(*written),
         None => internal(format!("the runtime has no `{heading}`")),
     }
 }

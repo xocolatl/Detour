@@ -316,21 +316,17 @@ fn relconsts(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::new("extend_equal", n), &r, |bench, r| {
             bench.iter(|| black_box(and_relconst(r, &Relconst::equal("a", "c")).unwrap()));
         });
-        group.bench_with_input(BenchmarkId::new("extend_plus", n), &r, |bench, r| {
-            bench.iter(|| black_box(and_relconst(r, &Relconst::plus("a", "b", "c")).unwrap()));
+        group.bench_with_input(BenchmarkId::new("extend_add", n), &r, |bench, r| {
+            bench.iter(|| black_box(and_relconst(r, &Relconst::add("a", "b", "c")).unwrap()));
         });
-        group.bench_with_input(BenchmarkId::new("backwards_plus", n), &r, |bench, r| {
-            bench.iter(|| black_box(and_relconst(r, &Relconst::plus("x", "a", "b")).unwrap()));
+        group.bench_with_input(BenchmarkId::new("backwards_add", n), &r, |bench, r| {
+            bench.iter(|| black_box(and_relconst(r, &Relconst::add("x", "a", "b")).unwrap()));
         });
 
         let triples = relation(&["a", "b", "c"], &random_rows(n, 3, n / 10));
-        group.bench_with_input(
-            BenchmarkId::new("restrict_plus", n),
-            &triples,
-            |bench, r| {
-                bench.iter(|| black_box(and_relconst(r, &Relconst::plus("a", "b", "c")).unwrap()));
-            },
-        );
+        group.bench_with_input(BenchmarkId::new("restrict_add", n), &triples, |bench, r| {
+            bench.iter(|| black_box(and_relconst(r, &Relconst::add("a", "b", "c")).unwrap()));
+        });
     }
     group.finish();
 }

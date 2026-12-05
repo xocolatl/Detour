@@ -2,12 +2,12 @@
 //!
 //! Algebra A has no restriction or extension operator of its own. Instead it treats an operator
 //! as a relation: `=` is the relation of every pair of equal values, under two attribute names,
-//! and `+` the relation of every `{left, right, result}` that add up. Such a relation is a
+//! and `+` the relation of every `{left, right, add}` that add up. Such a relation is a
 //! *relconst*, a relation constant (Algebra A calls it a relcon), and ◄AND► with one does the
-//! work of WHERE and EXTEND (*The Third Manifesto*, Appendix A). With `PLUS{a, b, c}` standing
-//! for the relconst of `+` with its roles `left`, `right`, and `result` named `a`, `b`, and `c`:
+//! work of WHERE and EXTEND (*The Third Manifesto*, Appendix A). With `ADD{a, b, c}` standing
+//! for the relconst of `+` with its roles `left`, `right`, and `add` named `a`, `b`, and `c`:
 //!
-//! - `R ◄AND► PLUS{a, b, c}`, where R has all three, keeps the tuples of R in which `a + b = c`:
+//! - `R ◄AND► ADD{a, b, c}`, where R has all three, keeps the tuples of R in which `a + b = c`:
 //!   R WHERE a + b = c.
 //! - The same, where R has `a` and `b`, extends each tuple of R with `c`: EXTEND R : {c := a + b}.
 //! - The same, where R has `a` and `c`, extends each tuple with the `b` that makes the sum: the
@@ -84,18 +84,18 @@ impl Relconst {
     }
 
     /// `result = left + right`
-    pub fn plus(left: &str, right: &str, result: &str) -> Self {
-        Relconst::new(Operator::Plus, &[left, right, result])
+    pub fn add(left: &str, right: &str, result: &str) -> Self {
+        Relconst::new(Operator::Add, &[left, right, result])
     }
 
     /// `result = left - right`
-    pub fn minus(left: &str, right: &str, result: &str) -> Self {
-        Relconst::new(Operator::Minus, &[left, right, result])
+    pub fn subtract(left: &str, right: &str, result: &str) -> Self {
+        Relconst::new(Operator::Subtract, &[left, right, result])
     }
 
     /// `result = left * right`
-    pub fn times(left: &str, right: &str, result: &str) -> Self {
-        Relconst::new(Operator::Times, &[left, right, result])
+    pub fn multiply(left: &str, right: &str, result: &str) -> Self {
+        Relconst::new(Operator::Multiply, &[left, right, result])
     }
 
     /// `result = left div right`

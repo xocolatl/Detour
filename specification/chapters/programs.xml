@@ -153,9 +153,10 @@ function area{width: Integer, height: Integer} -> Integer;
     body, it would be a built-in, so outside the prelude it is an error.</p>
 
     <note>
-      <p>Function bodies, and invoking functions, aren't specified yet. So far only the prelude
-      can declare a function, as a built-in, and it declares none. A call statement can't run
-      a function, since a call statement runs procedures.</p>
+      <p>Function bodies, and calling functions by name, aren't specified yet, so only the
+      prelude can declare a function, as a built-in. The functions it declares are the ones the
+      operators call (see <ref to="operator-functions"/>). A call statement can't run a
+      function, since a call statement runs procedures.</p>
     </note>
   </section>
 

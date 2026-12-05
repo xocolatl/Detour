@@ -1,14 +1,19 @@
 //! The built-in operators, each defined once, as a relation.
 //!
 //! *The Third Manifesto* treats an operator as a relation: `+` on integers is the relation of
-//! every `{left, right, result}` for which `left + right = result`, and `<` is the relation of
-//! every `{left, right}` for which `left < right`. Such a relation is a relconst (see the
-//! relconst module), and it can be used in any direction: given `left` and `right`, it yields
-//! `result`, but given `left` and `result`, it yields `right` just as well.
+//! every `{left, right, add}` for which `left + right = add`, and `<` is the relation of every
+//! `{left, right}` for which `left < right`. Such a relation is a relconst (see the relconst
+//! module), and it can be used in any direction: given `left` and `right`, it yields `add`, but
+//! given `left` and `add`, it yields `right` just as well.
+//!
+//! Each operator is the function that the prelude declares for its symbol, and its result is
+//! named after that function, as every function's result is: `+` is `add`, so its result is
+//! `add`. The operators the language has of its own, `not`, `and`, `or`, and `implies`, name
+//! their results after themselves.
 //!
 //! So each [`Operator`] here is described as a relation:
 //!
-//! - its *roles*, the names of its attributes, such as `left`, `right`, and `result`;
+//! - its *roles*, the names of its attributes, such as `left`, `right`, and `add`;
 //! - its *signatures*, the combinations of types its roles can have;
 //! - its *keys*, the sets of roles whose values determine the values of all the others. Any
 //!   two of `+`'s roles determine the third, so it has three keys. `*` has only `{left, right}`,
@@ -20,10 +25,11 @@
 //! rounds, so several values of an operand can give the same sum, and only the operands together
 //! are a key.
 //! The same definitions serve both the relational engine and the evaluation of single values,
-//! through the typed functions at the end of this module, such as [`plus`].
+//! through the typed functions at the end of this module, such as [`add`].
 //!
-//! Comparisons have no `result` role: their value as a condition is whether a pair of values is
-//! in the relation at all. That value is a Boolean, and `not`, `and`, and `or` are operators on
+//! Comparisons have no result role: their value as a condition is whether a pair of values is
+//! in the relation at all. The prelude declares them as functions whose result is a Boolean,
+//! which is a relation of degree zero, so the two are the same relation. That value is a Boolean, and `not`, `and`, and `or` are operators on
 //! Booleans like the others.
 
 use crate::{Text, Type, Value};
@@ -41,9 +47,9 @@ pub enum Operator {
     Identity,
     /// Unary `-`.
     Negate,
-    Plus,
-    Minus,
-    Times,
+    Add,
+    Subtract,
+    Multiply,
     /// `div`, which rounds down.
     Divide,
     /// `mod`, the remainder of `div`.
@@ -69,9 +75,9 @@ impl Operator {
         Operator::GreaterOrEqual,
         Operator::Identity,
         Operator::Negate,
-        Operator::Plus,
-        Operator::Minus,
-        Operator::Times,
+        Operator::Add,
+        Operator::Subtract,
+        Operator::Multiply,
         Operator::Divide,
         Operator::Modulo,
         Operator::Quotient,
@@ -92,9 +98,9 @@ impl Operator {
             Operator::LessOrEqual => "<=",
             Operator::Greater => ">",
             Operator::GreaterOrEqual => ">=",
-            Operator::Identity | Operator::Plus => "+",
-            Operator::Negate | Operator::Minus => "-",
-            Operator::Times => "*",
+            Operator::Identity | Operator::Add => "+",
+            Operator::Negate | Operator::Subtract => "-",
+            Operator::Multiply => "*",
             Operator::Divide => "div",
             Operator::Modulo => "mod",
             Operator::Quotient => "/",
@@ -106,7 +112,42 @@ impl Operator {
         }
     }
 
-    /// The names of the operator's roles, in order. Every role but `result` is an operand.
+    /// The operator's name: the function the prelude declares for its symbol, or for the
+    /// language's own operators, the keyword. A result role has this name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Operator::Equal => "equal",
+            Operator::NotEqual => "not_equal",
+            Operator::Less => "less",
+            Operator::LessOrEqual => "less_or_equal",
+            Operator::Greater => "greater",
+            Operator::GreaterOrEqual => "greater_or_equal",
+            Operator::Identity => "identity",
+            Operator::Negate => "negate",
+            Operator::Add => "add",
+            Operator::Subtract => "subtract",
+            Operator::Multiply => "multiply",
+            Operator::Divide => "divide",
+            Operator::Modulo => "modulo",
+            Operator::Quotient => "quotient",
+            Operator::Concatenate => "concatenate",
+            Operator::Not => "not",
+            Operator::And => "and",
+            Operator::Or => "or",
+            Operator::Implies => "implies",
+        }
+    }
+
+    /// The number of the operator's operands, which are its first roles.
+    pub fn arity(self) -> usize {
+        match self {
+            Operator::Identity | Operator::Negate | Operator::Not => 1,
+            _ => 2,
+        }
+    }
+
+    /// The names of the operator's roles, in order: its operands, `left` and `right` or
+    /// `operand`, followed by its result, named after the operator, unless it is a comparison.
     pub fn roles(self) -> &'static [&'static str] {
         match self {
             Operator::Equal
@@ -115,18 +156,25 @@ impl Operator {
             | Operator::LessOrEqual
             | Operator::Greater
             | Operator::GreaterOrEqual => &["left", "right"],
-            Operator::Identity | Operator::Negate | Operator::Not => &["operand", "result"],
-            Operator::Plus
-            | Operator::Minus
-            | Operator::Times
-            | Operator::Divide
-            | Operator::Modulo
-            | Operator::Quotient
-            | Operator::Concatenate
-            | Operator::And
-            | Operator::Or
-            | Operator::Implies => &["left", "right", "result"],
+            Operator::Identity => &["operand", "identity"],
+            Operator::Negate => &["operand", "negate"],
+            Operator::Not => &["operand", "not"],
+            Operator::Add => &["left", "right", "add"],
+            Operator::Subtract => &["left", "right", "subtract"],
+            Operator::Multiply => &["left", "right", "multiply"],
+            Operator::Divide => &["left", "right", "divide"],
+            Operator::Modulo => &["left", "right", "modulo"],
+            Operator::Quotient => &["left", "right", "quotient"],
+            Operator::Concatenate => &["left", "right", "concatenate"],
+            Operator::And => &["left", "right", "and"],
+            Operator::Or => &["left", "right", "or"],
+            Operator::Implies => &["left", "right", "implies"],
         }
+    }
+
+    /// The operator's result role, which a comparison doesn't have.
+    pub fn result(self) -> Option<&'static str> {
+        self.roles().get(self.arity()).copied()
     }
 
     /// The types the roles can have together: one list per signature, in role order. In every
@@ -151,7 +199,7 @@ impl Operator {
             Operator::Identity | Operator::Negate => {
                 &[&[Integer, Integer], &[Approximate, Approximate]]
             }
-            Operator::Plus | Operator::Minus | Operator::Times => &[
+            Operator::Add | Operator::Subtract | Operator::Multiply => &[
                 &[Integer, Integer, Integer],
                 &[Approximate, Approximate, Approximate],
             ],
@@ -170,7 +218,7 @@ impl Operator {
         // operand, and only the operands together are a key. Negation is exact.
         let rounds = matches!(
             self,
-            Operator::Plus | Operator::Minus | Operator::Times | Operator::Quotient
+            Operator::Add | Operator::Subtract | Operator::Multiply | Operator::Quotient
         );
         if rounds && signature.contains(&Type::Approximate) {
             return &[&[0, 1]];
@@ -189,12 +237,12 @@ impl Operator {
             | Operator::GreaterOrEqual => &[&[0, 1]],
             // A sum, a difference, or a concatenation and either of its operands determine the
             // other operand.
-            Operator::Plus | Operator::Minus | Operator::Concatenate => {
+            Operator::Add | Operator::Subtract | Operator::Concatenate => {
                 &[&[0, 1], &[0, 2], &[1, 2]]
             }
             // `0 * x`, `x div 2`, and `x mod 2` give the same result for many `x`, and so do
             // `false and x`, `true or x`, and `false implies x`.
-            Operator::Times
+            Operator::Multiply
             | Operator::Divide
             | Operator::Modulo
             | Operator::Quotient
@@ -236,18 +284,20 @@ impl Operator {
             (Operator::Negate, [_], [I(x)]) => negate(*x).ok().map(I),
             (Operator::Negate, [_], [A(x)]) => Some(A(approximate::negate(*x))),
 
-            (Operator::Plus, [0, 1], [A(l), A(r)]) => approximate::plus(*l, *r).ok().map(A),
-            (Operator::Minus, [0, 1], [A(l), A(r)]) => approximate::minus(*l, *r).ok().map(A),
-            (Operator::Times, [0, 1], [A(l), A(r)]) => approximate::times(*l, *r).ok().map(A),
+            (Operator::Add, [0, 1], [A(l), A(r)]) => approximate::add(*l, *r).ok().map(A),
+            (Operator::Subtract, [0, 1], [A(l), A(r)]) => approximate::subtract(*l, *r).ok().map(A),
+            (Operator::Multiply, [0, 1], [A(l), A(r)]) => approximate::multiply(*l, *r).ok().map(A),
             (Operator::Quotient, [0, 1], [A(l), A(r)]) => approximate::divide(*l, *r).ok().map(A),
 
-            (Operator::Plus, [0, 1], [I(l), I(r)]) => plus(*l, *r).ok().map(I),
-            (Operator::Plus, [0, 2], [I(l), I(sum)]) => minus(*sum, *l).ok().map(I),
-            (Operator::Plus, [1, 2], [I(r), I(sum)]) => minus(*sum, *r).ok().map(I),
-            (Operator::Minus, [0, 1], [I(l), I(r)]) => minus(*l, *r).ok().map(I),
-            (Operator::Minus, [0, 2], [I(l), I(difference)]) => minus(*l, *difference).ok().map(I),
-            (Operator::Minus, [1, 2], [I(r), I(difference)]) => plus(*difference, *r).ok().map(I),
-            (Operator::Times, [0, 1], [I(l), I(r)]) => times(*l, *r).ok().map(I),
+            (Operator::Add, [0, 1], [I(l), I(r)]) => add(*l, *r).ok().map(I),
+            (Operator::Add, [0, 2], [I(l), I(sum)]) => subtract(*sum, *l).ok().map(I),
+            (Operator::Add, [1, 2], [I(r), I(sum)]) => subtract(*sum, *r).ok().map(I),
+            (Operator::Subtract, [0, 1], [I(l), I(r)]) => subtract(*l, *r).ok().map(I),
+            (Operator::Subtract, [0, 2], [I(l), I(difference)]) => {
+                subtract(*l, *difference).ok().map(I)
+            }
+            (Operator::Subtract, [1, 2], [I(r), I(difference)]) => add(*difference, *r).ok().map(I),
+            (Operator::Multiply, [0, 1], [I(l), I(r)]) => multiply(*l, *r).ok().map(I),
             (Operator::Divide, [0, 1], [I(l), I(r)]) => divide(*l, *r).ok().map(I),
             (Operator::Modulo, [0, 1], [I(l), I(r)]) => modulo(*l, *r).ok().map(I),
 
@@ -286,19 +336,21 @@ impl Operator {
             (Operator::Identity, [x, y]) => x == y,
             (Operator::Negate, [I(x), I(y)]) => negate(*x) == Ok(*y),
             (Operator::Negate, [A(x), A(y)]) => approximate::negate(*x) == *y,
-            (Operator::Plus, [A(l), A(r), A(sum)]) => approximate::plus(*l, *r) == Ok(*sum),
-            (Operator::Minus, [A(l), A(r), A(difference)]) => {
-                approximate::minus(*l, *r) == Ok(*difference)
+            (Operator::Add, [A(l), A(r), A(sum)]) => approximate::add(*l, *r) == Ok(*sum),
+            (Operator::Subtract, [A(l), A(r), A(difference)]) => {
+                approximate::subtract(*l, *r) == Ok(*difference)
             }
-            (Operator::Times, [A(l), A(r), A(product)]) => {
-                approximate::times(*l, *r) == Ok(*product)
+            (Operator::Multiply, [A(l), A(r), A(product)]) => {
+                approximate::multiply(*l, *r) == Ok(*product)
             }
             (Operator::Quotient, [A(l), A(r), A(quotient)]) => {
                 approximate::divide(*l, *r) == Ok(*quotient)
             }
-            (Operator::Plus, [I(l), I(r), I(sum)]) => plus(*l, *r) == Ok(*sum),
-            (Operator::Minus, [I(l), I(r), I(difference)]) => minus(*l, *r) == Ok(*difference),
-            (Operator::Times, [I(l), I(r), I(product)]) => times(*l, *r) == Ok(*product),
+            (Operator::Add, [I(l), I(r), I(sum)]) => add(*l, *r) == Ok(*sum),
+            (Operator::Subtract, [I(l), I(r), I(difference)]) => {
+                subtract(*l, *r) == Ok(*difference)
+            }
+            (Operator::Multiply, [I(l), I(r), I(product)]) => multiply(*l, *r) == Ok(*product),
             (Operator::Divide, [I(l), I(r), I(quotient)]) => divide(*l, *r) == Ok(*quotient),
             (Operator::Modulo, [I(l), I(r), I(remainder)]) => modulo(*l, *r) == Ok(*remainder),
             // Checking a concatenation needs no new text.
@@ -348,13 +400,13 @@ pub enum Undefined {
 
 /// `left + right`.
 #[inline]
-pub fn plus(left: i64, right: i64) -> Result<i64, Undefined> {
+pub fn add(left: i64, right: i64) -> Result<i64, Undefined> {
     left.checked_add(right).ok_or(Undefined::TooLarge)
 }
 
 /// `left - right`.
 #[inline]
-pub fn minus(left: i64, right: i64) -> Result<i64, Undefined> {
+pub fn subtract(left: i64, right: i64) -> Result<i64, Undefined> {
     left.checked_sub(right).ok_or(Undefined::TooLarge)
 }
 
@@ -366,7 +418,7 @@ pub fn negate(operand: i64) -> Result<i64, Undefined> {
 
 /// `left * right`.
 #[inline]
-pub fn times(left: i64, right: i64) -> Result<i64, Undefined> {
+pub fn multiply(left: i64, right: i64) -> Result<i64, Undefined> {
     left.checked_mul(right).ok_or(Undefined::TooLarge)
 }
 
@@ -429,13 +481,13 @@ pub mod approximate {
 
     /// `left + right`.
     #[inline]
-    pub fn plus(left: Approximate, right: Approximate) -> Result<Approximate, Undefined> {
+    pub fn add(left: Approximate, right: Approximate) -> Result<Approximate, Undefined> {
         finite(left.value() + right.value())
     }
 
     /// `left - right`.
     #[inline]
-    pub fn minus(left: Approximate, right: Approximate) -> Result<Approximate, Undefined> {
+    pub fn subtract(left: Approximate, right: Approximate) -> Result<Approximate, Undefined> {
         finite(left.value() - right.value())
     }
 
@@ -448,7 +500,7 @@ pub mod approximate {
 
     /// `left * right`.
     #[inline]
-    pub fn times(left: Approximate, right: Approximate) -> Result<Approximate, Undefined> {
+    pub fn multiply(left: Approximate, right: Approximate) -> Result<Approximate, Undefined> {
         let product = finite(left.value() * right.value())?;
         if product.value() == 0.0 && left.value() != 0.0 && right.value() != 0.0 {
             return Err(Undefined::TooSmall);
@@ -498,20 +550,38 @@ mod tests {
         }
     }
 
+    /// The operands come first, as the facts' roles name them, and the result, if there is one,
+    /// is named after the operator. Only comparisons have none.
+    #[test]
+    fn the_result_is_named_after_the_operator() {
+        for operator in Operator::ALL {
+            let operands: &[&str] = match operator.arity() {
+                1 => &["operand"],
+                _ => &["left", "right"],
+            };
+            assert_eq!(
+                &operator.roles()[..operator.arity()],
+                operands,
+                "{operator:?}"
+            );
+            assert!(
+                operator.roles().len() <= operator.arity() + 1,
+                "{operator:?}"
+            );
+            match operator.result() {
+                Some(result) => assert_eq!(result, operator.name()),
+                None => assert!(operator.complement().is_some(), "{operator:?}"),
+            }
+        }
+    }
+
     #[test]
     fn a_symbol_and_a_number_of_operands_name_one_operator() {
-        let operands = |operator: Operator| {
-            operator
-                .roles()
-                .iter()
-                .filter(|role| **role != "result")
-                .count()
-        };
         for a in Operator::ALL {
             for b in Operator::ALL {
                 if a != b {
                     assert!(
-                        (a.symbol(), operands(a)) != (b.symbol(), operands(b)),
+                        (a.symbol(), a.arity()) != (b.symbol(), b.arity()),
                         "{a:?} and {b:?}"
                     );
                 }
@@ -592,9 +662,9 @@ mod tests {
     fn approximate_arithmetic_is_postgresqls() {
         use approximate::*;
         let a = |value: f64| Approximate::new(value).unwrap();
-        assert_eq!(plus(a(0.1), a(0.2)), Ok(a(0.30000000000000004)));
-        assert_eq!(plus(a(f64::MAX), a(f64::MAX)), Err(Undefined::TooLarge));
-        assert_eq!(times(a(1e-200), a(1e-200)), Err(Undefined::TooSmall));
+        assert_eq!(add(a(0.1), a(0.2)), Ok(a(0.30000000000000004)));
+        assert_eq!(add(a(f64::MAX), a(f64::MAX)), Err(Undefined::TooLarge));
+        assert_eq!(multiply(a(1e-200), a(1e-200)), Err(Undefined::TooSmall));
         assert_eq!(divide(a(1.0), a(0.0)), Err(Undefined::DivisionByZero));
         assert_eq!(divide(a(1e-300), a(1e300)), Err(Undefined::TooSmall));
         assert_eq!(divide(a(0.0), a(5.0)), Ok(a(0.0)));
@@ -602,8 +672,8 @@ mod tests {
         // Results are never negative zero.
         let zeros = [
             Ok(negate(a(0.0))),
-            times(a(0.0), a(-1.0)),
-            minus(a(-1.0), a(-1.0)),
+            multiply(a(0.0), a(-1.0)),
+            subtract(a(-1.0), a(-1.0)),
             divide(a(0.0), a(-2.0)),
         ];
         for zero in zeros {
@@ -632,10 +702,10 @@ mod tests {
 
     #[test]
     fn results_that_dont_exist() {
-        assert_eq!(plus(i64::MAX, 1), Err(Undefined::TooLarge));
-        assert_eq!(minus(i64::MIN, 1), Err(Undefined::TooLarge));
+        assert_eq!(add(i64::MAX, 1), Err(Undefined::TooLarge));
+        assert_eq!(subtract(i64::MIN, 1), Err(Undefined::TooLarge));
         assert_eq!(negate(i64::MIN), Err(Undefined::TooLarge));
-        assert_eq!(times(i64::MAX, 2), Err(Undefined::TooLarge));
+        assert_eq!(multiply(i64::MAX, 2), Err(Undefined::TooLarge));
         assert_eq!(divide(i64::MIN, -1), Err(Undefined::TooLarge));
         assert_eq!(divide(1, 0), Err(Undefined::DivisionByZero));
         assert_eq!(modulo(1, 0), Err(Undefined::DivisionByZero));

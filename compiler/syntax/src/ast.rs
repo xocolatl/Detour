@@ -279,6 +279,17 @@ impl UnaryOperator {
             UnaryOperator::Not => "not",
         }
     }
+
+    /// The function the operator calls, as the language's table of symbols gives it, with its
+    /// operand as the parameter `operand`. `not` calls none: it is the language's own operator
+    /// on relations, which no single function heading could declare.
+    pub fn function(self) -> Option<&'static str> {
+        match self {
+            UnaryOperator::Plus => Some("identity"),
+            UnaryOperator::Minus => Some("negate"),
+            UnaryOperator::Not => None,
+        }
+    }
 }
 
 impl BinaryOperator {
@@ -320,6 +331,30 @@ impl BinaryOperator {
             BinaryOperator::And => "and",
             BinaryOperator::Or => "or",
             BinaryOperator::Implies => "implies",
+        }
+    }
+
+    /// The function the operator calls, as the language's table of symbols gives it, with its
+    /// operands as the parameters `left` and `right`. The names keep clear of the relational
+    /// operators, which is why `*` isn't `times` and `-` isn't `minus`. `and`, `or`, and
+    /// `implies` call none: they are the language's own operators on relations, which no
+    /// single function heading could declare.
+    pub fn function(self) -> Option<&'static str> {
+        match self {
+            BinaryOperator::Add => Some("add"),
+            BinaryOperator::Subtract => Some("subtract"),
+            BinaryOperator::Multiply => Some("multiply"),
+            BinaryOperator::Divide => Some("divide"),
+            BinaryOperator::Modulo => Some("modulo"),
+            BinaryOperator::Quotient => Some("quotient"),
+            BinaryOperator::Concatenate => Some("concatenate"),
+            BinaryOperator::Equal => Some("equal"),
+            BinaryOperator::NotEqual => Some("not_equal"),
+            BinaryOperator::Less => Some("less"),
+            BinaryOperator::LessOrEqual => Some("less_or_equal"),
+            BinaryOperator::Greater => Some("greater"),
+            BinaryOperator::GreaterOrEqual => Some("greater_or_equal"),
+            BinaryOperator::And | BinaryOperator::Or | BinaryOperator::Implies => None,
         }
     }
 }

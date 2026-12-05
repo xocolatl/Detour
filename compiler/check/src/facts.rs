@@ -40,8 +40,8 @@
 
 use detour_algebra::{Approximate, Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{
-    Assignment, Block, Call, Constant, Expression, File, Item, Jump, Local, Loop, Mode, Name,
-    OperatorKind, Parameter, Span, Statement, UnaryOperator,
+    Assignment, BinaryOperator, Block, Call, Constant, Expression, File, Item, Jump, Local, Loop,
+    Mode, Name, OperatorKind, Parameter, Span, Statement, UnaryOperator,
 };
 
 /// Where the statements being gathered are: their routine, the file it's in, the statements that
@@ -95,6 +95,13 @@ pub(crate) struct Facts {
     /// `{routine, parameter, type, mode, declaration}`: every parameter of every heading.
     /// `mode` is `"const"`, `"var"`, or `"out"`.
     pub parameters: Relation,
+    /// `{routine, type}`: the type of every function's result.
+    pub results: Relation,
+    /// `{operator, arity, function}`: the language's table of symbols, which says what function
+    /// each operator calls, by the operator as it is written and its number of operands. It
+    /// passes the operands as the parameters `left` and `right`, or `operand`. The operators
+    /// the language has of its own, such as `and`, call none, so they aren't in it.
+    pub symbols: Relation,
     /// `{declaration, file, start, end}`: where each type, routine, parameter, local variable,
     /// and local constant is declared, as the span of its name, or of the `program` keyword for
     /// the program.
@@ -212,6 +219,11 @@ impl Facts {
                     ("declaration", Integer),
                 ],
                 rows.parameters,
+            )?,
+            results: relation(&[("routine", Integer), ("type", Text)], rows.results)?,
+            symbols: relation(
+                &[("operator", Text), ("arity", Integer), ("function", Text)],
+                symbols(),
             )?,
             declarations: relation(
                 &[
@@ -353,6 +365,21 @@ impl Facts {
     }
 }
 
+/// The rows of [`Facts::symbols`], from the operators the parser knows.
+fn symbols() -> Vec<Vec<Value>> {
+    let unary = UnaryOperator::ALL
+        .into_iter()
+        .filter_map(|operator| Some((operator.symbol(), 1, operator.function()?)));
+    let binary = BinaryOperator::ALL
+        .into_iter()
+        .filter_map(|operator| Some((operator.symbol(), 2, operator.function()?)));
+
+    unary
+        .chain(binary)
+        .map(|(symbol, arity, function)| vec![symbol.into(), arity.into(), function.into()])
+        .collect()
+}
+
 /// The heading of a relation of spans, `{key, start, end}`.
 fn spans(key: &str) -> [(&str, Type); 3] {
     [
@@ -379,6 +406,7 @@ struct Rows {
     operators: Vec<Vec<Value>>,
     programs: Vec<Vec<Value>>,
     parameters: Vec<Vec<Value>>,
+    results: Vec<Vec<Value>>,
     declarations: Vec<Vec<Value>>,
     locals: Vec<Vec<Value>>,
     constants: Vec<Vec<Value>>,
@@ -494,6 +522,9 @@ impl Rows {
                 mode(parameter.mode).into(),
                 declaration.into(),
             ]);
+        }
+        if let Some(ty) = result {
+            self.results.push(vec![number.into(), text(ty)]);
         }
 
         if !checked {

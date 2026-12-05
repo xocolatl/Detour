@@ -72,13 +72,13 @@ pub fn writeln(line: &Text) {
 /// Integer `+`.
 #[inline]
 pub fn add(left: i64, right: i64) -> i64 {
-    defined(operators::plus(left, right), "an Integer")
+    defined(operators::add(left, right), "an Integer")
 }
 
 /// Integer `-`, with two operands.
 #[inline]
 pub fn subtract(left: i64, right: i64) -> i64 {
-    defined(operators::minus(left, right), "an Integer")
+    defined(operators::subtract(left, right), "an Integer")
 }
 
 /// Integer `-`, with one operand.
@@ -90,7 +90,7 @@ pub fn negate(operand: i64) -> i64 {
 /// Integer `*`.
 #[inline]
 pub fn multiply(left: i64, right: i64) -> i64 {
-    defined(operators::times(left, right), "an Integer")
+    defined(operators::multiply(left, right), "an Integer")
 }
 
 /// Integer `div`.
@@ -122,13 +122,13 @@ pub mod approximate {
     /// Approximate `+`.
     #[inline]
     pub fn add(left: Approximate, right: Approximate) -> Approximate {
-        defined(approximate::plus(left, right), "an Approximate")
+        defined(approximate::add(left, right), "an Approximate")
     }
 
     /// Approximate `-`, with two operands.
     #[inline]
     pub fn subtract(left: Approximate, right: Approximate) -> Approximate {
-        defined(approximate::minus(left, right), "an Approximate")
+        defined(approximate::subtract(left, right), "an Approximate")
     }
 
     /// Approximate `-`, with one operand.
@@ -140,7 +140,7 @@ pub mod approximate {
     /// Approximate `*`.
     #[inline]
     pub fn multiply(left: Approximate, right: Approximate) -> Approximate {
-        defined(approximate::times(left, right), "an Approximate")
+        defined(approximate::multiply(left, right), "an Approximate")
     }
 
     /// Approximate `/`.
