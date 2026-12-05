@@ -66,7 +66,7 @@ use std::fmt;
 use detour_check::{Checked, Source};
 use detour_syntax::ast::{
     Argument, Assignment, BinaryOperator, Block, Call, Constant, Expression, IfStatement, Item,
-    Local, Loop, Mode, Name, Operator, Parameter, Program, Statement, UnaryOperator,
+    Jump, Local, Loop, Mode, Name, Operator, Parameter, Program, Statement, UnaryOperator,
 };
 
 /// The runtime function behind each built-in operator the prelude declares, by its heading as
@@ -213,9 +213,9 @@ struct Generator<'c> {
     pending: RefCell<Vec<String>>,
     /// How many loops the current routine has so far.
     labels: Cell<usize>,
-    /// The loops around the statement being generated, innermost last: each one's number, and
-    /// whether it tests its condition first.
-    loops: RefCell<Vec<(usize, bool)>>,
+    /// The loops around the statement being generated, innermost last: each one's number,
+    /// whether it tests its condition first, and its name, if it has one.
+    loops: RefCell<Vec<(usize, bool, Option<String>)>>,
 }
 
 impl<'c> Generator<'c> {
@@ -360,14 +360,14 @@ impl<'c> Generator<'c> {
                 }
                 Statement::If(statement) => self.if_statement(scope, statement, depth)?,
                 Statement::Loop(looped) => self.looped(scope, looped, depth)?,
-                Statement::Break(_) => match self.loops.borrow().last() {
+                Statement::Break(jump) => match self.target(jump) {
                     Some((number, _)) => format!("break '__loop{number};"),
-                    None => return internal("`break` outside a loop"),
+                    None => return internal("`break` outside the loop it means"),
                 },
-                Statement::Continue(_) => match self.loops.borrow().last() {
+                Statement::Continue(jump) => match self.target(jump) {
                     Some((number, true)) => format!("continue '__loop{number};"),
                     Some((number, false)) => format!("break '__body{number};"),
-                    None => return internal("`continue` outside a loop"),
+                    None => return internal("`continue` outside the loop it means"),
                 },
             };
             for temporary in self.pending.borrow_mut().drain(..) {
@@ -420,6 +420,21 @@ impl<'c> Generator<'c> {
         Ok(rust)
     }
 
+    /// The loop that a `break` or `continue` means, the one it names or the innermost: its
+    /// number, and whether it tests its condition first.
+    fn target(&self, jump: &Jump) -> Option<(usize, bool)> {
+        let loops = self.loops.borrow();
+        let found = match &jump.label {
+            Some(label) => loops
+                .iter()
+                .rev()
+                .find(|(_, _, name)| name.as_deref() == Some(label.text.as_str())),
+            None => loops.last(),
+        };
+
+        found.map(|(number, tests_first, _)| (*number, *tests_first))
+    }
+
     /// A loop, where `scope` is in scope, as a labelled Rust loop whose first line is indented by
     /// the caller and the rest `depth` levels. Its body has a scope of its own.
     fn looped<'a>(
@@ -433,7 +448,11 @@ impl<'c> Generator<'c> {
         let condition = self.argument(scope, &looped.condition, "Boolean")?;
         let (indent, inner) = ("    ".repeat(depth), "    ".repeat(depth + 1));
 
-        self.loops.borrow_mut().push((number, looped.tests_first));
+        self.loops.borrow_mut().push((
+            number,
+            looped.tests_first,
+            looped.label.as_ref().map(|label| label.text.clone()),
+        ));
         let mut body = String::new();
         let body_depth = if looped.tests_first {
             depth + 1
@@ -1179,6 +1198,30 @@ mod program {
                 }
             }
         }"
+        ));
+    }
+
+    #[test]
+    fn named_loops() {
+        let rust = generated(
+            r#"program {var exit_code: Integer} [
+                   loop as outer [
+                       while true loop as inner [
+                           if exit_code = 1 then [ continue outer; ];
+                           if exit_code = 2 then [ break outer; ];
+                           continue inner;
+                       ];
+                   ] while false;
+               ];"#,
+        );
+        assert!(rust.contains(
+            "                    if (*exit_code == 1_i64) {
+                        break '__body0;
+                    }
+                    if (*exit_code == 2_i64) {
+                        break '__loop0;
+                    }
+                    continue '__loop1;"
         ));
     }
 

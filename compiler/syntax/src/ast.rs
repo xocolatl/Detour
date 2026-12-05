@@ -103,16 +103,27 @@ pub enum Statement {
     Constant(Constant),
     If(IfStatement),
     Loop(Loop),
-    /// `break;`, which leaves the innermost loop.
-    Break(Span),
-    /// `continue;`, which goes on to the innermost loop's test.
-    Continue(Span),
+    /// `break;` or `break name;`, which leaves the innermost loop, or the loop of that name.
+    Break(Jump),
+    /// `continue;` or `continue name;`, which goes on to the test of the innermost loop, or
+    /// of the loop of that name.
+    Continue(Jump),
+}
+
+/// A `break` or a `continue`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Jump {
+    /// The name of the loop it leaves or continues, if it names one.
+    pub label: Option<Name>,
+    pub span: Span,
 }
 
 /// `while condition loop [ ... ];`, which tests its condition before each pass, or
-/// `loop [ ... ] while condition;`, which tests it after each.
+/// `loop [ ... ] while condition;`, which tests it after each. Either can be named, with
+/// `loop as name`, so that `break` and `continue` in loops inside it can name it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Loop {
+    pub label: Option<Name>,
     pub condition: Expression,
     pub body: Block,
     /// Whether the condition is tested before each pass rather than after.

@@ -40,7 +40,7 @@
 
 use detour_algebra::{Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{
-    Assignment, Block, Call, Constant, Expression, File, Item, Local, Loop, Mode, Name,
+    Assignment, Block, Call, Constant, Expression, File, Item, Jump, Local, Loop, Mode, Name,
     OperatorKind, Parameter, Span, Statement, UnaryOperator,
 };
 
@@ -54,9 +54,25 @@ struct Place<'w> {
     loops: Vec<Jumps>,
 }
 
-/// Where `continue` and `break` lead in a loop: to its test, and past it.
-#[derive(Clone, Copy)]
+impl Place<'_> {
+    /// The loop that a `break` or `continue` means: the one it names, or the innermost.
+    fn jumps(&self, jump: &Jump) -> Option<&Jumps> {
+        match &jump.label {
+            Some(label) => self
+                .loops
+                .iter()
+                .rev()
+                .find(|jumps| jumps.name.as_deref() == Some(label.text.as_str())),
+            None => self.loops.last(),
+        }
+    }
+}
+
+/// A loop's name, if it has one, and where `continue` and `break` lead in it: to its test, and
+/// past it.
+#[derive(Clone)]
 struct Jumps {
+    name: Option<String>,
     test: i64,
     exit: i64,
 }
@@ -514,14 +530,15 @@ impl Rows {
                     self.looped(place, node, block, position, looped, after);
                     continue;
                 }
-                // Outside a loop, which the parser reports, they go straight on.
-                Statement::Break(_) => {
-                    let exit = place.loops.last().map_or(after, |jumps| jumps.exit);
+                // Outside a loop, or naming no loop around them, which the parser reports, they
+                // go straight on.
+                Statement::Break(jump) => {
+                    let exit = place.jumps(jump).map_or(after, |jumps| jumps.exit);
                     self.edge(node, exit);
                     continue;
                 }
-                Statement::Continue(_) => {
-                    let test = place.loops.last().map_or(after, |jumps| jumps.test);
+                Statement::Continue(jump) => {
+                    let test = place.jumps(jump).map_or(after, |jumps| jumps.test);
                     self.edge(node, test);
                     continue;
                 }
@@ -606,7 +623,11 @@ impl Rows {
 
         let mut inside = place.clone();
         inside.enclosing.push(node);
-        inside.loops.push(Jumps { test, exit: next });
+        inside.loops.push(Jumps {
+            name: looped.label.as_ref().map(|label| label.text.clone()),
+            test,
+            exit: next,
+        });
         let start = self.block(&inside, &looped.body.statements, test);
 
         self.edge(test, start);

@@ -283,6 +283,44 @@ fn loops_run_until_their_test_fails_or_they_break() {
 }
 
 #[test]
+fn named_loops_break_and_continue_from_inner_loops() {
+    // The search finds 4 * 3 = 12 as 43, leaving both loops at once. In the second part,
+    // `continue outer` must run the outer loop's test, which ends it with `count` at 3; if it
+    // skipped the test, `count` would reach 100 instead.
+    let file = program(
+        "named-loops.detour",
+        r#"program {var exit_code: Integer} [
+    var found := 0;
+    var i := 0;
+    while i < 10 loop as rows [
+        i := i + 1;
+        var j := 0;
+        while j < 10 loop [
+            j := j + 1;
+            if j > i then [ continue rows; ];
+            if i * j = 12 then [
+                found := i * 10 + j;
+                break rows;
+            ];
+        ];
+    ];
+    var count := 0;
+    loop as outer [
+        count := count + 1;
+        loop [
+            if count < 100 then [ continue outer; ];
+            break;
+        ] while true;
+    ] while count < 3;
+    exit_code := found + count;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(46), "{}", stderr(&output));
+}
+
+#[test]
 fn problems_are_reported_with_their_positions() {
     let file = program("mistake.detour", "program {} [ call writelm{\"x\"}; ];\n");
 

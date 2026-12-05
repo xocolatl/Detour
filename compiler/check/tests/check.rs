@@ -1247,3 +1247,23 @@ fn a_value_the_next_pass_needs_isnt_moved() {
     assert_eq!(checked.diagnostics, []);
     assert!(checked.moves(position(&src, "b := a", "b := ".len())));
 }
+
+#[test]
+fn a_named_break_leaves_the_loop_it_names() {
+    // A plain `break` leaves only the inner loop, so the assignment after it still runs.
+    assert_eq!(
+        problems(&in_program(
+            r#"var a: Text; loop as outer [ loop [ break; ] while true; a := "x"; ] while false; call writeln{a};"#
+        )),
+        []
+    );
+
+    // `break outer` leaves both, skipping the assignment.
+    let src = in_program(
+        r#"var a: Text; loop as outer [ loop [ break outer; ] while true; a := "x"; ] while false; call writeln{a};"#,
+    );
+    assert_eq!(
+        found(check(&src), &src),
+        [problem("`a` has no value yet here", "a")]
+    );
+}

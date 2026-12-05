@@ -33,8 +33,8 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
     Argument, Assignment, BinaryOperator, Block, Call, Constant, Expression, File, IfStatement,
-    Item, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter, Program, Span, Statement,
-    TypeDeclaration, UnaryOperator,
+    Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter, Program, Span,
+    Statement, TypeDeclaration, UnaryOperator,
 };
 use crate::highlight::Highlight;
 use crate::lexer::{Token, TokenKind, lex};
@@ -80,9 +80,9 @@ struct Parser<'s> {
     pos: usize,
     diagnostics: Vec<Diagnostic>,
     highlights: Vec<(Span, Highlight)>,
-    /// How many loops enclose the statement being parsed, which is where `break` and
-    /// `continue` can be.
-    loops: usize,
+    /// The loops around the statement being parsed, innermost last, with their names if they
+    /// have them. `break` and `continue` can only be in a loop, and can name only these.
+    loops: Vec<Option<String>>,
 }
 
 impl<'s> Parser<'s> {
@@ -93,7 +93,7 @@ impl<'s> Parser<'s> {
             pos: 0,
             diagnostics: Vec::new(),
             highlights: Vec::new(),
-            loops: 0,
+            loops: Vec::new(),
         };
 
         // Deal first with what doesn't depend on the grammar. Comments and literals are
@@ -595,15 +595,17 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `while condition loop [ ... ];`
+    /// `while condition loop [ ... ];` or `while condition loop as name [ ... ];`
     fn while_loop(&mut self) -> Option<Loop> {
         let start = self.keyword().start;
         let condition = self.expression()?;
         self.expect_keyword("loop")?;
-        let body = self.loop_body()?;
+        let label = self.loop_label()?;
+        let body = self.loop_body(&label)?;
         let end = self.expect_symbol(";")?.end;
 
         Some(Loop {
+            label,
             condition,
             body,
             tests_first: true,
@@ -611,16 +613,18 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `loop [ ... ] while condition;`. The condition is outside the block, so the body's
-    /// locals aren't in scope in it.
+    /// `loop [ ... ] while condition;` or `loop as name [ ... ] while condition;`. The condition
+    /// is outside the block, so the body's locals aren't in scope in it.
     fn loop_while(&mut self) -> Option<Loop> {
         let start = self.keyword().start;
-        let body = self.loop_body()?;
+        let label = self.loop_label()?;
+        let body = self.loop_body(&label)?;
         self.expect_keyword("while")?;
         let condition = self.expression()?;
         let end = self.expect_symbol(";")?.end;
 
         Some(Loop {
+            label,
             condition,
             body,
             tests_first: false,
@@ -628,30 +632,76 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// A loop's block, inside which `break` and `continue` can be used.
-    fn loop_body(&mut self) -> Option<Block> {
-        self.loops += 1;
+    /// `as name` after `loop`, which names the loop, or nothing. A name already given to a loop
+    /// around this one would make `break` and `continue` ambiguous, so it is an error.
+    fn loop_label(&mut self) -> Option<Option<Name>> {
+        let named = self.word_at(0) == Some("as")
+            && self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|token| token.kind == TokenKind::Word);
+        if !named {
+            return Some(None);
+        }
+        self.keyword();
+        let label = self.name("a loop name", Highlight::Variable)?;
+        if self.loops.iter().flatten().any(|name| *name == label.text) {
+            self.error(
+                label.span.clone(),
+                format!("a loop around this one is already named `{}`", label.text),
+            );
+        }
+
+        Some(Some(label))
+    }
+
+    /// A loop's block, inside which `break` and `continue` can be used, and can name the loop
+    /// by its `label`, if it has one.
+    fn loop_body(&mut self, label: &Option<Name>) -> Option<Block> {
+        self.loops
+            .push(label.as_ref().map(|label| label.text.clone()));
         let body = self.block();
-        self.loops -= 1;
+        self.loops.pop();
 
         body
     }
 
-    /// `break;` or `continue;`, which `word` is, and which only a loop can hold.
+    /// `break;`, `continue;`, `break name;`, or `continue name;`, where `word` is `break` or
+    /// `continue`. Only a loop can hold one, and only a loop around it can be named.
     fn jump(&mut self, word: &str) -> Option<Statement> {
-        let span = self.keyword();
-        if self.loops == 0 {
+        let keyword = self.keyword();
+        if self.loops.is_empty() {
             self.error(
-                span.clone(),
+                keyword.clone(),
                 format!("`{word}` can only be used inside a loop"),
             );
         }
+
+        let label = if self.at_symbol(";") {
+            None
+        } else {
+            let label = self.name("a loop name or `;`", Highlight::Variable)?;
+            let known = self.loops.iter().flatten().any(|name| *name == label.text);
+            if !self.loops.is_empty() && !known {
+                self.error(
+                    label.span.clone(),
+                    format!(
+                        "there is no loop named `{}` around this `{word}`",
+                        label.text
+                    ),
+                );
+            }
+            Some(label)
+        };
         let end = self.expect_symbol(";")?.end;
 
-        let span = span.start..end;
+        let jump = Jump {
+            label,
+            span: keyword.start..end,
+        };
         Some(match word {
-            "break" => Statement::Break(span),
-            _ => Statement::Continue(span),
+            "break" => Statement::Break(jump),
+            _ => Statement::Continue(jump),
         })
     }
 
@@ -1602,6 +1652,49 @@ mod tests {
         assert_eq!(
             problems("procedure p{} [ loop [ ] until c; ];"),
             [problem("expected `while`, found `until`", "until")]
+        );
+    }
+
+    #[test]
+    fn named_loops() {
+        let src = "procedure p{} [
+            while a loop as outer [
+                loop as inner [
+                    if b then [ break outer; ];
+                    if c then [ continue outer; ];
+                    continue inner;
+                ] while d;
+            ];
+            while a loop as outer [ break outer; ];
+        ];";
+        assert_eq!(problems(src), []);
+
+        let file = parse(src).file;
+        let Statement::Loop(outer) = &operators(&file)[0].body.as_ref().unwrap().statements[0]
+        else {
+            panic!("expected a loop");
+        };
+        assert_eq!(outer.label.as_ref().unwrap().text, "outer");
+
+        assert_eq!(
+            problems("procedure p{} [ while a loop as outer [ break inner; ]; ];"),
+            [problem(
+                "there is no loop named `inner` around this `break`",
+                "inner"
+            )]
+        );
+        assert_eq!(
+            problems("procedure p{} [ while a loop as outer [ while b loop as outer [ ]; ]; ];"),
+            [problem(
+                "a loop around this one is already named `outer`",
+                "outer"
+            )]
+        );
+
+        // `as` is a name where no loop name follows it.
+        assert_eq!(
+            problems("procedure p{} [ loop [ call as{}; ] while a; ];"),
+            []
         );
     }
 

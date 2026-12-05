@@ -68,9 +68,10 @@ call writeln{word};
     <title>Loops</title>
 
     <grammar>
-      <production name="loop"><t>while</t> <nt>expression</nt> <t>loop</t> <nt>block</nt> <t>;</t> | <t>loop</t> <nt>block</nt> <t>while</t> <nt>expression</nt> <t>;</t></production>
-      <production name="break"><t>break</t> <t>;</t></production>
-      <production name="continue"><t>continue</t> <t>;</t></production>
+      <production name="loop"><t>while</t> <nt>expression</nt> <t>loop</t> <nt>loop-name</nt>? <nt>block</nt> <t>;</t> | <t>loop</t> <nt>loop-name</nt>? <nt>block</nt> <t>while</t> <nt>expression</nt> <t>;</t></production>
+      <production name="loop-name"><t>as</t> <nt>name</nt></production>
+      <production name="break"><t>break</t> <nt>name</nt>? <t>;</t></production>
+      <production name="continue"><t>continue</t> <nt>name</nt>? <t>;</t></production>
     </grammar>
 
     <p>A loop runs its block, its <term>body</term>, again and again while its condition, which
@@ -86,6 +87,13 @@ call writeln{word};
     the current pass of the innermost loop around it, and goes on to that loop's condition,
     whichever end of the loop it is at. Either one outside a loop is an error.</p>
 
+    <p>A loop can be named, with <code>as</code> and a name after <code>loop</code>, so that a
+    <code>break</code> or <code>continue</code> inside it can name it, and act on it rather than
+    on the innermost loop: <code>break rows;</code> ends the loop named <code>rows</code> and
+    every loop inside it. Naming a loop that isn't around the <code>break</code> or
+    <code>continue</code> is an error, and so is giving a loop a name that a loop around it
+    already has. Loop names are apart from the names of variables and constants.</p>
+
     <example>
 var i := 0;
 var total := 0;
@@ -98,9 +106,25 @@ while i &lt; 10 loop [
 ];
     </example>
 
-    <p>This adds up the odd numbers from 1 to 9. As for any statement, a variable has a value
-    after a loop only if it has one however the loop ran: a <code>while</code> loop's body may
-    not have run at all, and a <code>break</code> or <code>continue</code> may have skipped the
-    rest of a pass.</p>
+    <p>This adds up the odd numbers from 1 to 9. A named loop leaves two loops at once:</p>
+
+    <example>
+var i := 0;
+while i &lt; 10 loop as rows [
+    i := i + 1;
+    var j := 0;
+    while j &lt; i loop [
+        j := j + 1;
+        if i * j = 12 then [
+            break rows;
+        ];
+    ];
+];
+    </example>
+
+    <p>This stops at the first pair whose product is 12, leaving both loops. As for any
+    statement, a variable has a value after a loop only if it has one however the loop ran: a
+    <code>while</code> loop's body may not have run at all, and a <code>break</code> or
+    <code>continue</code> may have skipped the rest of a pass.</p>
   </section>
 </chapter>

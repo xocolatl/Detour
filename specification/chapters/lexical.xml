@@ -124,7 +124,7 @@ call writeln{"hi"};  -- It can follow code.
 
     <p>A <term>keyword</term> is a name that has a special meaning where the grammar calls for
     it, and only there; anywhere else it is an ordinary name. In the grammar, keywords appear
-    as terminals. The keywords so far are <code>and</code>, <code>break</code>,
+    as terminals. The keywords so far are <code>and</code>, <code>as</code>, <code>break</code>,
     <code>call</code>, <code>const</code>, <code>continue</code>, <code>div</code>,
     <code>else</code>, <code>function</code>, <code>if</code>, <code>implies</code>,
     <code>loop</code>, <code>mod</code>, <code>not</code>, <code>or</code>, <code>out</code>,
