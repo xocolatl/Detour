@@ -101,6 +101,19 @@ pub enum Statement {
     Assignment(Assignment),
     Local(Local),
     Constant(Constant),
+    If(IfStatement),
+}
+
+/// `if c then [ ... ] else if d then [ ... ] else [ ... ];`, where any number of `else if`
+/// branches and the final `else` can be left out. The first branch whose condition holds runs,
+/// or the `else` block if none does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IfStatement {
+    /// Each condition and the block that runs when it is the first to hold: the `if`'s, then
+    /// each `else if`'s.
+    pub branches: Vec<(Expression, Block)>,
+    pub otherwise: Option<Block>,
+    pub span: Span,
 }
 
 /// `const name = value;`: a local constant, in scope from the next statement on, with the

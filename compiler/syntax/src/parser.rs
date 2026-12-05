@@ -3,7 +3,7 @@
 //! The parser is hand-written recursive descent over the lexer's tokens, with one function per
 //! construct. It covers only part of the language so far: type declarations without a
 //! definition, functions, procedures, the `program` declaration, and blocks of `call`
-//! statements, assignments, local variables, and local constants. Valid Detour that it
+//! statements, assignments, local variables, local constants, and `if` statements. Valid Detour that it
 //! doesn't handle yet is reported as not supported yet, rather than as a mistake, so the
 //! diagnostics double as a list of what is still to do.
 //!
@@ -32,9 +32,9 @@
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
-    Argument, Assignment, BinaryOperator, Block, Call, Constant, Expression, File, Item, Local,
-    Mode, Name, Operator, OperatorKind, Parameter, Program, Span, Statement, TypeDeclaration,
-    UnaryOperator,
+    Argument, Assignment, BinaryOperator, Block, Call, Constant, Expression, File, IfStatement,
+    Item, Local, Mode, Name, Operator, OperatorKind, Parameter, Program, Span, Statement,
+    TypeDeclaration, UnaryOperator,
 };
 use crate::highlight::Highlight;
 use crate::lexer::{Token, TokenKind, lex};
@@ -71,7 +71,7 @@ pub fn parse(src: &str) -> Parse {
 const DECLARATION_STARTS: [&str; 6] = ["type", "function", "procedure", "program", "var", "const"];
 
 /// Words that start statements the parser doesn't handle yet.
-const UNSUPPORTED_STATEMENTS: [&str; 3] = ["if", "transaction", "return"];
+const UNSUPPORTED_STATEMENTS: [&str; 2] = ["transaction", "return"];
 
 struct Parser<'s> {
     src: &'s str,
@@ -485,6 +485,7 @@ impl<'s> Parser<'s> {
             Some("call") => self.call().map(Statement::Call),
             Some("var") => self.local().map(Statement::Local),
             Some("const") => self.constant().map(Statement::Constant),
+            Some("if") => self.if_statement().map(Statement::If),
             Some(word) if UNSUPPORTED_STATEMENTS.contains(&word) => {
                 let span = self.here();
                 self.unsupported(span, &format!("`{word}` statements"));
@@ -553,6 +554,36 @@ impl<'s> Parser<'s> {
         Some(Constant {
             name,
             value,
+            span: start..end,
+        })
+    }
+
+    /// `if c then [ ... ] else if d then [ ... ] else [ ... ];`. Each branch is a block, so an
+    /// `else` always belongs to the `if` it follows, and only `else if` chains another branch.
+    fn if_statement(&mut self) -> Option<IfStatement> {
+        let start = self.keyword().start;
+
+        let mut branches = Vec::new();
+        let otherwise = loop {
+            let condition = self.expression()?;
+            self.expect_keyword("then")?;
+            branches.push((condition, self.block()?));
+
+            if self.word_at(0) != Some("else") {
+                break None;
+            }
+            self.keyword();
+            if self.word_at(0) == Some("if") {
+                self.keyword();
+                continue;
+            }
+            break Some(self.block()?);
+        };
+        let end = self.expect_symbol(";")?.end;
+
+        Some(IfStatement {
+            branches,
+            otherwise,
             span: start..end,
         })
     }
@@ -1437,6 +1468,40 @@ mod tests {
     }
 
     #[test]
+    fn if_statements() {
+        let src = "procedure p{} [
+            if a then [ call q{}; ];
+            if a then [ call q{}; ] else [ call r{}; ];
+            if a then [ ] else if b then [ call q{}; ] else if c then [ ] else [ call r{}; ];
+        ];";
+        assert_eq!(problems(src), []);
+
+        let file = parse(src).file;
+        let shapes: Vec<(usize, bool)> = operators(&file)[0]
+            .body
+            .as_ref()
+            .unwrap()
+            .statements
+            .iter()
+            .map(|statement| match statement {
+                Statement::If(i) => (i.branches.len(), i.otherwise.is_some()),
+                _ => panic!("expected only if statements"),
+            })
+            .collect();
+        assert_eq!(shapes, [(1, false), (1, true), (3, true)]);
+
+        // Each branch is a block, so `else` takes a block or `if`.
+        assert_eq!(
+            problems("procedure p{} [ if a then call q{}; ];"),
+            [problem("expected `[`, found `call`", "call")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ if a then [ ] else call q{}; ];"),
+            [problem("expected `[`, found `call`", "call")]
+        );
+    }
+
+    #[test]
     fn implications_dont_chain() {
         assert_eq!(
             problems("procedure p{} [ x := a implies b implies c; ];"),
@@ -1727,10 +1792,13 @@ mod tests {
         );
 
         // The statements around an unsupported one still parse.
-        let src = "procedure p{} [ call q{}; if c [ call r{}; ] else [ call s{}; ]; call t{}; ];";
+        let src = "procedure p{} [ call q{}; return [ call r{}; ]; call t{}; ];";
         assert_eq!(
             problems(src),
-            [problem("`if` statements aren't supported yet", "if")]
+            [problem(
+                "`return` statements aren't supported yet",
+                "return"
+            )]
         );
         let file = parse(src).file;
         let statements = &operators(&file)[0].body.as_ref().unwrap().statements;

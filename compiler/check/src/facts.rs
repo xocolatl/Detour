@@ -17,18 +17,38 @@
 //! Otherwise the prelude is trusted, since a problem in it couldn't be reported against the
 //! program's text, and its own tests make sure it is sound.
 //!
+//! Statements are numbered too, and they are the nodes of each routine's control-flow graph,
+//! together with an entry node and an exit node for the routine. `flow` holds the graph's
+//! edges: from each statement to the next in its block, from the last statement of a block to
+//! the statement after whatever contains the block, and from an `if` statement to the start of
+//! each of its branches, and straight on when it has no `else`. An `else if` is an `if`
+//! statement of its own, in an `else` block that holds only it, so that each condition is
+//! evaluated only if the conditions before it fail. Rules that depend on what can happen
+//! before or after a statement, such as whether a variable has a value yet, follow the edges.
+//!
+//! Each statement also records its block and its position there, and which statements contain
+//! it, which is what scope depends on: a local variable is in scope in the statements after its
+//! declaration in its block, and in everything those statements contain.
+//!
 //! Values are expressions, whether they are a call's arguments or what an assignment assigns.
-//! Each expression is numbered too, and records the routine it is in and the step it is
-//! evaluated at: the position of its statement in its block. Statements run in order, so rules
-//! that depend on what happened earlier, such as whether a variable has a value yet, compare
-//! steps. What an expression is, a literal, a variable, or an operation, is in relations of its
-//! own. An operation's operands are expressions too, evaluated in its routine at its step.
+//! Each expression is numbered too, and records the routine it is in and the statement that
+//! evaluates it. What an expression is, a literal, a variable, or an operation, is in relations
+//! of its own. An operation's operands are expressions too, evaluated by the same statement.
 
 use detour_algebra::{Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{
     Assignment, Block, Call, Constant, Expression, File, Item, Local, Mode, Name, OperatorKind,
     Parameter, Span, Statement, UnaryOperator,
 };
+
+/// Where the statements being gathered are: their routine, the file it's in, and the statements
+/// that contain them, innermost last.
+#[derive(Clone)]
+struct Place<'w> {
+    routine: i64,
+    which: &'w str,
+    enclosing: Vec<i64>,
+}
 
 /// Which file a declaration comes from, as the `file` attribute of `declarations`.
 pub(crate) const PRELUDE: &str = "prelude";
@@ -52,9 +72,8 @@ pub(crate) struct Facts {
     /// and local constant is declared, as the span of its name, or of the `program` keyword for
     /// the program.
     pub declarations: Relation,
-    /// `{declaration, routine, variable, step}`: every local variable and local constant in the
-    /// program, the routine it is in, and the position of its declaration in its block,
-    /// counting from 0.
+    /// `{declaration, routine, variable, statement}`: every local variable and local constant in
+    /// the program, the routine it is in, and the statement that declares it.
     pub locals: Relation,
     /// `{declaration}`: the locals that are constants.
     pub constants: Relation,
@@ -69,6 +88,21 @@ pub(crate) struct Facts {
     pub use_spans: Relation,
     /// `{routine}`: the program's routines that have a body.
     pub bodies: Relation,
+    /// `{statement, routine, block, position}`: every statement in the program, the routine
+    /// and the block it is in, and its position in the block, counting from 0.
+    pub statements: Relation,
+    /// `{statement, ancestor}`: each statement, and every statement that contains it, itself
+    /// included.
+    pub ancestors: Relation,
+    /// `{from, to}`: the edges of the control-flow graphs.
+    pub flow: Relation,
+    /// `{routine, node}`: the entry node of each routine with a body.
+    pub entries: Relation,
+    /// `{routine, node}`: the exit node of each routine with a body.
+    pub exits: Relation,
+    /// `{statement, expression}`: each `if` statement, and the expression that is its
+    /// condition.
+    pub conditions: Relation,
     /// `{call, caller, procedure}`: every call in the program, the routine it is in, and the
     /// name it calls.
     pub calls: Relation,
@@ -81,14 +115,14 @@ pub(crate) struct Facts {
     pub argument_spans: Relation,
     /// `{argument, name}`: the arguments written with a name.
     pub named: Relation,
-    /// `{assignment, routine, target, step, expression}`: every assignment in the program, the
-    /// routine it is in, the variable it assigns, its position in its block, counting from 0,
-    /// and the expression whose value it assigns.
+    /// `{assignment, routine, target, statement, expression}`: every assignment in the program,
+    /// the routine it is in, the variable it assigns, the statement it is, and the expression
+    /// whose value it assigns.
     pub assignments: Relation,
     /// `{assignment, start, end}`: the span of each assignment's target.
     pub assignment_spans: Relation,
-    /// `{expression, routine, step}`: every expression in the program, the routine it is in,
-    /// and the position of its statement in its block, counting from 0.
+    /// `{expression, routine, statement}`: every expression in the program, the routine it is
+    /// in, and the statement that evaluates it.
     pub expressions: Relation,
     /// `{expression, start, end}`
     pub expression_spans: Relation,
@@ -158,7 +192,7 @@ impl Facts {
                     ("declaration", Integer),
                     ("routine", Integer),
                     ("variable", Text),
-                    ("step", Integer),
+                    ("statement", Integer),
                 ],
                 rows.locals,
             )?,
@@ -174,6 +208,26 @@ impl Facts {
             type_uses: relation(&[("use", Integer), ("type", Text)], rows.type_uses)?,
             use_spans: relation(&spans("use"), rows.use_spans)?,
             bodies: relation(&[("routine", Integer)], rows.bodies)?,
+            statements: relation(
+                &[
+                    ("statement", Integer),
+                    ("routine", Integer),
+                    ("block", Integer),
+                    ("position", Integer),
+                ],
+                rows.statements,
+            )?,
+            ancestors: relation(
+                &[("statement", Integer), ("ancestor", Integer)],
+                rows.ancestors,
+            )?,
+            flow: relation(&[("from", Integer), ("to", Integer)], rows.flow)?,
+            entries: relation(&[("routine", Integer), ("node", Integer)], rows.entries)?,
+            exits: relation(&[("routine", Integer), ("node", Integer)], rows.exits)?,
+            conditions: relation(
+                &[("statement", Integer), ("expression", Integer)],
+                rows.conditions,
+            )?,
             calls: relation(
                 &[("call", Integer), ("caller", Integer), ("procedure", Text)],
                 rows.calls,
@@ -195,7 +249,7 @@ impl Facts {
                     ("assignment", Integer),
                     ("routine", Integer),
                     ("target", Text),
-                    ("step", Integer),
+                    ("statement", Integer),
                     ("expression", Integer),
                 ],
                 rows.assignments,
@@ -205,7 +259,7 @@ impl Facts {
                 &[
                     ("expression", Integer),
                     ("routine", Integer),
-                    ("step", Integer),
+                    ("statement", Integer),
                 ],
                 rows.expressions,
             )?,
@@ -286,6 +340,12 @@ struct Rows {
     type_uses: Vec<Vec<Value>>,
     use_spans: Vec<Vec<Value>>,
     bodies: Vec<Vec<Value>>,
+    statements: Vec<Vec<Value>>,
+    ancestors: Vec<Vec<Value>>,
+    flow: Vec<Vec<Value>>,
+    entries: Vec<Vec<Value>>,
+    exits: Vec<Vec<Value>>,
+    conditions: Vec<Vec<Value>>,
     calls: Vec<Vec<Value>>,
     call_spans: Vec<Vec<Value>>,
     arguments: Vec<Vec<Value>>,
@@ -397,15 +457,106 @@ impl Rows {
 
         if let Some(body) = body {
             self.bodies.push(vec![number.into()]);
-            for (step, statement) in body.statements.iter().enumerate() {
-                match statement {
-                    Statement::Call(call) => self.call(number, step, call),
-                    Statement::Assignment(assignment) => self.assignment(number, step, assignment),
-                    Statement::Local(local) => self.local(number, step, local, which),
-                    Statement::Constant(constant) => self.constant(number, step, constant, which),
+            let (entry, exit) = (self.number(), self.number());
+            self.entries.push(vec![number.into(), entry.into()]);
+            self.exits.push(vec![number.into(), exit.into()]);
+
+            let place = Place {
+                routine: number,
+                which,
+                enclosing: Vec::new(),
+            };
+            let start = self.block(&place, &body.statements, exit);
+            self.edge(entry, start);
+        }
+    }
+
+    /// The statements of a block at `place`, which flows on to the node `next` when it ends.
+    /// Returns the node control enters the block at: its first statement, or `next` if it has
+    /// none.
+    fn block(&mut self, place: &Place, statements: &[Statement], next: i64) -> i64 {
+        let block = self.number();
+        let nodes: Vec<i64> = statements.iter().map(|_| self.number()).collect();
+
+        for (position, (statement, &node)) in statements.iter().zip(&nodes).enumerate() {
+            let after = nodes.get(position + 1).copied().unwrap_or(next);
+            self.place_statement(place, node, block, position);
+            match statement {
+                Statement::Call(call) => self.call(place.routine, node, call),
+                Statement::Assignment(assignment) => {
+                    self.assignment(place.routine, node, assignment);
+                }
+                Statement::Local(local) => self.local(place, node, local),
+                Statement::Constant(constant) => self.constant(place, node, constant),
+                Statement::If(statement) => {
+                    self.if_statement(
+                        place,
+                        node,
+                        &statement.branches,
+                        &statement.otherwise,
+                        after,
+                    );
+                    continue;
                 }
             }
+            self.edge(node, after);
         }
+
+        nodes.first().copied().unwrap_or(next)
+    }
+
+    /// Records the statement numbered `node` at `place`, at `position` in the block numbered
+    /// `block`.
+    fn place_statement(&mut self, place: &Place, node: i64, block: i64, position: usize) {
+        self.statements.push(vec![
+            node.into(),
+            place.routine.into(),
+            block.into(),
+            (position as i64).into(),
+        ]);
+        for &ancestor in place.enclosing.iter().chain([&node]) {
+            self.ancestors.push(vec![node.into(), ancestor.into()]);
+        }
+    }
+
+    /// The `if` statement numbered `node` at `place`, with its branches, the first of which is
+    /// its own and the rest its `else if`s, and its `else` block, which flows on to the node
+    /// `next`.
+    fn if_statement(
+        &mut self,
+        place: &Place,
+        node: i64,
+        branches: &[(Expression, Block)],
+        otherwise: &Option<Block>,
+        next: i64,
+    ) {
+        let ((condition, then), rest) = branches.split_first().expect("an if has a branch");
+        let condition = self.expression(place.routine, node, condition);
+        self.conditions.push(vec![node.into(), condition.into()]);
+
+        let mut inside = place.clone();
+        inside.enclosing.push(node);
+        let start = self.block(&inside, &then.statements, next);
+        self.edge(node, start);
+
+        // When the condition fails: the next `else if`, which is an `if` statement alone in an
+        // `else` block, or the `else` block, or straight on.
+        if !rest.is_empty() {
+            let (block, chained) = (self.number(), self.number());
+            self.place_statement(&inside, chained, block, 0);
+            self.edge(node, chained);
+            self.if_statement(&inside, chained, rest, otherwise, next);
+        } else if let Some(otherwise) = otherwise {
+            let start = self.block(&inside, &otherwise.statements, next);
+            self.edge(node, start);
+        } else {
+            self.edge(node, next);
+        }
+    }
+
+    /// An edge of the control-flow graph, from the node `from` to the node `to`.
+    fn edge(&mut self, from: i64, to: i64) {
+        self.flow.push(vec![from.into(), to.into()]);
     }
 
     /// A use of the type `ty` in the program.
@@ -416,49 +567,47 @@ impl Rows {
         self.use_spans.push(vec![number.into(), start, end]);
     }
 
-    /// A local variable declared in the routine numbered `routine`, at `step` of its body, in
-    /// the file `which`.
-    fn local(&mut self, routine: i64, step: usize, local: &Local, which: &str) {
-        let number = self.declare_local(routine, step, &local.name, which);
+    /// A local variable declared at `place` by the statement numbered `statement`.
+    fn local(&mut self, place: &Place, statement: i64, local: &Local) {
+        let number = self.declare_local(place, statement, &local.name);
         if let Some(ty) = &local.ty {
             self.local_types.push(vec![number.into(), text(ty)]);
             self.type_use(ty);
         }
         if let Some(value) = &local.value {
-            self.initializer(number, routine, step, value);
+            self.initializer(number, place.routine, statement, value);
         }
     }
 
-    /// A local constant declared in the routine numbered `routine`, at `step` of its body, in
-    /// the file `which`.
-    fn constant(&mut self, routine: i64, step: usize, constant: &Constant, which: &str) {
-        let number = self.declare_local(routine, step, &constant.name, which);
+    /// A local constant declared at `place` by the statement numbered `statement`.
+    fn constant(&mut self, place: &Place, statement: i64, constant: &Constant) {
+        let number = self.declare_local(place, statement, &constant.name);
         self.constants.push(vec![number.into()]);
-        self.initializer(number, routine, step, &constant.value);
+        self.initializer(number, place.routine, statement, &constant.value);
     }
 
     /// Records a local variable or constant called `name`, returning its number.
-    fn declare_local(&mut self, routine: i64, step: usize, name: &Name, which: &str) -> i64 {
-        let number = self.declare(&name.span, which);
+    fn declare_local(&mut self, place: &Place, statement: i64, name: &Name) -> i64 {
+        let number = self.declare(&name.span, place.which);
         self.locals.push(vec![
             number.into(),
-            routine.into(),
+            place.routine.into(),
             text(name),
-            (step as i64).into(),
+            statement.into(),
         ]);
 
         number
     }
 
     /// Records `value` as the value that the local numbered `local` is declared with.
-    fn initializer(&mut self, local: i64, routine: i64, step: usize, value: &Expression) {
-        let expression = self.expression(routine, step, value);
+    fn initializer(&mut self, local: i64, routine: i64, statement: i64, value: &Expression) {
+        let expression = self.expression(routine, statement, value);
         self.initializers
             .push(vec![local.into(), expression.into()]);
     }
 
-    /// A call made by the routine numbered `caller`, at `step` of its body.
-    fn call(&mut self, caller: i64, step: usize, call: &Call) {
+    /// A call made by the routine numbered `caller`, as the statement numbered `statement`.
+    fn call(&mut self, caller: i64, statement: i64, call: &Call) {
         let number = self.number();
         self.calls
             .push(vec![number.into(), caller.into(), text(&call.procedure)]);
@@ -467,7 +616,7 @@ impl Rows {
 
         for argument in &call.arguments {
             let id = self.number();
-            let expression = self.expression(caller, step, &argument.value);
+            let expression = self.expression(caller, statement, &argument.value);
             self.arguments.push(vec![
                 id.into(),
                 number.into(),
@@ -483,27 +632,27 @@ impl Rows {
         }
     }
 
-    /// An assignment in the routine numbered `routine`, at `step` of its body.
-    fn assignment(&mut self, routine: i64, step: usize, assignment: &Assignment) {
+    /// An assignment in the routine numbered `routine`, as the statement numbered `statement`.
+    fn assignment(&mut self, routine: i64, statement: i64, assignment: &Assignment) {
         let number = self.number();
-        let expression = self.expression(routine, step, &assignment.value);
+        let expression = self.expression(routine, statement, &assignment.value);
         self.assignments.push(vec![
             number.into(),
             routine.into(),
             text(&assignment.target),
-            (step as i64).into(),
+            statement.into(),
             expression.into(),
         ]);
         let [start, end] = span(&assignment.target.span);
         self.assignment_spans.push(vec![number.into(), start, end]);
     }
 
-    /// An expression evaluated at `step` of the body of the routine numbered `routine`,
-    /// returning its number.
-    fn expression(&mut self, routine: i64, step: usize, expression: &Expression) -> i64 {
+    /// An expression in the routine numbered `routine`, evaluated by the statement numbered
+    /// `statement`, returning its number.
+    fn expression(&mut self, routine: i64, statement: i64, expression: &Expression) -> i64 {
         let id = self.number();
         self.expressions
-            .push(vec![id.into(), routine.into(), (step as i64).into()]);
+            .push(vec![id.into(), routine.into(), statement.into()]);
         let [start, end] = span(&expression.span());
         self.expression_spans.push(vec![id.into(), start, end]);
 
@@ -526,7 +675,7 @@ impl Rows {
             } => {
                 self.operations
                     .push(vec![id.into(), operator.symbol().into(), 1.into()]);
-                let operand_id = self.operand(id, routine, step, operand, "operand");
+                let operand_id = self.operand(id, routine, statement, operand, "operand");
 
                 // `-9223372036854775808` is the smallest Integer, though its literal on its own
                 // is too large for one.
@@ -547,8 +696,8 @@ impl Rows {
             } => {
                 self.operations
                     .push(vec![id.into(), operator.symbol().into(), 2.into()]);
-                self.operand(id, routine, step, left, "left");
-                self.operand(id, routine, step, right, "right");
+                self.operand(id, routine, statement, left, "left");
+                self.operand(id, routine, statement, right, "right");
             }
             Expression::If {
                 condition,
@@ -556,9 +705,9 @@ impl Rows {
                 otherwise,
                 ..
             } => {
-                let condition = self.expression(routine, step, condition);
-                let then = self.expression(routine, step, then);
-                let otherwise = self.expression(routine, step, otherwise);
+                let condition = self.expression(routine, statement, condition);
+                let then = self.expression(routine, statement, then);
+                let otherwise = self.expression(routine, statement, otherwise);
                 self.conditionals.push(vec![
                     id.into(),
                     condition.into(),
@@ -577,11 +726,11 @@ impl Rows {
         &mut self,
         operation: i64,
         routine: i64,
-        step: usize,
+        statement: i64,
         operand: &Expression,
         role: &str,
     ) -> i64 {
-        let id = self.expression(routine, step, operand);
+        let id = self.expression(routine, statement, operand);
         self.operands
             .push(vec![operation.into(), id.into(), role.into()]);
 

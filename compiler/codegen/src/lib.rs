@@ -59,8 +59,8 @@ use std::fmt;
 
 use detour_check::{Checked, Source};
 use detour_syntax::ast::{
-    Argument, Assignment, BinaryOperator, Block, Call, Constant, Expression, Item, Local, Mode,
-    Name, Operator, Parameter, Program, Statement, UnaryOperator,
+    Argument, Assignment, BinaryOperator, Block, Call, Constant, Expression, IfStatement, Item,
+    Local, Mode, Name, Operator, Parameter, Program, Statement, UnaryOperator,
 };
 
 /// The runtime function behind each built-in operator the prelude declares, by its heading as
@@ -305,26 +305,7 @@ impl<'c> Generator<'c> {
             })
             .collect();
         self.temporaries.set(0);
-        for statement in &body.statements {
-            let rust = match statement {
-                Statement::Call(call) => self.call(&scope, call)?,
-                Statement::Assignment(assignment) => self.assignment(&scope, assignment)?,
-                Statement::Local(local) => {
-                    let (rust, ty) = self.local(&scope, local)?;
-                    scope.insert(&local.name.text, (Held::Owned, ty));
-                    rust
-                }
-                Statement::Constant(constant) => {
-                    let (rust, ty) = self.constant(&scope, constant)?;
-                    scope.insert(&constant.name.text, (Held::Owned, ty));
-                    rust
-                }
-            };
-            for temporary in self.pending.borrow_mut().drain(..) {
-                out.push_str(&format!("        let {temporary};\n"));
-            }
-            out.push_str(&format!("        {rust}\n"));
-        }
+        self.statements(&mut scope, &body.statements, 2, out)?;
         match &outs[..] {
             [] => {}
             [(variable, _)] => out.push_str(&format!("        {variable}\n")),
@@ -336,6 +317,82 @@ impl<'c> Generator<'c> {
         out.push_str("    }\n");
 
         Ok(())
+    }
+
+    /// The statements of a block, where `scope` is in scope, as Rust statements indented
+    /// `depth` levels. A local variable or constant comes into scope after its declaration.
+    fn statements<'a>(
+        &self,
+        scope: &mut Scope<'a>,
+        statements: &'a [Statement],
+        depth: usize,
+        out: &mut String,
+    ) -> Result<(), InternalError> {
+        let indent = "    ".repeat(depth);
+        for statement in statements {
+            let rust = match statement {
+                Statement::Call(call) => self.call(scope, call)?,
+                Statement::Assignment(assignment) => self.assignment(scope, assignment)?,
+                Statement::Local(local) => {
+                    let (rust, ty) = self.local(scope, local)?;
+                    scope.insert(&local.name.text, (Held::Owned, ty));
+                    rust
+                }
+                Statement::Constant(constant) => {
+                    let (rust, ty) = self.constant(scope, constant)?;
+                    scope.insert(&constant.name.text, (Held::Owned, ty));
+                    rust
+                }
+                Statement::If(statement) => self.if_statement(scope, statement, depth)?,
+            };
+            for temporary in self.pending.borrow_mut().drain(..) {
+                out.push_str(&format!("{indent}let {temporary};\n"));
+            }
+            out.push_str(&format!("{indent}{rust}\n"));
+        }
+
+        Ok(())
+    }
+
+    /// An `if` statement, where `scope` is in scope, as a Rust `if` statement whose first line
+    /// is indented by the caller and the rest `depth` levels. Each branch has a scope of its
+    /// own, so that what it declares ends with it. The conditions' temporaries are declared
+    /// before the whole statement, since each is needed only up to the branch it chooses.
+    fn if_statement<'a>(
+        &self,
+        scope: &Scope<'a>,
+        statement: &'a IfStatement,
+        depth: usize,
+    ) -> Result<String, InternalError> {
+        let indent = "    ".repeat(depth);
+        let mut conditions = Vec::new();
+        for (condition, _) in &statement.branches {
+            conditions.push(self.argument(scope, condition, "Boolean")?);
+        }
+
+        let mut rust = String::new();
+        for (number, ((_, block), condition)) in
+            statement.branches.iter().zip(&conditions).enumerate()
+        {
+            if number > 0 {
+                rust.push_str(" else ");
+            }
+            rust.push_str(&format!("if {condition} {{\n"));
+            self.statements(&mut scope.clone(), &block.statements, depth + 1, &mut rust)?;
+            rust.push_str(&format!("{indent}}}"));
+        }
+        if let Some(otherwise) = &statement.otherwise {
+            rust.push_str(" else {\n");
+            self.statements(
+                &mut scope.clone(),
+                &otherwise.statements,
+                depth + 1,
+                &mut rust,
+            )?;
+            rust.push_str(&format!("{indent}}}"));
+        }
+
+        Ok(rust)
     }
 
     /// A call statement, made where `scope` is in scope, as a Rust statement.
@@ -988,6 +1045,38 @@ mod program {
              (if (*exit_code == 1_i64) { &u } else { (if true { __t0 = \
              ::detour_runtime::concatenate(&u, &::detour_runtime::Text::literal(\"!\")); &__t0 } \
              else { __t1 = ::detour_runtime::Text::literal(\"c\"); &__t1 }) }));"
+        ));
+    }
+
+    #[test]
+    fn if_statements() {
+        let rust = generated(
+            r#"program {var exit_code: Integer} [
+                   var t: Text;
+                   if exit_code = 0 then [
+                       t := "zero";
+                   ] else if exit_code < 0 then [
+                       var negative := "negative";
+                       t := negative;
+                   ] else [
+                       t := "positive";
+                       if true then [ ];
+                   ];
+                   call writeln{t};
+               ];"#,
+        );
+        assert!(rust.contains(
+            "        if (*exit_code == 0_i64) {
+            t = ::detour_runtime::Text::literal(\"zero\");
+        } else if (*exit_code < 0_i64) {
+            let mut negative: ::detour_runtime::Text = ::detour_runtime::Text::literal(\"negative\");
+            t = negative;
+        } else {
+            t = ::detour_runtime::Text::literal(\"positive\");
+            if true {
+            }
+        }
+        ::detour_runtime::writeln(&t);"
         ));
     }
 

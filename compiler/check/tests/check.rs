@@ -1079,3 +1079,101 @@ fn a_branch_is_moved_from_when_nothing_needs_it_afterwards() {
     assert!(!checked.moves(position(&src, "then a", "then ".len())));
     assert!(checked.moves(position(&src, "else b", "else ".len())));
 }
+
+#[test]
+fn an_if_statement_needs_boolean_conditions() {
+    assert_eq!(
+        problems(&in_program("if 1 then [ ];")),
+        [problem(
+            "the condition of `if` must be a `Boolean`, but this is `Integer`",
+            "1"
+        )]
+    );
+    assert_eq!(
+        problems(&in_program("if true then [ ] else if 2 then [ ];")),
+        [problem(
+            "the condition of `if` must be a `Boolean`, but this is `Integer`",
+            "2"
+        )]
+    );
+}
+
+#[test]
+fn a_local_in_a_branch_is_in_scope_only_there() {
+    let src = in_program(r#"if true then [ var a := "x"; call writeln{a}; ]; call writeln{a};"#);
+    let checked = check(&src);
+    assert_eq!(found(checked, &src), [problem("there is no `a` here", "a")]);
+
+    // Sibling branches can each declare their own, but not one already in scope.
+    assert_eq!(
+        problems(&in_program(
+            r#"if true then [ var a := "x"; ] else [ var a := 1; ];"#
+        )),
+        []
+    );
+    assert_eq!(
+        problems(&in_program(
+            r#"var a := "x"; if true then [ var a := "y"; ];"#
+        )),
+        [problem("`a` is already declared here", "a")]
+    );
+
+    // A local declared before the `if` is in scope in its branches, however deep.
+    assert_eq!(
+        problems(&in_program(
+            r#"var a := "x"; if true then [ if false then [ call writeln{a}; ]; ];"#
+        )),
+        []
+    );
+}
+
+#[test]
+fn a_variable_has_a_value_after_an_if_only_if_every_branch_gives_it_one() {
+    assert_eq!(
+        problems(&in_program(
+            r#"var a: Text; if true then [ a := "x"; ] else [ a := "y"; ]; call writeln{a};"#
+        )),
+        []
+    );
+    for partly in [
+        r#"var a: Text; if true then [ a := "x"; ]; call writeln{a};"#,
+        r#"var a: Text; if true then [ a := "x"; ] else if false then [ a := "y"; ]; call writeln{a};"#,
+    ] {
+        let src = in_program(partly);
+        let problems = found(check(&src), &src);
+        assert_eq!(
+            problems,
+            [problem("`a` has no value yet here", "a")],
+            "{partly}"
+        );
+    }
+
+    let src = format!(r#"{PROGRAM}procedure give{{out y: Text}} [ if true then [ y := "x"; ]; ];"#);
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`y` must be given a value before `give` returns",
+            "y"
+        )]
+    );
+    let src = format!(
+        r#"{PROGRAM}procedure give{{out y: Text}} [ if true then [ y := "x"; ] else [ y := "z"; ]; ];"#
+    );
+    assert_eq!(problems(&src), []);
+}
+
+#[test]
+fn a_value_is_moved_only_where_no_path_needs_it_afterwards() {
+    // `a` is read in a branch after the copy, so the copy can't move it.
+    let src = in_program(r#"var a := "x"; var b := a; if true then [ call writeln{a}; ];"#);
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    assert!(!checked.moves(position(&src, "b := a", "b := ".len())));
+
+    // The other branch's read isn't after the copy, so here it can.
+    let src =
+        in_program(r#"var a := "x"; if true then [ var b := a; ] else [ call writeln{a}; ];"#);
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    assert!(checked.moves(position(&src, "b := a", "b := ".len())));
+}

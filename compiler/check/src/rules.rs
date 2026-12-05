@@ -358,12 +358,16 @@ fn operations(
     Ok(())
 }
 
-/// `if` expressions: the condition must be a Boolean, and the branches must have the same type,
-/// which is the type of the expression.
+/// `if` expressions and statements: the condition must be a Boolean, and an expression's
+/// branches must have the same type, which is the type of the expression.
 fn conditionals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     let not_boolean = f
         .conditionals
         .project(&["condition"])?
+        .or(&f
+            .conditions
+            .project(&["expression"])?
+            .rename("expression", "condition")?)?
         .and(&v.expression_types.rename("expression", "condition")?)?
         .and_not(&constant("type", "Boolean"))?
         .rename("condition", "expression")?
@@ -416,17 +420,15 @@ fn scope(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Er
     Ok(())
 }
 
-/// Local variables and constants: none is named like a variable or constant declared before it
-/// in its routine, and a value a local variable is declared with has its declared type.
+/// Local variables and constants: none is named like a variable or constant already in scope
+/// where it is declared, and a value a local variable is declared with has its declared type.
 fn locals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let earlier = v
-        .declared
-        .rename_all(&[("declaration", "other"), ("from", "other_from")])?;
+    // A local isn't in scope in its own declaration, so any declaration of its name in scope
+    // there is another one.
     let named_alike = f
         .locals
-        .rename("step", "from")?
-        .and(&earlier)?
-        .and_relconst(&Relconst::less("other_from", "from"))?
+        .project(&["declaration", "variable", "statement"])?
+        .and(&v.visible.rename("declaration", "other")?)?
         .project(&["declaration", "variable"])?;
     report(found, &in_checked(&named_alike, f)?, |row| {
         format!("`{}` is already declared here", row.text("variable"))
@@ -490,22 +492,35 @@ fn assignments(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
 /// before its procedure returns.
 ///
 /// A `const` or `var` parameter gets its value from the caller, so only the variables a routine
-/// owns can lack one: its `out` parameters and its local variables. A variable is given a value
-/// by being passed as an `out` argument, once the call returns, by being assigned, once the
-/// assignment is done, or by the value it is declared with: in every case in the steps after
-/// the statement's own, and not yet in the statement's other expressions. A procedure without a
-/// body is built in and keeps the rule by itself.
+/// owns can lack one: an `out` parameter, from the start of its routine, and a local variable
+/// declared without a value, from its declaration. A statement gives a variable a value by
+/// passing it as an `out` argument, by assigning it, or by declaring it with one, and does so
+/// after reading what it reads. A variable lacks a value at a statement if some path from where
+/// it starts without one reaches the statement without passing one that gives it a value. A
+/// procedure without a body is built in and keeps the rule by itself.
 fn definite_assignment(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let given = v.given(f)?.rename("step", "given")?;
-
-    // An `out` parameter of a routine with a body that no step gives a value.
-    let never = f
+    let given = v.given(f)?;
+    let out_parameters = f
         .parameters
         .and(&constant("mode", "out"))?
         .project(&["routine", "parameter", "declaration"])?
-        .rename("parameter", "variable")?
-        .and(&f.bodies)?
-        .and_not(&given.project(&["declaration"])?)?
+        .rename("parameter", "variable")?;
+    let starts = out_parameters
+        .project(&["routine", "declaration"])?
+        .and(&f.entries)?
+        .project(&["declaration", "node"])?
+        .or(&f
+            .locals
+            .project(&["declaration", "statement"])?
+            .and_not(&f.initializers.project(&["declaration"])?)?
+            .rename("statement", "node")?)?;
+    let lacking = lacking(f, &starts, &given)?;
+
+    // An `out` parameter that some path reaches the end of its routine without.
+    let never = out_parameters
+        .and(&f.exits)?
+        .and(&lacking)?
+        .project(&["routine", "variable", "declaration"])?
         .and(&f.declarations)?;
     let procedures = f
         .operators
@@ -525,14 +540,10 @@ fn definite_assignment(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) ->
         )
     });
 
-    // A read of a variable the routine owns, with nothing giving it a value at an earlier step.
-    let reads = v.reads(f)?.and(&v.owned)?;
-    let given_earlier = reads
-        .and(&given)?
-        .and_relconst(&Relconst::less("given", "step"))?
-        .project(&["expression"])?;
-    let too_early = reads
-        .and_not(&given_earlier)?
+    // A read where the variable may have no value.
+    let too_early = v
+        .reads(f)?
+        .and(&lacking)?
         .and(&f.references)?
         .and(&f.expression_spans)?;
     report(found, &too_early, |row| {
@@ -542,14 +553,34 @@ fn definite_assignment(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) ->
     Ok(())
 }
 
+/// `{declaration, node}`: the variables that may have no value when control reaches each node.
+/// A variable starts without one after a node in `starts`, and goes on without one along the
+/// edges of the flow, through every node that doesn't give it one, as `given` says. Worked out
+/// in rounds, until a round reaches no more nodes.
+fn lacking(f: &Facts, starts: &Relation, given: &Relation) -> Result<Relation, Error> {
+    let edges = f.flow.rename("from", "node")?;
+    let mut after = starts.clone();
+    loop {
+        let reached = after
+            .and(&edges)?
+            .project(&["declaration", "to"])?
+            .rename("to", "node")?;
+        let more = starts.or(&reached.and_not(given)?)?;
+        if more == after {
+            return Ok(reached);
+        }
+        after = more;
+    }
+}
+
 /// `{expression}`: the variables read for their values, by an assignment, as a value a local
 /// variable is declared with, or as a branch of an `if` expression read that way, whose values
 /// can be moved rather than copied, because nothing reads the variable again before something
 /// gives it a new value.
 ///
 /// Only a variable the routine owns can be moved from, since the others belong to the caller.
-/// An `out` parameter's value is read when the routine returns. So far every body is
-/// straight-line code, so what happens after a read is what happens at later steps.
+/// An `out` parameter's value is read when the routine returns. What happens after a read is
+/// what can happen on any path from its statement.
 fn moves(f: &Facts, v: &Variables) -> Result<Relation, Error> {
     // The values of assignments and initial values are read by value, and so are the branches
     // of an `if` expression that is, however deeply the `if` expressions nest. Only one branch
@@ -571,43 +602,58 @@ fn moves(f: &Facts, v: &Variables) -> Result<Relation, Error> {
         .and(&within)?
         .project(&["branch"])?
         .rename("branch", "expression")?)?;
-    let candidates = v.bound.and(&by_value)?.and(
-        &v.owned
-            .and(&f.expressions.project(&["expression", "step"])?)?,
+    let candidates = v.bound.and(&by_value)?.and(&v.owned)?.and(
+        &f.expressions
+            .project(&["expression", "statement"])?
+            .rename("statement", "node")?,
     )?;
 
-    let reads = v
+    // A variable's value is needed where some path reads it before anything gives it another.
+    // An `out` parameter's value is read when its routine returns.
+    let given = v.given(f)?;
+    let returned = f
+        .parameters
+        .and(&constant("mode", "out"))?
+        .project(&["routine", "declaration"])?
+        .and(&f.exits)?
+        .project(&["declaration", "node"])?;
+    let uses = v
         .reads(f)?
-        .rename_all(&[("expression", "read"), ("step", "read_step")])?;
-    let writes = v.given(f)?.rename("step", "write_step")?;
+        .project(&["declaration", "node"])?
+        .or(&returned)?;
+    let needed = needed(f, &uses, &given)?;
 
-    // A read at a later step needs the value, unless a write in between replaces it.
-    let later = candidates
-        .and(&reads)?
-        .and_relconst(&Relconst::less("step", "read_step"))?;
-    let replaced = later
-        .and(&writes)?
-        .and_relconst(&Relconst::less("step", "write_step"))?
-        .and_relconst(&Relconst::less("write_step", "read_step"))?
-        .project(&["expression", "read"])?;
-    let needed_later = later.and_not(&replaced)?.project(&["expression"])?;
-
-    // So does returning an `out` parameter, unless a later write replaces the value.
-    let outs = candidates.and(
-        &f.parameters
-            .and(&constant("mode", "out"))?
-            .project(&["declaration"])?,
-    )?;
-    let rewritten = outs
-        .and(&writes)?
-        .and_relconst(&Relconst::less("step", "write_step"))?
+    // A read can move the value unless a statement after it needs the value, and it always can
+    // when its own statement gives the variable a new value.
+    let needed_after = candidates
+        .and(&f.flow.rename("from", "node")?)?
+        .and(&needed.rename("node", "to")?)?
         .project(&["expression"])?;
-    let returned = outs.project(&["expression"])?.and_not(&rewritten)?;
+    let replaced = candidates.and(&given)?.project(&["expression"])?;
 
     candidates
         .project(&["expression"])?
-        .and_not(&needed_later)?
-        .and_not(&returned)
+        .and_not(&needed_after.and_not(&replaced)?)
+}
+
+/// `{declaration, node}`: the variables whose values are needed when control reaches each node:
+/// used there, as `uses` says, or needed at a node that follows it, unless it gives the variable
+/// a new value, as `given` says. Worked out backwards along the flow in rounds, until a round
+/// finds no more.
+fn needed(f: &Facts, uses: &Relation, given: &Relation) -> Result<Relation, Error> {
+    let edges = f.flow.rename("from", "node")?;
+    let mut needed = uses.clone();
+    loop {
+        let before = needed
+            .rename("node", "to")?
+            .and(&edges)?
+            .project(&["declaration", "node"])?;
+        let more = uses.or(&before.and_not(given)?)?;
+        if more == needed {
+            return Ok(needed);
+        }
+        needed = more;
+    }
 }
 
 /// Calls: what they name, the variables their arguments use, and whether the arguments fit.
@@ -871,10 +917,11 @@ fn passing_to_be_changed(
 
 /// Which variable each name refers to, and the variables' types.
 struct Variables {
-    /// `{routine, variable, declaration, from}`: every variable each routine has, and the step
-    /// after which it is in scope: a local variable's declaration's step, and for a parameter,
-    /// which is in scope throughout, -1.
-    declared: Relation,
+    /// `{declaration, statement, variable}`: each variable in scope at each statement, by its
+    /// declaration, with its name. A parameter is in scope throughout its routine, and a local
+    /// variable or constant in the statements after its declaration in its block, and in
+    /// everything those statements contain.
+    visible: Relation,
     /// `{declaration}`: the variables a routine owns, rather than its caller: its `out`
     /// parameters and its local variables. They are the ones that start without a value, and
     /// the only ones whose values can be moved.
@@ -897,35 +944,51 @@ struct Variables {
 
 impl Variables {
     fn work_out(f: &Facts, catalog: &Catalog) -> Result<Variables, Error> {
-        let parameters = f
-            .parameters
-            .project(&["routine", "parameter", "declaration"])?
-            .rename("parameter", "variable")?
-            .and(&constant("from", -1))?;
-        let declared = parameters.or(&f.locals.rename("step", "from")?)?;
         let owned = f
             .parameters
             .and(&constant("mode", "out"))?
             .project(&["declaration"])?
             .or(&f.locals.project(&["declaration"])?)?;
 
-        // A name refers to the variable of that name that is in scope at the step that uses it.
-        let in_scope = |uses: Relation, key: &str| -> Result<Relation, Error> {
-            uses.and(&declared)?
-                .and_relconst(&Relconst::less("from", "step"))?
-                .project(&[key, "declaration"])
-        };
-        let bound = in_scope(
-            f.references
-                .and(&f.expressions.project(&["expression", "routine", "step"])?)?,
-            "expression",
-        )?;
-        let assigned = in_scope(
-            f.assignments
-                .project(&["assignment", "routine", "target", "step"])?
-                .rename("target", "variable")?,
-            "assignment",
-        )?;
+        // Scope: a parameter is in scope at every statement of its routine, and a local at
+        // every statement with an ancestor after the local's declaration in the same block.
+        let names = f
+            .parameters
+            .project(&["parameter", "declaration"])?
+            .rename("parameter", "variable")?
+            .or(&f.locals.project(&["variable", "declaration"])?)?;
+        let parameters = f
+            .parameters
+            .project(&["routine", "declaration"])?
+            .and(&f.statements.project(&["statement", "routine"])?)?
+            .project(&["declaration", "statement"])?;
+        let placed = f.statements.project(&["statement", "block", "position"])?;
+        let declared_at = f
+            .locals
+            .project(&["declaration", "statement"])?
+            .and(&placed)?
+            .project(&["declaration", "block", "position"])?
+            .rename("position", "declared")?;
+        let locals = f
+            .ancestors
+            .and(&placed.rename("statement", "ancestor")?)?
+            .and(&declared_at)?
+            .and_relconst(&Relconst::less("declared", "position"))?
+            .project(&["declaration", "statement"])?;
+        let visible = parameters.or(&locals)?.and(&names)?;
+
+        // A name refers to the variable of that name in scope at the statement that uses it.
+        let bound = f
+            .references
+            .and(&f.expressions.project(&["expression", "statement"])?)?
+            .and(&visible)?
+            .project(&["expression", "declaration"])?;
+        let assigned = f
+            .assignments
+            .project(&["assignment", "target", "statement"])?
+            .rename("target", "variable")?
+            .and(&visible)?
+            .project(&["assignment", "declaration"])?;
 
         // The types known without looking at variables: a literal's, and an operation's, which
         // is its operator's result.
@@ -989,7 +1052,7 @@ impl Variables {
 
             if more == values {
                 return Ok(Variables {
-                    declared,
+                    visible,
                     owned,
                     bound,
                     assigned,
@@ -1001,32 +1064,36 @@ impl Variables {
             values = more;
         }
     }
-    /// `{expression, declaration, step}`: every read of a variable, which is any use of it but
-    /// as an `out` argument, with its step.
+    /// `{expression, declaration, node}`: every read of a variable, which is any use of it but
+    /// as an `out` argument, with the statement that reads it.
     fn reads(&self, f: &Facts) -> Result<Relation, Error> {
         self.bound
             .and_not(&out_arguments(f)?)?
-            .and(&f.expressions.project(&["expression", "step"])?)
+            .and(&f.expressions.project(&["expression", "statement"])?)?
+            .rename("statement", "node")
     }
 
-    /// `{declaration, step}`: the steps at which variables are given values, by `out` arguments,
-    /// by assignments, and by the values local variables are declared with.
+    /// `{declaration, node}`: the statements that give variables values, by `out` arguments, by
+    /// assignments, and by the values local variables are declared with.
     fn given(&self, f: &Facts) -> Result<Relation, Error> {
         let passed_out = self
             .bound
             .and(&out_arguments(f)?)?
-            .and(&f.expressions.project(&["expression", "step"])?)?
-            .project(&["declaration", "step"])?;
+            .and(&f.expressions.project(&["expression", "statement"])?)?
+            .project(&["declaration", "statement"])?;
         let assigned = self
             .assigned
-            .and(&f.assignments.project(&["assignment", "step"])?)?
-            .project(&["declaration", "step"])?;
+            .and(&f.assignments.project(&["assignment", "statement"])?)?
+            .project(&["declaration", "statement"])?;
         let initialized = f
             .locals
             .and(&f.initializers.project(&["declaration"])?)?
-            .project(&["declaration", "step"])?;
+            .project(&["declaration", "statement"])?;
 
-        passed_out.or(&assigned)?.or(&initialized)
+        passed_out
+            .or(&assigned)?
+            .or(&initialized)?
+            .rename("statement", "node")
     }
 }
 

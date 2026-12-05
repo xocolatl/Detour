@@ -213,6 +213,40 @@ fn if_expressions_evaluate_one_branch() {
 }
 
 #[test]
+fn if_statements_choose_a_branch() {
+    // Rust's own checks of initialization and moves must agree with the checker's: `word` is
+    // given a value by every branch, and `odd` is moved within one.
+    let file = program(
+        "if-statement.detour",
+        r#"program {var exit_code: Integer} [
+    var word: Text;
+    const n = 7;
+    if n mod 2 = 0 then [
+        word := "even";
+    ] else if n < 0 then [
+        word := "negative";
+    ] else [
+        var odd := "odd";
+        word := odd;
+    ];
+    call writeln{word};
+    call classify{n, out label: word};
+    call writeln{word};
+    if word = "big" then [
+        exit_code := 3;
+    ];
+];
+procedure classify{n: Integer, out label: Text} [
+    if n > 5 then [ label := "big"; ] else [ label := "small"; ];
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "odd\nbig\n");
+}
+
+#[test]
 fn problems_are_reported_with_their_positions() {
     let file = program("mistake.detour", "program {} [ call writelm{\"x\"}; ];\n");
 

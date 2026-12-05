@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<chapter id="statements">
+  <title>Statements</title>
+
+  <p>A procedure's body, and the <code>program</code> declaration's, is a block of statements,
+  which run in order. Every statement ends with <code>;</code>, including one that ends in a
+  block of its own.</p>
+
+  <section id="blocks">
+    <title>Blocks and scope</title>
+
+    <grammar>
+      <production name="block"><t>[</t> <nt>statement</nt>* <t>]</t></production>
+      <production name="statement"><prose>a call</prose> | <prose>an assignment</prose> | <prose>a local variable declaration</prose> | <prose>a local constant declaration</prose> | <nt>if-statement</nt></production>
+    </grammar>
+
+    <p>A <term>block</term> holds statements in brackets, and runs them one after another. A
+    local variable or constant is in scope from the statement after its declaration to the end
+    of the block that declares it, including inside the blocks of the statements in between. A
+    parameter is in scope throughout its routine. A declaration is an error if a variable or
+    constant of the same name is in scope where it is made, so a name always means one
+    thing.</p>
+
+    <p>A variable declared without a value has none until a statement gives it one, and a
+    statement that reads it where it might not have one is an error: it must have a value
+    however the statements before the read ran. In the same way, an <code>out</code> parameter
+    must have a value however its procedure's statements run to the end.</p>
+  </section>
+
+  <section id="if-statements">
+    <title>If statements</title>
+
+    <grammar>
+      <production name="if-statement"><t>if</t> <nt>expression</nt> <t>then</t> <nt>block</nt> ( <t>else</t> <t>if</t> <nt>expression</nt> <t>then</t> <nt>block</nt> )* ( <t>else</t> <nt>block</nt> )? <t>;</t></production>
+    </grammar>
+
+    <p>An <code>if</code> statement evaluates its conditions, which must be Booleans, one after
+    another until one is <code>true</code>, and then runs that condition's block. If none is
+    <code>true</code>, it runs its <code>else</code> block, if it has one, and otherwise
+    nothing.</p>
+
+    <p>Every branch is a block, so an <code>else</code> always belongs to the <code>if</code>
+    whose block it follows, and only <code>else if</code> continues the same statement.</p>
+
+    <example>
+var word: Text;
+if n mod 2 = 0 then [
+    word := "even";
+] else if n &lt; 0 then [
+    word := "negative odd";
+] else [
+    word := "odd";
+];
+call writeln{word};
+    </example>
+
+    <p>Here <code>word</code> has a value after the statement, since every branch gives it one.
+    Without the <code>else</code>, the read in <code>writeln</code> would be an error.</p>
+
+    <note>
+      <p>An <code>if</code> statement has no value. The <code>if</code> expression (see
+      <ref to="conditional-expressions"/>) is the one that does, and it always has an
+      <code>else</code>.</p>
+    </note>
+  </section>
+</chapter>
