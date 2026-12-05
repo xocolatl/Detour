@@ -21,12 +21,13 @@
 //! Each expression is numbered too, and records the routine it is in and the step it is
 //! evaluated at: the position of its statement in its block. Statements run in order, so rules
 //! that depend on what happened earlier, such as whether a variable has a value yet, compare
-//! steps. What an expression is, a literal or a variable, is in relations of its own.
+//! steps. What an expression is, a literal, a variable, or an operation, is in relations of its
+//! own. An operation's operands are expressions too, evaluated in its routine at its step.
 
 use detour_algebra::{Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{
     Assignment, Block, Call, Constant, Expression, File, Item, Local, Mode, Name, OperatorKind,
-    Parameter, Span, Statement,
+    Parameter, Span, Statement, UnaryOperator,
 };
 
 /// Which file a declaration comes from, as the `file` attribute of `declarations`.
@@ -95,10 +96,18 @@ pub(crate) struct Facts {
     pub literals: Relation,
     /// `{expression, digits}`: the digits of each integer literal, as written.
     pub integer_literals: Relation,
-    /// `{expression, value}`: the value of each integer literal that fits in an Integer.
+    /// `{expression, value}`: the value of each integer literal that fits in an Integer. A
+    /// literal that is the operand of a unary minus fits if its negation does, so that the
+    /// smallest Integer can be written; its value here is the negation.
     pub integer_values: Relation,
     /// `{expression, variable}`: the expressions that are variables.
     pub references: Relation,
+    /// `{expression, operator}`: the expressions that are operations, with the operator as it
+    /// is written, such as `"+"` or `"div"`. Unary and binary operators are told apart by
+    /// their number of operands.
+    pub operations: Relation,
+    /// `{expression, operand}`: each operand of each operation.
+    pub operands: Relation,
 }
 
 impl Facts {
@@ -209,6 +218,14 @@ impl Facts {
                 &[("expression", Integer), ("variable", Text)],
                 rows.references,
             )?,
+            operations: relation(
+                &[("expression", Integer), ("operator", Text)],
+                rows.operations,
+            )?,
+            operands: relation(
+                &[("expression", Integer), ("operand", Integer)],
+                rows.operands,
+            )?,
         })
     }
 }
@@ -260,6 +277,8 @@ struct Rows {
     integer_literals: Vec<Vec<Value>>,
     integer_values: Vec<Vec<Value>>,
     references: Vec<Vec<Value>>,
+    operations: Vec<Vec<Value>>,
+    operands: Vec<Vec<Value>>,
 }
 
 impl Rows {
@@ -478,7 +497,44 @@ impl Rows {
             }
             Expression::Text { .. } => self.literals.push(vec![id.into(), "Text".into()]),
             Expression::Name(variable) => self.references.push(vec![id.into(), text(variable)]),
+            Expression::Unary {
+                operator, operand, ..
+            } => {
+                self.operations
+                    .push(vec![id.into(), operator.symbol().into()]);
+                let operand_id = self.operand(id, routine, step, operand);
+
+                // `-9223372036854775808` is the smallest Integer, though its literal on its own
+                // is too large for one.
+                if let (UnaryOperator::Minus, Expression::Integer { digits, .. }) =
+                    (operator, &**operand)
+                    && digits.parse::<i64>().is_err()
+                    && let Ok(value) = format!("-{digits}").parse::<i64>()
+                {
+                    self.integer_values
+                        .push(vec![operand_id.into(), value.into()]);
+                }
+            }
+            Expression::Binary {
+                operator,
+                left,
+                right,
+                ..
+            } => {
+                self.operations
+                    .push(vec![id.into(), operator.symbol().into()]);
+                self.operand(id, routine, step, left);
+                self.operand(id, routine, step, right);
+            }
         }
+
+        id
+    }
+
+    /// An operand of the operation numbered `operation`, returning its number.
+    fn operand(&mut self, operation: i64, routine: i64, step: usize, operand: &Expression) -> i64 {
+        let id = self.expression(routine, step, operand);
+        self.operands.push(vec![operation.into(), id.into()]);
 
         id
     }

@@ -63,6 +63,84 @@ pub fn writeln(line: &Text) {
     }
 }
 
+// The operators on Integer and Text. Integer arithmetic is checked: a result that doesn't fit
+// in an Integer, or a division by zero, is an error that halts the program, in every build.
+
+/// Integer `+`.
+#[inline]
+pub fn add(left: i64, right: i64) -> i64 {
+    left.checked_add(right).unwrap_or_else(|| overflow())
+}
+
+/// Integer `-`, with two operands.
+#[inline]
+pub fn subtract(left: i64, right: i64) -> i64 {
+    left.checked_sub(right).unwrap_or_else(|| overflow())
+}
+
+/// Integer `-`, with one operand.
+#[inline]
+pub fn negate(operand: i64) -> i64 {
+    operand.checked_neg().unwrap_or_else(|| overflow())
+}
+
+/// Integer `*`.
+#[inline]
+pub fn multiply(left: i64, right: i64) -> i64 {
+    left.checked_mul(right).unwrap_or_else(|| overflow())
+}
+
+/// Integer `div`: the quotient, rounded down, so that `(a div b) * b + a mod b` is `a`.
+#[inline]
+pub fn divide(left: i64, right: i64) -> i64 {
+    if right == 0 {
+        division_by_zero();
+    }
+
+    // Rust's division rounds toward zero, which is one too high when the exact quotient is
+    // negative and not whole.
+    let quotient = left.checked_div(right).unwrap_or_else(|| overflow());
+    if left % right != 0 && (left < 0) != (right < 0) {
+        quotient - 1
+    } else {
+        quotient
+    }
+}
+
+/// Integer `mod`: the remainder of `div`, which has the sign of `right` when it isn't zero.
+#[inline]
+pub fn modulo(left: i64, right: i64) -> i64 {
+    if right == 0 {
+        division_by_zero();
+    }
+
+    // The remainder can't overflow, though Rust's `%` would on `i64::MIN % -1`, whose
+    // remainder is 0.
+    let remainder = left.wrapping_rem(right);
+    if remainder != 0 && (remainder < 0) != (right < 0) {
+        remainder + right
+    } else {
+        remainder
+    }
+}
+
+/// Text `||`: `left` followed by `right`.
+pub fn concatenate(left: &Text, right: &Text) -> Text {
+    let mut joined = String::with_capacity(left.len() + right.len());
+    joined.push_str(left);
+    joined.push_str(right);
+
+    Text::from(joined)
+}
+
+fn overflow() -> ! {
+    fail("the result is too large for an Integer")
+}
+
+fn division_by_zero() -> ! {
+    fail("division by zero")
+}
+
 /// Writes `line` and a line break to `out`.
 fn write_line(out: &mut impl Write, line: &str) -> io::Result<()> {
     out.write_all(line.as_bytes())?;
@@ -83,6 +161,34 @@ pub fn fail(message: &str) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn division_rounds_down() {
+        let cases = [
+            (7, 2, 3, 1),
+            (-7, 2, -4, 1),
+            (7, -2, -4, -1),
+            (-7, -2, 3, -1),
+            (6, 3, 2, 0),
+            (-6, 3, -2, 0),
+            (i64::MIN, -2, 1 << 62, 0),
+            (i64::MIN, 1, i64::MIN, 0),
+        ];
+        for (left, right, quotient, remainder) in cases {
+            assert_eq!(divide(left, right), quotient, "{left} div {right}");
+            assert_eq!(modulo(left, right), remainder, "{left} mod {right}");
+            assert_eq!(quotient * right + remainder, left);
+        }
+
+        // The remainder of the one division that overflows is still defined.
+        assert_eq!(modulo(i64::MIN, -1), 0);
+    }
+
+    #[test]
+    fn concatenation_joins_texts() {
+        let joined = concatenate(&Text::literal("Hello, "), &Text::from("world!".to_owned()));
+        assert_eq!(joined.as_str(), "Hello, world!");
+    }
 
     #[test]
     fn a_line_ends_with_a_line_break() {

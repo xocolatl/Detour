@@ -165,12 +165,68 @@ pub enum Expression {
         span: Span,
     },
     Name(Name),
+    /// `+operand` or `-operand`.
+    Unary {
+        operator: UnaryOperator,
+        operand: Box<Expression>,
+        span: Span,
+    },
+    /// `left operator right`.
+    Binary {
+        operator: BinaryOperator,
+        left: Box<Expression>,
+        right: Box<Expression>,
+        span: Span,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnaryOperator {
+    Plus,
+    Minus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryOperator {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Modulo,
+    Concatenate,
+}
+
+impl UnaryOperator {
+    /// The operator as it is written.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            UnaryOperator::Plus => "+",
+            UnaryOperator::Minus => "-",
+        }
+    }
+}
+
+impl BinaryOperator {
+    /// The operator as it is written.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinaryOperator::Add => "+",
+            BinaryOperator::Subtract => "-",
+            BinaryOperator::Multiply => "*",
+            BinaryOperator::Divide => "div",
+            BinaryOperator::Modulo => "mod",
+            BinaryOperator::Concatenate => "||",
+        }
+    }
 }
 
 impl Expression {
     pub fn span(&self) -> Span {
         match self {
-            Expression::Integer { span, .. } | Expression::Text { span, .. } => span.clone(),
+            Expression::Integer { span, .. }
+            | Expression::Text { span, .. }
+            | Expression::Unary { span, .. }
+            | Expression::Binary { span, .. } => span.clone(),
             Expression::Name(name) => name.span.clone(),
         }
     }

@@ -2,10 +2,9 @@
 --
 -- A program starts at its `program` declaration. Its heading asks the runtime for what the
 -- program uses; this one needs nothing, not even its exit code, which stays 0. Writing is a
--- change to the world outside the program, so it is done by a procedure. The line is a
--- constant, and since it is named like writeln's parameter, `{line}` passes it as `{line: line}`.
+-- change to the world outside the program, so it is done by a procedure. writeln has a single
+-- parameter, so its name can be left out.
 
 program {} [
-    const line = "Hello, world!";
-    call writeln{line};
+    call writeln{"Hello, world!"};
 ];

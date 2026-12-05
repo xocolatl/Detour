@@ -21,6 +21,7 @@
 //!   out constants and `const` parameters;
 //! - a variable has a value before it is read, and an `out` parameter has one before its
 //!   procedure returns or the program ends;
+//! - every operand has the type its operator takes;
 //! - every integer literal fits in an Integer.
 //!
 //! The same rules check the prelude when it is checked on its own, as the editor does when the
@@ -42,7 +43,7 @@
 //! The expressions are written with the operators as methods (see `detour_algebra`), so that
 //! each reads in the order it is worked out: `f.parameters.project(&["routine"])?.and(...)?`.
 
-use detour_algebra::{Attribute, Error, Relation, Relconst, Tuple, Value};
+use detour_algebra::{Attribute, Error, Relation, Relconst, Tuple, Type, Value};
 use detour_syntax::ast::Span;
 use detour_syntax::parser::Diagnostic;
 
@@ -69,6 +70,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     parameters(f, &mut found)?;
     program(f, &mut found)?;
     literals(f, &mut found)?;
+    operations(f, &v, &mut found)?;
     scope(f, &v, &mut found)?;
     locals(f, &v, &mut found)?;
     assignments(f, &v, &mut found)?;
@@ -266,6 +268,28 @@ fn literals(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             "`{}` is too large for an Integer, whose largest value is {}",
             row.text("digits"),
             i64::MAX
+        )
+    });
+
+    Ok(())
+}
+
+/// Operands of a type their operator doesn't take.
+fn operations(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    let wrong_type = f
+        .operands
+        .and(&f.operations)?
+        .and(&operator_signatures().project(&["operator", "operand_type"])?)?
+        .and(&v.expression_types.rename("expression", "operand")?)?
+        .and_relconst(&Relconst::not_equal("type", "operand_type"))?
+        .project(&["operand", "operator", "operand_type", "type"])?
+        .rename("operand", "expression")?;
+    report(found, &wrong_type.and(&f.expression_spans)?, |row| {
+        format!(
+            "`{}` takes `{}`, but this operand is `{}`",
+            row.text("operator"),
+            row.text("operand_type"),
+            row.text("type")
         )
     });
 
@@ -692,11 +716,11 @@ fn passing_to_be_changed(
         .and(&constant("mode", "var"))?
         .or(&f.arguments.and(&constant("mode", "out"))?)?;
 
-    let literals = changeable
+    let values = changeable
         .project(&["argument", "mode", "expression"])?
-        .and(&f.literals)?
+        .and_not(&f.references.project(&["expression"])?)?
         .and(&f.argument_spans)?;
-    report(found, &literals, |row| {
+    report(found, &values, |row| {
         format!("only a variable can be passed as `{}`", row.text("mode"))
     });
 
@@ -784,16 +808,24 @@ impl Variables {
             "assignment",
         )?;
 
-        // A local variable declared without a type has its value's: a literal's type, or the
-        // type of the variable it is a copy of. That variable may be a copy in turn, so the
-        // closure of the copies leads from each such variable to one whose type is known.
+        // A literal's type is known, and so is an operation's, which is its operator's result.
+        let direct_types = f.literals.or(&f
+            .operations
+            .and(&operator_signatures().project(&["operator", "result_type"])?)?
+            .project(&["expression", "result_type"])?
+            .rename("result_type", "type")?)?;
+
+        // A local variable declared without a type has its value's: the type of a literal or
+        // an operation, or the type of the variable it is a copy of. That variable may be a
+        // copy in turn, so the closure of the copies leads from each such variable to one whose
+        // type is known.
         let untyped = f
             .locals
             .project(&["declaration"])?
             .and(&f.initializers)?
             .and_not(&f.local_types.project(&["declaration"])?)?;
-        let from_literals = untyped
-            .and(&f.literals)?
+        let from_values = untyped
+            .and(&direct_types)?
             .project(&["declaration", "type"])?;
         let copies = untyped
             .and(&bound.rename("declaration", "source")?)?
@@ -802,12 +834,12 @@ impl Variables {
             .parameters
             .project(&["declaration", "type"])?
             .or(&f.local_types)?
-            .or(&from_literals)?;
+            .or(&from_values)?;
         let from_copies = copies
             .tclose()?
             .and(&known.rename("declaration", "source")?)?
             .project(&["declaration", "type"])?;
-        let local_types = f.local_types.or(&from_literals)?.or(&from_copies)?;
+        let local_types = f.local_types.or(&from_values)?.or(&from_copies)?;
 
         let types = f
             .parameters
@@ -820,9 +852,7 @@ impl Variables {
                 .and(&f.constants)?
                 .and(&constant("variable_mode", "const"))?)?;
         let referenced = f.references.and(&bound)?.and(&types)?;
-        let expression_types = f
-            .literals
-            .or(&referenced.project(&["expression", "type"])?)?;
+        let expression_types = direct_types.or(&referenced.project(&["expression", "type"])?)?;
 
         Ok(Variables {
             declared,
@@ -862,6 +892,35 @@ impl Variables {
 
         passed_out.or(&assigned)?.or(&initialized)
     }
+}
+
+/// `{operator, operand_type, result_type}`: the operators of the language, with the type each
+/// of their operands must have and the type of their result. Each operator has one signature,
+/// so an operation's type is its operator's result type, whatever its operands are.
+fn operator_signatures() -> Relation {
+    let signatures = [
+        ("+", "Integer", "Integer"),
+        ("-", "Integer", "Integer"),
+        ("*", "Integer", "Integer"),
+        ("div", "Integer", "Integer"),
+        ("mod", "Integer", "Integer"),
+        ("||", "Text", "Text"),
+    ];
+    let layout = ["operator", "operand_type", "result_type"]
+        .map(|name| Attribute::new(name, Type::Text))
+        .to_vec();
+
+    Relation::new(
+        layout,
+        signatures.map(|(operator, operand, result)| {
+            vec![
+                Value::from(operator),
+                Value::from(operand),
+                Value::from(result),
+            ]
+        }),
+    )
+    .expect("three texts per signature")
 }
 
 /// `{expression}`: the values of the arguments passed as `out`.

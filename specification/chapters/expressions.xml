@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<chapter id="expressions">
+  <title>Expressions</title>
+
+  <p>An <term>expression</term> denotes a value: a literal, the value of a variable or
+  constant, or the result of an operation on other values.</p>
+
+  <grammar>
+    <production name="expression"><nt>concatenation</nt></production>
+    <production name="concatenation"><nt>sum</nt> ( <t>||</t> <nt>sum</nt> )*</production>
+    <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
+    <production name="product"><nt>factor</nt> ( ( <t>*</t> | <t>div</t> | <t>mod</t> ) <nt>factor</nt> )*</production>
+    <production name="factor">( <t>+</t> | <t>-</t> ) <nt>factor</nt> | <nt>primary</nt></production>
+    <production name="primary"><nt>integer-literal</nt> | <nt>text-literal</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
+  </grammar>
+
+  <p>A name denotes the value of the variable or constant it names. Parentheses group an
+  expression and don't change its value.</p>
+
+  <p>The grammar gives the operators their precedence. From the tightest to the loosest, they
+  are unary <code>+</code> and <code>-</code>; then <code>*</code>, <code>div</code>, and
+  <code>mod</code>; then binary <code>+</code> and <code>-</code>; then <code>||</code>.
+  Binary operators of the same precedence group to the left.</p>
+
+  <example>
+1 + 2 * 3        -- 7
+(1 + 2) * 3      -- 9
+10 - 4 - 3       -- 3, as (10 - 4) - 3
+-2 * 3           -- -6, as (-2) * 3
+  </example>
+
+  <p>An operation evaluates its operands from left to right, and then applies its operator.
+  Each operand must have the type its operator takes; an operand of any other type is an
+  error.</p>
+
+  <section id="integer-operations">
+    <title>Operations on Integers</title>
+
+    <p>Integer is the type of the whole numbers from -9223372036854775808 to
+    9223372036854775807. Its operators take Integer operands and produce an Integer:</p>
+
+    <table>
+      <head>
+        <cell>Operation</cell>
+        <cell>Result</cell>
+      </head>
+      <row><cell><code>+</code><var>a</var></cell><cell><var>a</var></cell></row>
+      <row><cell><code>-</code><var>a</var></cell><cell>the negation of <var>a</var></cell></row>
+      <row><cell><var>a</var> <code>+</code> <var>b</var></cell><cell>the sum</cell></row>
+      <row><cell><var>a</var> <code>-</code> <var>b</var></cell><cell>the difference</cell></row>
+      <row><cell><var>a</var> <code>*</code> <var>b</var></cell><cell>the product</cell></row>
+      <row><cell><var>a</var> <code>div</code> <var>b</var></cell><cell>the quotient, rounded down</cell></row>
+      <row><cell><var>a</var> <code>mod</code> <var>b</var></cell><cell>the remainder of <code>div</code>: <var>a</var> - (<var>a</var> <code>div</code> <var>b</var>) * <var>b</var></cell></row>
+    </table>
+
+    <p>Because <code>div</code> rounds down, <code>(a div b) * b + a mod b</code> is always
+    <var>a</var>, and <code>a mod b</code> is either zero or has the sign of
+    <var>b</var>.</p>
+
+    <example>
+7 div 2          -- 3
+-7 div 2         -- -4
+-7 mod 2         -- 1
+7 mod -2         -- -1
+    </example>
+
+    <p>An operation whose result is outside the range of Integer is an error, which ends the
+    program, and so is a <code>div</code> or <code>mod</code> whose right operand is
+    zero.</p>
+  </section>
+
+  <section id="text-operations">
+    <title>Operations on Texts</title>
+
+    <p><var>a</var> <code>||</code> <var>b</var> takes Text operands, and produces the Text
+    made of the characters of <var>a</var> followed by those of <var>b</var>.</p>
+
+    <example>
+"Hello, " || "world!"      -- "Hello, world!"
+    </example>
+  </section>
+</chapter>

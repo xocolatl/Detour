@@ -34,6 +34,11 @@
 //! moves`), and clones it, which for `Text` only counts one more reference, where something
 //! does.
 //!
+//! Operations. Each operator on Integer or Text is a runtime function, which takes Integers by
+//! value and Texts by reference, as `const` parameters are passed, and returns its result. A
+//! unary `+` is its operand, and a unary `-` applied to an integer literal is a negative
+//! literal, which is how the smallest Integer is written.
+//!
 //! The input must have passed the checker without problems, and everything the checker accepts
 //! can be translated. So anything missing from the checker's results, such as a call that
 //! didn't resolve, is a bug in the compiler, reported as an [`InternalError`].
@@ -43,8 +48,8 @@ use std::fmt;
 
 use detour_check::{Checked, Source};
 use detour_syntax::ast::{
-    Argument, Assignment, Block, Call, Constant, Expression, Item, Local, Mode, Name, Operator,
-    Parameter, Program, Statement,
+    Argument, Assignment, BinaryOperator, Block, Call, Constant, Expression, Item, Local, Mode,
+    Name, Operator, Parameter, Program, Statement, UnaryOperator,
 };
 
 /// The runtime function behind each built-in operator the prelude declares, by its heading as
@@ -415,8 +420,12 @@ impl<'c> Generator<'c> {
     /// A value of type `ty` to store in a variable. A variable's value that isn't cheap to copy
     /// is moved if nothing needs it afterwards, and cloned otherwise.
     fn value(&self, scope: &Scope, value: &Expression, ty: &str) -> Result<String, InternalError> {
-        let Expression::Name(name) = value else {
-            return literal(value);
+        let name = match value {
+            Expression::Name(name) => name,
+            Expression::Integer { .. } | Expression::Text { .. } => return literal(value),
+            Expression::Unary { .. } | Expression::Binary { .. } => {
+                return self.operation(scope, value);
+            }
         };
         let variable = identifier(&name.text);
         let (held, _) = self.variable(scope, name)?;
@@ -450,8 +459,63 @@ impl<'c> Generator<'c> {
                     (Held::Owned, false) => format!("&{variable}"),
                 })
             }
-            constant if is_copy(ty) => literal(constant),
-            constant => Ok(format!("&{}", literal(constant)?)),
+            Expression::Integer { .. } | Expression::Text { .. } if is_copy(ty) => literal(value),
+            Expression::Integer { .. } | Expression::Text { .. } => {
+                Ok(format!("&{}", literal(value)?))
+            }
+            Expression::Unary { .. } | Expression::Binary { .. } if is_copy(ty) => {
+                self.operation(scope, value)
+            }
+            Expression::Unary { .. } | Expression::Binary { .. } => {
+                Ok(format!("&{}", self.operation(scope, value)?))
+            }
+        }
+    }
+
+    /// An operation, as a Rust expression whose value is its result. Its operands are passed
+    /// the way `const` arguments are.
+    fn operation(&self, scope: &Scope, operation: &Expression) -> Result<String, InternalError> {
+        match operation {
+            Expression::Unary {
+                operator: UnaryOperator::Minus,
+                operand,
+                ..
+            } if matches!(**operand, Expression::Integer { .. }) => {
+                let Expression::Integer { digits, .. } = &**operand else {
+                    unreachable!("matched as an integer literal");
+                };
+                match format!("-{digits}").parse::<i64>() {
+                    Ok(value) => Ok(format!("{value}_i64")),
+                    Err(_) => internal(format!("`-{digits}` doesn't fit in an Integer")),
+                }
+            }
+            Expression::Unary {
+                operator: UnaryOperator::Plus,
+                operand,
+                ..
+            } => self.argument(scope, operand, "Integer"),
+            Expression::Unary {
+                operator: UnaryOperator::Minus,
+                operand,
+                ..
+            } => Ok(format!(
+                "::detour_runtime::negate({})",
+                self.argument(scope, operand, "Integer")?
+            )),
+            Expression::Binary {
+                operator,
+                left,
+                right,
+                ..
+            } => {
+                let (function, ty) = binary(*operator);
+                Ok(format!(
+                    "{function}({}, {})",
+                    self.argument(scope, left, ty)?,
+                    self.argument(scope, right, ty)?
+                ))
+            }
+            _ => internal("not an operation"),
         }
     }
 
@@ -539,7 +603,19 @@ fn literal(literal: &Expression) -> Result<String, InternalError> {
             Ok(value) => Ok(format!("{value}_i64")),
             Err(_) => internal(format!("`{digits}` doesn't fit in an Integer")),
         },
-        Expression::Name(name) => internal(format!("`{}` isn't a literal", name.text)),
+        _ => internal("not a literal"),
+    }
+}
+
+/// The runtime function behind a binary operator, and the Detour type of its operands.
+fn binary(operator: BinaryOperator) -> (&'static str, &'static str) {
+    match operator {
+        BinaryOperator::Add => ("::detour_runtime::add", "Integer"),
+        BinaryOperator::Subtract => ("::detour_runtime::subtract", "Integer"),
+        BinaryOperator::Multiply => ("::detour_runtime::multiply", "Integer"),
+        BinaryOperator::Divide => ("::detour_runtime::divide", "Integer"),
+        BinaryOperator::Modulo => ("::detour_runtime::modulo", "Integer"),
+        BinaryOperator::Concatenate => ("::detour_runtime::concatenate", "Text"),
     }
 }
 
@@ -608,8 +684,7 @@ fn main() -> ::std::process::ExitCode {
 /// The program's routines.
 mod program {
     pub(super) fn __program() {
-        let line: ::detour_runtime::Text = ::detour_runtime::Text::literal("Hello, world!");
-        ::detour_runtime::writeln(&line);
+        ::detour_runtime::writeln(&::detour_runtime::Text::literal("Hello, world!"));
     }
 }
 "#
@@ -699,6 +774,37 @@ mod program {
              let mut m: ::core::primitive::i64 = n;\n        \
              ::detour_runtime::writeln(&a);\n    }"
         ));
+    }
+
+    #[test]
+    fn operations() {
+        let rust = generated(
+            r#"program {var exit_code: Integer} [
+                   var a := 1 + 2 * 3;
+                   var b := -a div +2 mod (a - -9223372036854775808);
+                   var t := "x" || "y";
+                   call writeln{t || "z"};
+                   exit_code := -b;
+               ];"#,
+        );
+        assert!(rust.contains(
+            "let mut a: ::core::primitive::i64 = ::detour_runtime::add(1_i64, \
+             ::detour_runtime::multiply(2_i64, 3_i64));"
+        ));
+        assert!(rust.contains(
+            "let mut b: ::core::primitive::i64 = ::detour_runtime::modulo(\
+             ::detour_runtime::divide(::detour_runtime::negate(a), 2_i64), \
+             ::detour_runtime::subtract(a, -9223372036854775808_i64));"
+        ));
+        assert!(rust.contains(
+            "let mut t: ::detour_runtime::Text = ::detour_runtime::concatenate(\
+             &::detour_runtime::Text::literal(\"x\"), &::detour_runtime::Text::literal(\"y\"));"
+        ));
+        assert!(rust.contains(
+            "::detour_runtime::writeln(&::detour_runtime::concatenate(&t, \
+             &::detour_runtime::Text::literal(\"z\")));"
+        ));
+        assert!(rust.contains("*exit_code = ::detour_runtime::negate(b);"));
     }
 
     #[test]

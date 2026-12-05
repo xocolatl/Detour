@@ -839,3 +839,95 @@ fn a_local_constant_never_changes() {
     assert_eq!(checked.diagnostics, []);
     assert!(checked.moves(position(&src, ":= a", ":= ".len())));
 }
+
+#[test]
+fn operators_take_operands_of_their_type() {
+    let src = in_program(r#"var a := 1 + 2 * 3; var b := "x" || "y"; var c := -a mod +2;"#);
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(
+        checked.local_type(position(&src, "a :=", 0)).as_deref(),
+        Some("Integer")
+    );
+    assert_eq!(
+        checked.local_type(position(&src, "b :=", 0)).as_deref(),
+        Some("Text")
+    );
+
+    assert_eq!(
+        problems(&in_program(r#"var a := 1 + "x";"#)),
+        [problem(
+            "`+` takes `Integer`, but this operand is `Text`",
+            "\"x\""
+        )]
+    );
+    assert_eq!(
+        problems(&in_program(r#"var b := "x" || 1;"#)),
+        [problem(
+            "`||` takes `Text`, but this operand is `Integer`",
+            "1"
+        )]
+    );
+    assert_eq!(
+        problems(&in_program(r#"var c := -"x";"#)),
+        [problem(
+            "`-` takes `Integer`, but this operand is `Text`",
+            "\"x\""
+        )]
+    );
+
+    // An operation's type is its operator's result, held to like any other value's.
+    assert_eq!(
+        problems(&in_program("var t: Text := 1 + 2;")),
+        [problem(
+            "`t` takes `Text`, but this value is `Integer`",
+            "1 + 2"
+        )]
+    );
+}
+
+#[test]
+fn operands_are_read_like_any_value() {
+    assert_eq!(
+        problems(&in_program("var a := b + 1;")),
+        [problem("there is no `b` here", "b")]
+    );
+    assert_eq!(
+        problems(&in_program("var a: Integer; var b := a + 1;")),
+        [problem("`a` has no value yet here", "a")]
+    );
+
+    // Only a variable can be passed to be changed, not an operation on one.
+    let src = format!(
+        "{PROGRAM}procedure keep{{var n: Integer}} [ ];\n\
+         procedure p{{var m: Integer}} [ call keep{{var m + 1}}; ];"
+    );
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "only a variable can be passed as `var`",
+            "var m + 1"
+        )]
+    );
+}
+
+#[test]
+fn the_smallest_integer_can_be_written() {
+    assert_eq!(problems(&in_program("var a := -9223372036854775808;")), []);
+
+    let too_large = |digits: &str| {
+        format!(
+            "`{digits}` is too large for an Integer, whose largest value is 9223372036854775807"
+        )
+    };
+    let src = in_program("var a := 9223372036854775808;");
+    assert_eq!(
+        found(check(&src), &src),
+        [(too_large("9223372036854775808"), "9223372036854775808")]
+    );
+    let src = in_program("var a := -9223372036854775809;");
+    assert_eq!(
+        found(check(&src), &src),
+        [(too_large("9223372036854775809"), "9223372036854775809")]
+    );
+}

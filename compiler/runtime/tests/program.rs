@@ -8,7 +8,7 @@
 use std::env;
 use std::process::{self, Command, ExitCode, Output};
 
-use detour_runtime::{Supplied, Text, fail, run, writeln};
+use detour_runtime::{Supplied, Text, add, divide, fail, modulo, negate, run, writeln};
 
 const CHILD: &str = "DETOUR_RUNTIME_TEST_PROGRAM";
 
@@ -89,4 +89,45 @@ fn an_exit_code_above_255_is_an_error() {
 
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("error: `exit_code` must be from 0 to 255, but is 256\n"));
+}
+
+#[test]
+fn integer_overflow_is_an_error() {
+    let output = as_program("integer_overflow_is_an_error", |supplied| {
+        supplied.exit_code = add(i64::MAX, 1);
+    });
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("error: the result is too large for an Integer\n"));
+}
+
+#[test]
+fn negating_the_smallest_integer_overflows() {
+    let output = as_program("negating_the_smallest_integer_overflows", |supplied| {
+        supplied.exit_code = negate(i64::MIN);
+    });
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("error: the result is too large for an Integer\n"));
+}
+
+#[test]
+fn dividing_the_smallest_integer_by_minus_one_overflows() {
+    let output = as_program(
+        "dividing_the_smallest_integer_by_minus_one_overflows",
+        |supplied| supplied.exit_code = divide(i64::MIN, -1),
+    );
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("error: the result is too large for an Integer\n"));
+}
+
+#[test]
+fn division_by_zero_is_an_error() {
+    let output = as_program("division_by_zero_is_an_error", |supplied| {
+        supplied.exit_code = modulo(1, 0);
+    });
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("error: division by zero\n"));
 }

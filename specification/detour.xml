@@ -16,4 +16,5 @@
 
   <xi:include href="chapters/notation.xml"/>
   <xi:include href="chapters/lexical.xml"/>
+  <xi:include href="chapters/expressions.xml"/>
 </specification>

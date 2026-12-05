@@ -142,6 +142,30 @@ procedure make{out text: Text} [
 }
 
 #[test]
+fn integer_operations_round_down_and_overflow_halts() {
+    // (-7 div 2) * 10 + (-7 mod 2) is -40 + 1, and its negation is a valid exit status.
+    let file = program(
+        "arithmetic.detour",
+        "program {var exit_code: Integer} [ exit_code := -((-7 div 2) * 10 + -7 mod 2); ];\n",
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(39), "{}", stderr(&output));
+
+    // Overflow halts the program in a release build too, where Rust's own arithmetic would
+    // wrap around.
+    let file = program(
+        "overflow.detour",
+        "program {var exit_code: Integer} [ var big := 9223372036854775807; exit_code := big + 1; ];\n",
+    );
+    let output = detour(&["run", "--release", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "error: the result is too large for an Integer\n"
+    );
+}
+
+#[test]
 fn problems_are_reported_with_their_positions() {
     let file = program("mistake.detour", "program {} [ call writelm{\"x\"}; ];\n");
 

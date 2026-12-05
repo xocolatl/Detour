@@ -22,15 +22,17 @@
 //!
 //! The parser never stops at the first error. When a declaration or statement goes wrong, it
 //! reports the problem, then starts again just after the construct's first token and skips
-//! ahead to where the next one plausibly starts. It keeps track of brackets while skipping, so
-//! that it doesn't stop inside a nested block. Everything understood before the error is kept,
+//! ahead to where the next one plausibly starts. It keeps track of brackets and braces while
+//! skipping, so that it doesn't stop inside a nested block. Parentheses never hold a `;`, so an
+//! unclosed one doesn't stop it at the end of the statement. Everything understood before the error is kept,
 //! both in the tree and in the highlighting.
 
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
-    Argument, Assignment, Block, Call, Constant, Expression, File, Item, Local, Mode, Name,
-    Operator, OperatorKind, Parameter, Program, Span, Statement, TypeDeclaration,
+    Argument, Assignment, BinaryOperator, Block, Call, Constant, Expression, File, Item, Local,
+    Mode, Name, Operator, OperatorKind, Parameter, Program, Span, Statement, TypeDeclaration,
+    UnaryOperator,
 };
 use crate::highlight::Highlight;
 use crate::lexer::{Token, TokenKind, lex};
@@ -601,7 +603,97 @@ impl<'s> Parser<'s> {
         Some(arguments)
     }
 
+    /// An expression, with its operators applied by precedence, from tightest to loosest:
+    ///
+    /// | operators            | associativity |
+    /// |----------------------|---------------|
+    /// | unary `+` and `-`    | right         |
+    /// | `*`, `div`, `mod`    | left          |
+    /// | `+`, `-`             | left          |
+    /// | `||`                 | left          |
     fn expression(&mut self) -> Option<Expression> {
+        self.binary(0)
+    }
+
+    /// The operators at each level of precedence, loosest first.
+    const LEVELS: [&'static [BinaryOperator]; 3] = [
+        &[BinaryOperator::Concatenate],
+        &[BinaryOperator::Add, BinaryOperator::Subtract],
+        &[
+            BinaryOperator::Multiply,
+            BinaryOperator::Divide,
+            BinaryOperator::Modulo,
+        ],
+    ];
+
+    /// The operators of precedence `level` and tighter, each level grouping to the left.
+    fn binary(&mut self, level: usize) -> Option<Expression> {
+        let Some(&operators) = Self::LEVELS.get(level) else {
+            return self.unary();
+        };
+
+        let mut left = self.binary(level + 1)?;
+        while let Some(operator) = self.binary_operator(operators) {
+            let right = self.binary(level + 1)?;
+            let span = left.span().start..right.span().end;
+            left = Expression::Binary {
+                operator,
+                left: Box::new(left),
+                right: Box::new(right),
+                span,
+            };
+        }
+
+        Some(left)
+    }
+
+    /// The next token, consumed, if it is one of `operators`. `div` and `mod` are keywords here,
+    /// where an operator is expected, and names anywhere else.
+    fn binary_operator(&mut self, operators: &[BinaryOperator]) -> Option<BinaryOperator> {
+        let token = self.peek()?;
+        let text = self.text(token);
+        let operator = *operators
+            .iter()
+            .find(|operator| operator.symbol() == text)?;
+        match token.kind {
+            TokenKind::Word => {
+                self.keyword();
+            }
+            _ => {
+                self.bump();
+            }
+        }
+
+        Some(operator)
+    }
+
+    /// `+operand`, `-operand`, or a primary expression.
+    fn unary(&mut self) -> Option<Expression> {
+        let operator = if self.at_symbol("+") {
+            UnaryOperator::Plus
+        } else if self.at_symbol("-") {
+            UnaryOperator::Minus
+        } else {
+            return self.primary();
+        };
+        let start = self.bump().start;
+        let operand = self.unary()?;
+
+        Some(Expression::Unary {
+            operator,
+            span: start..operand.span().end,
+            operand: Box::new(operand),
+        })
+    }
+
+    /// A literal, a name, or an expression in parentheses.
+    fn primary(&mut self) -> Option<Expression> {
+        if self.eat_symbol("(") {
+            let inner = self.expression()?;
+            self.expect_symbol(")")?;
+            return Some(inner);
+        }
+
         let Some((kind, span)) = self.peek().map(|t| (t.kind, t.span.clone())) else {
             self.expected("an expression");
             return None;
@@ -690,8 +782,8 @@ impl<'s> Parser<'s> {
 
             self.pos += 1;
             match (kind, text) {
-                (TokenKind::Symbol, "{" | "[" | "(") => depth += 1,
-                (TokenKind::Symbol, "}" | "]" | ")") => depth = depth.saturating_sub(1),
+                (TokenKind::Symbol, "{" | "[") => depth += 1,
+                (TokenKind::Symbol, "}" | "]") => depth = depth.saturating_sub(1),
                 (TokenKind::Symbol, ";") if depth == 0 => break,
                 _ => {}
             }
@@ -712,8 +804,8 @@ impl<'s> Parser<'s> {
 
             self.pos += 1;
             match (kind, text) {
-                (TokenKind::Symbol, "{" | "[" | "(") => depth += 1,
-                (TokenKind::Symbol, "}" | "]" | ")") => depth = depth.saturating_sub(1),
+                (TokenKind::Symbol, "{" | "[") => depth += 1,
+                (TokenKind::Symbol, "}" | "]") => depth = depth.saturating_sub(1),
                 (TokenKind::Symbol, ";") if depth == 0 => break,
                 _ => {}
             }
@@ -870,20 +962,17 @@ mod tests {
         assert!(program.parameters.is_empty());
 
         let statements = &program.body.as_ref().unwrap().statements;
-        let [Statement::Constant(constant), Statement::Call(call)] = statements.as_slice() else {
-            panic!("expected a constant and a call, got {statements:?}");
+        let [Statement::Call(call)] = statements.as_slice() else {
+            panic!("expected one call, got {statements:?}");
         };
-        assert_eq!(constant.name.text, "line");
-        assert!(
-            matches!(&constant.value, Expression::Text { value, .. } if value == "Hello, world!")
-        );
-
         assert_eq!(call.procedure.text, "writeln");
         let [argument] = call.arguments.as_slice() else {
             panic!("expected one argument, got {:?}", call.arguments);
         };
         assert_eq!((argument.mode, &argument.name), (Mode::Const, &None));
-        assert!(matches!(&argument.value, Expression::Name(name) if name.text == "line"));
+        assert!(
+            matches!(&argument.value, Expression::Text { value, .. } if value == "Hello, world!")
+        );
     }
 
     #[test]
@@ -1029,6 +1118,81 @@ mod tests {
         assert_eq!(
             problems("procedure p{} [ const a := 1; ];"),
             [problem("expected `=`, found `:=`", ":=")]
+        );
+    }
+
+    /// The expression assigned in `procedure p{} [ x := <src>; ];`, written back out with
+    /// parentheses around every operation, to show how it grouped.
+    fn grouped(src: &str) -> String {
+        fn show(expression: &Expression) -> String {
+            match expression {
+                Expression::Integer { digits, .. } => digits.clone(),
+                Expression::Text { value, .. } => format!("{value:?}"),
+                Expression::Name(name) => name.text.clone(),
+                Expression::Unary {
+                    operator, operand, ..
+                } => format!("({}{})", operator.symbol(), show(operand)),
+                Expression::Binary {
+                    operator,
+                    left,
+                    right,
+                    ..
+                } => format!("({} {} {})", show(left), operator.symbol(), show(right)),
+            }
+        }
+
+        let program = format!("procedure p{{}} [ x := {src}; ];");
+        let parsed = parse(&program);
+        assert_eq!(parsed.diagnostics, [], "{src}");
+        let file = parsed.file;
+        let Statement::Assignment(assignment) =
+            &operators(&file)[0].body.as_ref().unwrap().statements[0]
+        else {
+            panic!("expected an assignment");
+        };
+        show(&assignment.value)
+    }
+
+    #[test]
+    fn operators_group_by_precedence() {
+        assert_eq!(grouped("1 + 2 * 3"), "(1 + (2 * 3))");
+        assert_eq!(grouped("(1 + 2) * 3"), "((1 + 2) * 3)");
+        assert_eq!(grouped("10 - 4 - 3"), "((10 - 4) - 3)");
+        assert_eq!(grouped("a div b mod c"), "((a div b) mod c)");
+        assert_eq!(grouped("-a * -b"), "((-a) * (-b))");
+        assert_eq!(grouped("- - +a"), "(-(-(+a)))");
+        assert_eq!(
+            grouped(r#""a" || "b" || c + 1"#),
+            r#"(("a" || "b") || (c + 1))"#
+        );
+
+        // `div` and `mod` are operators only where an operator can go.
+        assert_eq!(grouped("div div mod"), "(div div mod)");
+
+        // An operation spans its operands.
+        let src = "procedure p{} [ x := 1 + (2 * 3); ];";
+        let file = parse(src).file;
+        let Statement::Assignment(assignment) =
+            &operators(&file)[0].body.as_ref().unwrap().statements[0]
+        else {
+            panic!("expected an assignment");
+        };
+        assert_eq!(&src[assignment.value.span()], "1 + (2 * 3");
+    }
+
+    #[test]
+    fn broken_expressions_are_reported() {
+        assert_eq!(
+            problems("procedure p{} [ x := (1 + 2; ];"),
+            [problem("expected `)`, found `;`", ";")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := 1 +; ];"),
+            [problem("expected an expression, found `;`", ";")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := 1 div; ];"),
+            [problem("expected an expression, found `;`", ";")]
         );
     }
 

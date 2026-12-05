@@ -39,7 +39,9 @@
     <note>
       <p>Because the longest token wins, <code>x:=1</code> is the three tokens <code>x</code>,
       <code>:=</code>, and <code>1</code>, and <code>abc123</code> is the single name
-      <code>abc123</code>.</p>
+      <code>abc123</code>. And since <code>--</code> begins a comment, <code>5--3</code> is
+      <code>5</code> followed by a comment; subtracting a negative number takes a space, as in
+      <code>5 - -3</code>.</p>
     </note>
   </section>
 
@@ -59,7 +61,8 @@
     <p>Block comments nest: each <code>/*</code> inside a block comment begins another block
     comment, which needs a <code>*/</code> of its own. A block comment may span lines. One that
     isn't closed by the end of the source text is an error, and so is a <code>*/</code>
-    outside any comment.</p>
+    outside any comment, unless a <code>*</code> follows it: in <code>x*/*note*/y</code>, the
+    first <code>*</code> is a symbol and the <code>/*</code> after it begins a comment.</p>
 
     <p>Inside a comment, nothing but the comment's own end has a meaning. A <code>--</code>
     inside a block comment and a <code>/*</code> inside a line comment are ordinary characters,
@@ -122,9 +125,9 @@ call writeln{"hi"};  -- It can follow code.
     <p>Detour has no reserved words. A <term>keyword</term> is a name that has a special
     meaning where the grammar calls for it, and only there; anywhere else it is an ordinary
     name. In the grammar, keywords appear as terminals. The keywords so far are
-    <code>call</code>, <code>const</code>, <code>function</code>, <code>out</code>,
-    <code>procedure</code>, <code>program</code>, <code>type</code>, and
-    <code>var</code>.</p>
+    <code>call</code>, <code>const</code>, <code>div</code>, <code>function</code>,
+    <code>mod</code>, <code>out</code>, <code>procedure</code>, <code>program</code>,
+    <code>type</code>, and <code>var</code>.</p>
 
     <example>
 procedure type{out: Text} [
@@ -151,7 +154,9 @@ procedure type{out: Text} [
 
       <p>An integer literal denotes the Integer it writes in decimal. It has no sign, and it
       may have leading zeros. It must be no greater than 9223372036854775807, the largest
-      Integer; a larger one is an error.</p>
+      Integer; a larger one is an error. The exception is the operand of a unary minus (see
+      <ref to="integer-operations"/>), which may be 9223372036854775808, so that the smallest
+      Integer can be written as <code>-9223372036854775808</code>.</p>
     </section>
 
     <section id="text-literals">
@@ -215,7 +220,7 @@ procedure type{out: Text} [
     <p>The remaining tokens are punctuation:</p>
 
     <grammar>
-      <production name="symbol"><t>{</t> | <t>}</t> | <t>[</t> | <t>]</t> | <t>,</t> | <t>;</t> | <t>:</t> | <t>:=</t> | <t>=</t> | <t>-></t></production>
+      <production name="symbol"><t>{</t> | <t>}</t> | <t>[</t> | <t>]</t> | <t>(</t> | <t>)</t> | <t>,</t> | <t>;</t> | <t>:</t> | <t>:=</t> | <t>=</t> | <t>-></t> | <t>+</t> | <t>-</t> | <t>*</t> | <t>||</t></production>
     </grammar>
   </section>
 </chapter>
