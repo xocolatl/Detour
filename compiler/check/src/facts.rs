@@ -506,6 +506,7 @@ impl Rows {
                 }
             }
             Expression::Text { .. } => self.literals.push(vec![id.into(), "Text".into()]),
+            Expression::Boolean { .. } => self.literals.push(vec![id.into(), "Boolean".into()]),
             Expression::Name(variable) => self.references.push(vec![id.into(), text(variable)]),
             Expression::Unary {
                 operator, operand, ..

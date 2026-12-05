@@ -164,8 +164,13 @@ pub enum Expression {
         value: String,
         span: Span,
     },
+    /// `true` or `false`.
+    Boolean {
+        value: bool,
+        span: Span,
+    },
     Name(Name),
-    /// `+operand` or `-operand`.
+    /// `+operand`, `-operand`, or `not operand`.
     Unary {
         operator: UnaryOperator,
         operand: Box<Expression>,
@@ -184,6 +189,7 @@ pub enum Expression {
 pub enum UnaryOperator {
     Plus,
     Minus,
+    Not,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,28 +200,51 @@ pub enum BinaryOperator {
     Divide,
     Modulo,
     Concatenate,
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+    And,
+    Or,
+    Implies,
 }
 
 impl UnaryOperator {
-    pub const ALL: [UnaryOperator; 2] = [UnaryOperator::Plus, UnaryOperator::Minus];
+    pub const ALL: [UnaryOperator; 3] = [
+        UnaryOperator::Plus,
+        UnaryOperator::Minus,
+        UnaryOperator::Not,
+    ];
 
     /// The operator as it is written.
     pub fn symbol(self) -> &'static str {
         match self {
             UnaryOperator::Plus => "+",
             UnaryOperator::Minus => "-",
+            UnaryOperator::Not => "not",
         }
     }
 }
 
 impl BinaryOperator {
-    pub const ALL: [BinaryOperator; 6] = [
+    pub const ALL: [BinaryOperator; 15] = [
         BinaryOperator::Add,
         BinaryOperator::Subtract,
         BinaryOperator::Multiply,
         BinaryOperator::Divide,
         BinaryOperator::Modulo,
         BinaryOperator::Concatenate,
+        BinaryOperator::Equal,
+        BinaryOperator::NotEqual,
+        BinaryOperator::Less,
+        BinaryOperator::LessOrEqual,
+        BinaryOperator::Greater,
+        BinaryOperator::GreaterOrEqual,
+        BinaryOperator::And,
+        BinaryOperator::Or,
+        BinaryOperator::Implies,
     ];
 
     /// The operator as it is written.
@@ -227,6 +256,15 @@ impl BinaryOperator {
             BinaryOperator::Divide => "div",
             BinaryOperator::Modulo => "mod",
             BinaryOperator::Concatenate => "||",
+            BinaryOperator::Equal => "=",
+            BinaryOperator::NotEqual => "<>",
+            BinaryOperator::Less => "<",
+            BinaryOperator::LessOrEqual => "<=",
+            BinaryOperator::Greater => ">",
+            BinaryOperator::GreaterOrEqual => ">=",
+            BinaryOperator::And => "and",
+            BinaryOperator::Or => "or",
+            BinaryOperator::Implies => "implies",
         }
     }
 }
@@ -236,6 +274,7 @@ impl Expression {
         match self {
             Expression::Integer { span, .. }
             | Expression::Text { span, .. }
+            | Expression::Boolean { span, .. }
             | Expression::Unary { span, .. }
             | Expression::Binary { span, .. } => span.clone(),
             Expression::Name(name) => name.span.clone(),

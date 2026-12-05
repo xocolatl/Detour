@@ -6,12 +6,17 @@
   constant, or the result of an operation on other values.</p>
 
   <grammar>
-    <production name="expression"><nt>concatenation</nt></production>
+    <production name="expression"><nt>disjunction</nt> ( <t>implies</t> <nt>disjunction</nt> )?</production>
+    <production name="disjunction"><nt>conjunction</nt> ( <t>or</t> <nt>conjunction</nt> )*</production>
+    <production name="conjunction"><nt>negation</nt> ( <t>and</t> <nt>negation</nt> )*</production>
+    <production name="negation"><t>not</t> <nt>negation</nt> | <nt>comparison</nt></production>
+    <production name="comparison"><nt>concatenation</nt> ( <nt>comparison-operator</nt> <nt>concatenation</nt> )?</production>
+    <production name="comparison-operator"><t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t></production>
     <production name="concatenation"><nt>sum</nt> ( <t>||</t> <nt>sum</nt> )*</production>
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
     <production name="product"><nt>factor</nt> ( ( <t>*</t> | <t>div</t> | <t>mod</t> ) <nt>factor</nt> )*</production>
     <production name="factor">( <t>+</t> | <t>-</t> ) <nt>factor</nt> | <nt>primary</nt></production>
-    <production name="primary"><nt>integer-literal</nt> | <nt>text-literal</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
+    <production name="primary"><nt>integer-literal</nt> | <nt>text-literal</nt> | <nt>boolean-literal</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
   </grammar>
 
   <p>A name denotes the value of the variable or constant it names. Parentheses group an
@@ -19,19 +24,29 @@
 
   <p>The grammar gives the operators their precedence. From the tightest to the loosest, they
   are unary <code>+</code> and <code>-</code>; then <code>*</code>, <code>div</code>, and
-  <code>mod</code>; then binary <code>+</code> and <code>-</code>; then <code>||</code>.
-  Binary operators of the same precedence group to the left.</p>
+  <code>mod</code>; then binary <code>+</code> and <code>-</code>; then <code>||</code>; then
+  the comparisons; then <code>not</code>; then <code>and</code>; then <code>or</code>; then
+  <code>implies</code>. Binary operators of the same precedence group to the left, except the
+  comparisons and <code>implies</code>, which don't group at all: neither can be an operand of
+  another of its kind without parentheses, so <code>a &lt; b &lt; c</code> and
+  <code>a implies b implies c</code> are errors.</p>
+
+  <p><code>not</code> is the operator only where an operand follows it. Where it is followed by
+  anything else, it is a name, so <code>not &lt; 3</code> compares the variable
+  <code>not</code> with 3.</p>
 
   <example>
-1 + 2 * 3        -- 7
-(1 + 2) * 3      -- 9
-10 - 4 - 3       -- 3, as (10 - 4) - 3
--2 * 3           -- -6, as (-2) * 3
+1 + 2 * 3                  -- 7
+(1 + 2) * 3                -- 9
+10 - 4 - 3                 -- 3, as (10 - 4) - 3
+-2 * 3                     -- -6, as (-2) * 3
+x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
   </example>
 
-  <p>An operation evaluates its operands from left to right, and then applies its operator.
-  Each operand must have the type its operator takes; an operand of any other type is an
-  error.</p>
+  <p>An operation evaluates its operands from left to right, and then applies its operator,
+  except that <code>and</code> and <code>or</code> evaluate their right operand only if the
+  left one doesn't decide the result (see <ref to="boolean-operations"/>). Each operand must
+  have a type its operator takes; an operand of any other type is an error.</p>
 
   <section id="integer-operations">
     <title>Operations on Integers</title>
@@ -78,5 +93,48 @@
     <example>
 "Hello, " || "world!"      -- "Hello, world!"
     </example>
+  </section>
+
+  <section id="boolean-operations">
+    <title>Comparisons and Booleans</title>
+
+    <p>Boolean is the type of the two relations of degree zero, the relations with no
+    attributes. <code>true</code> is the one with a single tuple, which has no attributes, and
+    <code>false</code> is the one with no tuples. A condition is therefore a relation: one with
+    no attributes, which holds when it isn't empty.</p>
+
+    <p>A comparison takes two operands of the same type, and produces <code>true</code> if it
+    holds and <code>false</code> if it doesn't. <code>=</code> and <code>&lt;></code> take
+    operands of any type, and compare them for being the same value. <code>&lt;</code>,
+    <code>&lt;=</code>, <code>></code>, and <code>>=</code> take Integers, which they compare by
+    number, or Texts, which they compare character by character, by code point, a shorter text
+    coming before any longer one that starts with it.</p>
+
+    <example>
+1 &lt; 2              -- true
+"ab" &lt; "b"         -- true
+"a" &lt; "ab"         -- true
+true = false       -- false
+    </example>
+
+    <p><code>not</code>, <code>and</code>, <code>or</code>, and <code>implies</code> take
+    Booleans and produce a Boolean: <code>not a</code> is <code>true</code> when <var>a</var>
+    is <code>false</code>; <code>a and b</code> is <code>true</code> when both are;
+    <code>a or b</code> is <code>true</code> when either is; and <code>a implies b</code>, which
+    is <code>not a or b</code>, is <code>true</code> unless <var>a</var> is <code>true</code>
+    and <var>b</var> is <code>false</code>. <code>and</code> and <code>implies</code> evaluate
+    their right operand only when their left one is <code>true</code>, and <code>or</code> only
+    when its left one is <code>false</code>, so the right operand's errors happen only if its
+    value is needed.</p>
+
+    <example>
+n &lt;> 0 and 10 div n > 1     -- never divides by zero
+n &lt;> 0 implies 10 div n > 1 -- nor does this
+    </example>
+
+    <note>
+      <p><code>implies</code> says the same as <code>not a or b</code>, but it reads as what is
+      meant where a condition states a rule, as constraints do.</p>
+    </note>
   </section>
 </chapter>

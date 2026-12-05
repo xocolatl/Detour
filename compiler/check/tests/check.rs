@@ -931,3 +931,83 @@ fn the_smallest_integer_can_be_written() {
         [(too_large("9223372036854775809"), "9223372036854775809")]
     );
 }
+
+#[test]
+fn comparisons_and_logical_operators_are_booleans() {
+    let src =
+        in_program(r#"var a := 1 < 2; var b := "x" = "y" or not a; var c: Boolean := true and b;"#);
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    for local in ["a :=", "b :="] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some("Boolean"),
+            "{local}"
+        );
+    }
+
+    // Every expression's type is known by its text's range.
+    let at = |text: &str| {
+        let start = position(&src, text, 0);
+        start..start + text.len()
+    };
+    assert_eq!(
+        checked.expression_type(&at("1 < 2")).as_deref(),
+        Some("Boolean")
+    );
+    assert_eq!(
+        checked.expression_type(&at("1")).as_deref(),
+        Some("Integer")
+    );
+}
+
+#[test]
+fn a_comparison_takes_two_operands_of_one_type() {
+    assert_eq!(problems(&in_program("var a := true = false;")), []);
+    assert_eq!(
+        problems(&in_program(r#"var a := 1 = "x";"#)),
+        [problem(
+            "`=` doesn't take `Integer` and `Text`",
+            "1 = \"x\""
+        )]
+    );
+    assert_eq!(
+        problems(&in_program("var a := true < false;")),
+        [problem(
+            "`<` doesn't take `Boolean` and `Boolean`",
+            "true < false"
+        )]
+    );
+}
+
+#[test]
+fn logical_operators_take_booleans() {
+    assert_eq!(
+        problems(&in_program("var a := 1 and true;")),
+        [problem(
+            "`and` takes `Boolean`, but this operand is `Integer`",
+            "1"
+        )]
+    );
+    assert_eq!(
+        problems(&in_program("var a := not 1;")),
+        [problem(
+            "`not` takes `Boolean`, but this operand is `Integer`",
+            "1"
+        )]
+    );
+    assert_eq!(
+        problems(&in_program(r#"var a := "x" implies true;"#)),
+        [problem(
+            "`implies` takes `Boolean`, but this operand is `Text`",
+            "\"x\""
+        )]
+    );
+    assert_eq!(
+        problems(&in_program("var n: Integer := 1 < 2;")),
+        [problem(
+            "`n` takes `Integer`, but this value is `Boolean`",
+            "1 < 2"
+        )]
+    );
+}

@@ -166,6 +166,33 @@ fn integer_operations_round_down_and_overflow_halts() {
 }
 
 #[test]
+fn and_and_or_evaluate_their_right_operand_only_when_needed() {
+    // Neither division happens, since the left operands decide.
+    let file = program(
+        "short-circuit.detour",
+        r#"program {var exit_code: Integer} [
+    var skipped := false and 1 div 0 = 1;
+    var also_skipped := true or 1 div 0 = 1;
+    var vacuous := false implies 1 div 0 = 1;
+    var ordered := "a" < "b" and not ("b" <= "a");
+    exit_code := 5;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+
+    // Here the left operand doesn't decide, so the division happens.
+    let file = program(
+        "no-short-circuit.detour",
+        "program {} [ var divided := true and 1 div 0 = 1; ];\n",
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr(&output), "error: division by zero\n");
+}
+
+#[test]
 fn problems_are_reported_with_their_positions() {
     let file = program("mistake.detour", "program {} [ call writelm{\"x\"}; ];\n");
 

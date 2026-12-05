@@ -34,10 +34,13 @@
 //! moves`), and clones it, which for `Text` only counts one more reference, where something
 //! does.
 //!
-//! Operations. Each operator on Integer or Text is a runtime function, which takes Integers by
-//! value and Texts by reference, as `const` parameters are passed, and returns its result. A
-//! unary `+` is its operand, and a unary `-` applied to an integer literal is a negative
-//! literal, which is how the smallest Integer is written.
+//! Operations. Each arithmetic operator on Integer or Text is a runtime function, which takes
+//! Integers by value and Texts by reference, as `const` parameters are passed, and returns its
+//! result. A unary `+` is its operand, and a unary `-` applied to an integer literal is a
+//! negative literal, which is how the smallest Integer is written. A comparison is Rust's
+//! comparison of the two operands, held the same way, and `and`, `or`, and `not` are Rust's
+//! `&&`, `||`, and `!`, which evaluate the right operand only when the left doesn't decide.
+//! `a implies b` is `!a || b`, which does the same.
 //!
 //! The input must have passed the checker without problems, and everything the checker accepts
 //! can be translated. So anything missing from the checker's results, such as a call that
@@ -109,7 +112,7 @@ pub fn generate(checked: &Checked, source: &str) -> Result<String, InternalError
     // checker's business, so Rust's warnings about them would only be noise.
     out.push_str(
         "#![allow(dead_code, non_camel_case_types, non_snake_case, uncommon_codepoints)]\n\
-         #![allow(unused_assignments, unused_mut, unused_variables)]\n\n",
+         #![allow(unused_assignments, unused_mut, unused_parens, unused_variables)]\n\n",
     );
 
     let program = checked.program.items.iter().find_map(|item| match item {
@@ -422,7 +425,9 @@ impl<'c> Generator<'c> {
     fn value(&self, scope: &Scope, value: &Expression, ty: &str) -> Result<String, InternalError> {
         let name = match value {
             Expression::Name(name) => name,
-            Expression::Integer { .. } | Expression::Text { .. } => return literal(value),
+            Expression::Integer { .. } | Expression::Text { .. } | Expression::Boolean { .. } => {
+                return literal(value);
+            }
             Expression::Unary { .. } | Expression::Binary { .. } => {
                 return self.operation(scope, value);
             }
@@ -459,8 +464,12 @@ impl<'c> Generator<'c> {
                     (Held::Owned, false) => format!("&{variable}"),
                 })
             }
-            Expression::Integer { .. } | Expression::Text { .. } if is_copy(ty) => literal(value),
-            Expression::Integer { .. } | Expression::Text { .. } => {
+            Expression::Integer { .. } | Expression::Text { .. } | Expression::Boolean { .. }
+                if is_copy(ty) =>
+            {
+                literal(value)
+            }
+            Expression::Integer { .. } | Expression::Text { .. } | Expression::Boolean { .. } => {
                 Ok(format!("&{}", literal(value)?))
             }
             Expression::Unary { .. } | Expression::Binary { .. } if is_copy(ty) => {
@@ -502,18 +511,50 @@ impl<'c> Generator<'c> {
                 "::detour_runtime::negate({})",
                 self.argument(scope, operand, "Integer")?
             )),
+            Expression::Unary {
+                operator: UnaryOperator::Not,
+                operand,
+                ..
+            } => Ok(format!("(!{})", self.argument(scope, operand, "Boolean")?)),
             Expression::Binary {
                 operator,
                 left,
                 right,
                 ..
             } => {
-                let (function, ty) = binary(*operator);
-                Ok(format!(
-                    "{function}({}, {})",
-                    self.argument(scope, left, ty)?,
-                    self.argument(scope, right, ty)?
-                ))
+                if let Some(rust) = comparison(*operator) {
+                    // Both operands have the same type, which the operator doesn't fix.
+                    let Some(ty) = self.checked.expression_type(&left.span()) else {
+                        return internal("an operand of a comparison has no type");
+                    };
+                    return Ok(format!(
+                        "({} {rust} {})",
+                        self.argument(scope, left, &ty)?,
+                        self.argument(scope, right, &ty)?
+                    ));
+                }
+
+                if *operator == BinaryOperator::Implies {
+                    return Ok(format!(
+                        "(!{} || {})",
+                        self.argument(scope, left, "Boolean")?,
+                        self.argument(scope, right, "Boolean")?
+                    ));
+                }
+
+                let (function, ty) = binary(*operator)?;
+                match function {
+                    Binary::Function(function) => Ok(format!(
+                        "{function}({}, {})",
+                        self.argument(scope, left, ty)?,
+                        self.argument(scope, right, ty)?
+                    )),
+                    Binary::Infix(rust) => Ok(format!(
+                        "({} {rust} {})",
+                        self.argument(scope, left, ty)?,
+                        self.argument(scope, right, ty)?
+                    )),
+                }
             }
             _ => internal("not an operation"),
         }
@@ -603,19 +644,51 @@ fn literal(literal: &Expression) -> Result<String, InternalError> {
             Ok(value) => Ok(format!("{value}_i64")),
             Err(_) => internal(format!("`{digits}` doesn't fit in an Integer")),
         },
+        Expression::Boolean { value, .. } => Ok(value.to_string()),
         _ => internal("not a literal"),
     }
 }
 
-/// The runtime function behind a binary operator, and the Detour type of its operands.
-fn binary(operator: BinaryOperator) -> (&'static str, &'static str) {
+/// How a binary operator other than a comparison is written in Rust.
+enum Binary {
+    /// A call to this runtime function.
+    Function(&'static str),
+    /// This Rust operator, between the operands.
+    Infix(&'static str),
+}
+
+/// How a binary operator other than a comparison is written in Rust, and the Detour type of
+/// its operands.
+fn binary(operator: BinaryOperator) -> Result<(Binary, &'static str), InternalError> {
+    let function = |name| Binary::Function(name);
+    Ok(match operator {
+        BinaryOperator::Add => (function("::detour_runtime::add"), "Integer"),
+        BinaryOperator::Subtract => (function("::detour_runtime::subtract"), "Integer"),
+        BinaryOperator::Multiply => (function("::detour_runtime::multiply"), "Integer"),
+        BinaryOperator::Divide => (function("::detour_runtime::divide"), "Integer"),
+        BinaryOperator::Modulo => (function("::detour_runtime::modulo"), "Integer"),
+        BinaryOperator::Concatenate => (function("::detour_runtime::concatenate"), "Text"),
+        BinaryOperator::And => (Binary::Infix("&&"), "Boolean"),
+        BinaryOperator::Or => (Binary::Infix("||"), "Boolean"),
+        _ => {
+            return internal(format!(
+                "`{}` isn't written as a function or an infix operator",
+                operator.symbol()
+            ));
+        }
+    })
+}
+
+/// The Rust operator for a comparison, for a comparison.
+fn comparison(operator: BinaryOperator) -> Option<&'static str> {
     match operator {
-        BinaryOperator::Add => ("::detour_runtime::add", "Integer"),
-        BinaryOperator::Subtract => ("::detour_runtime::subtract", "Integer"),
-        BinaryOperator::Multiply => ("::detour_runtime::multiply", "Integer"),
-        BinaryOperator::Divide => ("::detour_runtime::divide", "Integer"),
-        BinaryOperator::Modulo => ("::detour_runtime::modulo", "Integer"),
-        BinaryOperator::Concatenate => ("::detour_runtime::concatenate", "Text"),
+        BinaryOperator::Equal => Some("=="),
+        BinaryOperator::NotEqual => Some("!="),
+        BinaryOperator::Less => Some("<"),
+        BinaryOperator::LessOrEqual => Some("<="),
+        BinaryOperator::Greater => Some(">"),
+        BinaryOperator::GreaterOrEqual => Some(">="),
+        _ => None,
     }
 }
 
@@ -675,7 +748,7 @@ mod tests {
 // source instead.
 
 #![allow(dead_code, non_camel_case_types, non_snake_case, uncommon_codepoints)]
-#![allow(unused_assignments, unused_mut, unused_variables)]
+#![allow(unused_assignments, unused_mut, unused_parens, unused_variables)]
 
 fn main() -> ::std::process::ExitCode {
     ::detour_runtime::run(|_| program::__program())
@@ -805,6 +878,25 @@ mod program {
              &::detour_runtime::Text::literal(\"z\")));"
         ));
         assert!(rust.contains("*exit_code = ::detour_runtime::negate(b);"));
+    }
+
+    #[test]
+    fn booleans() {
+        let rust = generated(
+            r#"program {} [
+                   var n := 2;
+                   var t := "a";
+                   var b := n < 3 and not (t = "b") or false;
+                   const c = b <> true;
+                   const d = c implies n = 2;
+               ];"#,
+        );
+        assert!(rust.contains("let d: ::core::primitive::bool = (!c || (n == 2_i64));"));
+        assert!(rust.contains(
+            "let mut b: ::core::primitive::bool = (((n < 3_i64) && \
+             (!(&t == &::detour_runtime::Text::literal(\"b\")))) || false);"
+        ));
+        assert!(rust.contains("let c: ::core::primitive::bool = (b != true);"));
     }
 
     #[test]

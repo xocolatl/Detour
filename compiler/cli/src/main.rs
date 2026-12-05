@@ -7,7 +7,7 @@
 //! ```
 //!
 //! Building checks the program, generates a Rust crate for it (see `detour-codegen`) in a cache
-//! directory, and builds that crate with Cargo. Every program shares one Cargo target directory
+//! directory, and builds that crate with Cargo, whose output is shown only if the build fails. Every program shares one Cargo target directory
 //! in the cache, so the runtime is compiled once per build profile rather than once per
 //! program. Builds are debug builds unless `--release` asks for an optimized one.
 //!
@@ -193,13 +193,16 @@ fn build(options: &Options) -> Result<PathBuf, Failure> {
     if options.release {
         cargo.arg("--release");
     }
-    let status = cargo
-        .status()
+    // The generated crate is the compiler's own business, so what Cargo and the Rust compiler
+    // have to say about it is shown only if it doesn't build, which is a bug in the compiler.
+    let built = cargo
+        .output()
         .map_err(|e| format!("couldn't run Cargo: {e}"))?;
-    if !status.success() {
+    if !built.status.success() {
         return Err(format!(
-            "the generated Rust didn't build, which is a bug in the compiler; it is in {}",
-            crate_directory.display()
+            "the generated Rust didn't build, which is a bug in the compiler; it is in {}\n{}",
+            crate_directory.display(),
+            String::from_utf8_lossy(&built.stderr).trim_end()
         )
         .into());
     }

@@ -23,7 +23,7 @@ mod facts;
 mod rules;
 
 use detour_algebra::{Attribute, Relation, Type, Value};
-use detour_syntax::ast::File;
+use detour_syntax::ast::{File, Span};
 use detour_syntax::parser::{Diagnostic, parse};
 
 use crate::facts::Facts;
@@ -56,6 +56,9 @@ pub struct Checked {
     /// than copied, since nothing needs them afterwards. `expression` is the byte position of
     /// the variable's name where it is read.
     pub moves: Relation,
+    /// `{start, end, type}`: the type of every expression whose type is known, by the byte
+    /// range of its text in the program. No two expressions have the same range.
+    pub types: Relation,
     /// The prelude's syntax tree.
     pub prelude: File,
     /// The program's syntax tree, as far as it parsed. It is empty when the prelude is checked
@@ -102,6 +105,27 @@ impl Checked {
     /// The type of the local variable whose name is at `position` in its declaration.
     pub fn local_type(&self, position: usize) -> Option<String> {
         let found = self.locals.and(&at("local", position)).ok()?;
+        let tuple = found.tuples().first()?;
+        match &tuple[found.position("type")?] {
+            Value::Text(ty) => Some(ty.to_string()),
+            _ => None,
+        }
+    }
+
+    /// The type of the expression whose text is the byte range `span` of the program.
+    pub fn expression_type(&self, span: &Span) -> Option<String> {
+        let at = Relation::new(
+            vec![
+                Attribute::new("start", Type::Integer),
+                Attribute::new("end", Type::Integer),
+            ],
+            [vec![
+                Value::from(span.start as i64),
+                Value::from(span.end as i64),
+            ]],
+        )
+        .ok()?;
+        let found = self.types.and(&at).ok()?;
         let tuple = found.tuples().first()?;
         match &tuple[found.position("type")?] {
             Value::Text(ty) => Some(ty.to_string()),
@@ -172,7 +196,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
     // relation it works on is one it built. Such a failure is reported rather than allowed to
     // bring down the editor, and nothing is taken to have resolved.
     let gathered = Facts::gather(&prelude, program.as_ref()).and_then(|f| rules::apply(&f));
-    let (calls, arguments, locals, moves) = match gathered {
+    let (calls, arguments, locals, moves, types) = match gathered {
         Ok(outcome) => {
             diagnostics.extend(outcome.diagnostics);
             (
@@ -180,6 +204,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
                 outcome.arguments,
                 outcome.locals,
                 outcome.moves,
+                outcome.types,
             )
         }
         Err(error) => {
@@ -196,6 +221,11 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
                 empty(&[("argument", Type::Integer), ("parameter", Type::Text)]),
                 empty(&[("local", Type::Integer), ("type", Type::Text)]),
                 empty(&[("expression", Type::Integer)]),
+                empty(&[
+                    ("start", Type::Integer),
+                    ("end", Type::Integer),
+                    ("type", Type::Text),
+                ]),
             )
         }
     };
@@ -211,6 +241,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
         arguments,
         locals,
         moves,
+        types,
         prelude,
         program: program.unwrap_or_default(),
     }

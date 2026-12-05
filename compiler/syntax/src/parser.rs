@@ -14,7 +14,9 @@
 //!
 //! Names are compared after Unicode normalization to NFC, so the parser stores each name in
 //! that form. Names starting with `__` are reserved for the compiler and the runtime, and a
-//! lone `_` is reserved too; both are reported wherever a name is expected.
+//! lone `_`, `true`, and `false` are reserved too; all are reported wherever a name is
+//! expected. `true` and `false` are the Boolean literals, the only words that are keywords
+//! everywhere.
 //!
 //! As it goes, the parser records how each word it understands should be highlighted, since it
 //! is the only part of the compiler that knows what role a word plays. Comments and literals
@@ -228,8 +230,8 @@ impl<'s> Parser<'s> {
     /// isn't a name at all. Both are reported, but the name is still used, so that one mistake
     /// doesn't cause others further on.
     fn name_text(&mut self, text: &str, span: &Span) -> String {
-        if text == "_" {
-            self.error(span.clone(), "`_` can't be used as a name".to_owned());
+        if matches!(text, "_" | "true" | "false") {
+            self.error(span.clone(), format!("`{text}` can't be used as a name"));
         } else if text.starts_with("__") {
             let message = "names starting with `__` are reserved for the compiler".to_owned();
             self.error(span.clone(), message);
@@ -605,17 +607,140 @@ impl<'s> Parser<'s> {
 
     /// An expression, with its operators applied by precedence, from tightest to loosest:
     ///
-    /// | operators            | associativity |
-    /// |----------------------|---------------|
-    /// | unary `+` and `-`    | right         |
-    /// | `*`, `div`, `mod`    | left          |
-    /// | `+`, `-`             | left          |
-    /// | `||`                 | left          |
+    /// | operators                                   | associativity |
+    /// |---------------------------------------------|---------------|
+    /// | unary `+` and `-`                           | right         |
+    /// | `*`, `div`, `mod`                           | left          |
+    /// | `+`, `-`                                    | left          |
+    /// | `||`                                        | left          |
+    /// | `=`, `<>`, `<`, `<=`, `>`, `>=`             | none          |
+    /// | `not`                                       | right         |
+    /// | `and`                                       | left          |
+    /// | `or`                                        | left          |
+    /// | `implies`                                   | none          |
+    ///
+    /// A comparison takes no other comparison as an operand without parentheses, since
+    /// `a < b < c` would compare a Boolean with `c`, and an implication takes no other
+    /// implication, since readers group `a implies b implies c` in different ways.
     fn expression(&mut self) -> Option<Expression> {
-        self.binary(0)
+        let left = self.logical(&[BinaryOperator::Or])?;
+        let Some(operator) = self.binary_operator(&[BinaryOperator::Implies]) else {
+            return Some(left);
+        };
+        let right = self.logical(&[BinaryOperator::Or])?;
+
+        if self.word_at(0) == Some("implies") {
+            let span = self.here();
+            self.error(
+                span,
+                "`implies` doesn't chain; add parentheses, as in `a implies (b implies c)`"
+                    .to_owned(),
+            );
+            return None;
+        }
+
+        Some(Expression::Binary {
+            operator,
+            span: left.span().start..right.span().end,
+            left: Box::new(left),
+            right: Box::new(right),
+        })
     }
 
-    /// The operators at each level of precedence, loosest first.
+    /// The `or` operations, made of `and` operations, or the `and` operations, made of
+    /// negations: `operators` is `or` or `and`.
+    fn logical(&mut self, operators: &[BinaryOperator]) -> Option<Expression> {
+        let operand = |parser: &mut Self| match operators {
+            [BinaryOperator::Or] => parser.logical(&[BinaryOperator::And]),
+            _ => parser.negation(),
+        };
+
+        let mut left = operand(self)?;
+        while let Some(operator) = self.binary_operator(operators) {
+            let right = operand(self)?;
+            let span = left.span().start..right.span().end;
+            left = Expression::Binary {
+                operator,
+                left: Box::new(left),
+                right: Box::new(right),
+                span,
+            };
+        }
+
+        Some(left)
+    }
+
+    /// `not operand`, or a comparison. `not` is the operator only where an operand follows it,
+    /// so that it can still be a name: in `not < 3`, it is the variable `not`.
+    fn negation(&mut self) -> Option<Expression> {
+        if self.word_at(0) != Some("not") || !self.operand_follows() {
+            return self.comparison();
+        }
+        let start = self.keyword().start;
+        let operand = self.negation()?;
+
+        Some(Expression::Unary {
+            operator: UnaryOperator::Not,
+            span: start..operand.span().end,
+            operand: Box::new(operand),
+        })
+    }
+
+    /// Whether the token after the current one can begin an operand.
+    fn operand_follows(&self) -> bool {
+        match self.tokens.get(self.pos + 1) {
+            Some(token) => match token.kind {
+                TokenKind::Word
+                | TokenKind::Integer
+                | TokenKind::Approximate
+                | TokenKind::Text
+                | TokenKind::UnterminatedText => true,
+                TokenKind::Symbol => matches!(self.text(token), "(" | "+" | "-"),
+                _ => false,
+            },
+            None => false,
+        }
+    }
+
+    /// The comparisons, which don't chain.
+    const COMPARISONS: [BinaryOperator; 6] = [
+        BinaryOperator::Equal,
+        BinaryOperator::NotEqual,
+        BinaryOperator::Less,
+        BinaryOperator::LessOrEqual,
+        BinaryOperator::Greater,
+        BinaryOperator::GreaterOrEqual,
+    ];
+
+    /// A comparison of two operands, or just one operand.
+    fn comparison(&mut self) -> Option<Expression> {
+        let left = self.binary(0)?;
+        let Some(operator) = self.binary_operator(&Self::COMPARISONS) else {
+            return Some(left);
+        };
+        let right = self.binary(0)?;
+
+        if self.peek().is_some_and(|token| {
+            let text = self.text(token);
+            Self::COMPARISONS.iter().any(|c| c.symbol() == text)
+        }) {
+            let span = self.here();
+            self.error(
+                span,
+                "comparisons don't chain; join them with `and`, as in `a < b and b < c`".to_owned(),
+            );
+            return None;
+        }
+
+        Some(Expression::Binary {
+            operator,
+            span: left.span().start..right.span().end,
+            left: Box::new(left),
+            right: Box::new(right),
+        })
+    }
+
+    /// The operators below the comparisons at each level of precedence, loosest first.
     const LEVELS: [&'static [BinaryOperator]; 3] = [
         &[BinaryOperator::Concatenate],
         &[BinaryOperator::Add, BinaryOperator::Subtract],
@@ -719,6 +844,11 @@ impl<'s> Parser<'s> {
             TokenKind::Word if self.symbol_at(1, "{") => {
                 self.unsupported(span, "function calls and selectors");
                 None
+            }
+            TokenKind::Word if matches!(&self.src[span.clone()], "true" | "false") => {
+                let value = &self.src[span.clone()] == "true";
+                self.keyword();
+                Some(Expression::Boolean { value, span })
             }
             TokenKind::Word => {
                 let src = self.src;
@@ -1128,7 +1258,13 @@ mod tests {
             match expression {
                 Expression::Integer { digits, .. } => digits.clone(),
                 Expression::Text { value, .. } => format!("{value:?}"),
+                Expression::Boolean { value, .. } => value.to_string(),
                 Expression::Name(name) => name.text.clone(),
+                Expression::Unary {
+                    operator: UnaryOperator::Not,
+                    operand,
+                    ..
+                } => format!("(not {})", show(operand)),
                 Expression::Unary {
                     operator, operand, ..
                 } => format!("({}{})", operator.symbol(), show(operand)),
@@ -1178,6 +1314,73 @@ mod tests {
             panic!("expected an assignment");
         };
         assert_eq!(&src[assignment.value.span()], "1 + (2 * 3");
+    }
+
+    #[test]
+    fn booleans_group_by_precedence() {
+        assert_eq!(grouped("a or b and not c"), "(a or (b and (not c)))");
+        assert_eq!(grouped("not a = b"), "(not (a = b))");
+        assert_eq!(
+            grouped("x + 1 < y * 2 and s || t <> u"),
+            "(((x + 1) < (y * 2)) and ((s || t) <> u))"
+        );
+        assert_eq!(grouped("true or false"), "(true or false)");
+        assert_eq!(grouped("(a < b) = c"), "((a < b) = c)");
+
+        // `not` is the operator only where an operand follows it.
+        assert_eq!(grouped("not not a"), "(not (not a))");
+        assert_eq!(grouped("not < 3"), "(not < 3)");
+        assert_eq!(grouped("and and or or or"), "((and and or) or or)");
+
+        // `implies` is the loosest of all.
+        assert_eq!(
+            grouped("a or b implies c and not d"),
+            "((a or b) implies (c and (not d)))"
+        );
+        assert_eq!(
+            grouped("(a implies b) implies c"),
+            "((a implies b) implies c)"
+        );
+    }
+
+    #[test]
+    fn implications_dont_chain() {
+        assert_eq!(
+            problems("procedure p{} [ x := a implies b implies c; ];"),
+            [problem(
+                "`implies` doesn't chain; add parentheses, as in `a implies (b implies c)`",
+                "implies"
+            )]
+        );
+    }
+
+    #[test]
+    fn comparisons_dont_chain() {
+        assert_eq!(
+            problems("procedure p{} [ x := a < b < c; ];"),
+            [problem(
+                "comparisons don't chain; join them with `and`, as in `a < b and b < c`",
+                "<"
+            )]
+        );
+    }
+
+    #[test]
+    fn true_and_false_are_reserved() {
+        assert_eq!(
+            problems("procedure p{true: Integer} [ var false: Text; ];"),
+            [
+                problem("`true` can't be used as a name", "true"),
+                problem("`false` can't be used as a name", "false"),
+            ]
+        );
+        let src = "procedure p{} [ x := true; ];";
+        let classes: Vec<(&str, Highlight)> = parse(src)
+            .highlights
+            .into_iter()
+            .map(|(span, class)| (&src[span], class))
+            .collect();
+        assert!(classes.contains(&("true", Highlight::Keyword)));
     }
 
     #[test]

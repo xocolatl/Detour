@@ -60,6 +60,8 @@ pub(crate) struct Outcome {
     pub locals: Relation,
     /// `{expression}`, as described for [`crate::Checked::moves`].
     pub moves: Relation,
+    /// `{start, end, type}`, as described for [`crate::Checked::types`].
+    pub types: Relation,
 }
 
 pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
@@ -92,12 +94,18 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
         .project(&["start"])?
         .rename("start", "expression")?;
 
+    let types = v
+        .expression_types
+        .and(&f.expression_spans)?
+        .project(&["start", "end", "type"])?;
+
     Ok(Outcome {
         diagnostics: found,
         calls,
         arguments,
         locals,
         moves,
+        types,
     })
 }
 
@@ -275,11 +283,12 @@ fn literals(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Operands of a type their operator doesn't take.
+/// Operands of types their operator doesn't take.
 ///
-/// The operators the language has so far each have one signature, so an operand of another
-/// type than its role's is wrong whatever the other operands are. The comparisons, which have
-/// several, aren't in the language yet.
+/// For an operator with one signature, each operand of another type than its role's is wrong,
+/// whatever the other operands are. An operator with several signatures, such as `=`, takes its
+/// operands if they all fit one signature together; if they fit none, the operation is wrong
+/// as a whole.
 fn operations(
     f: &Facts,
     v: &Variables,
@@ -292,11 +301,13 @@ fn operations(
         "signature",
         &["operator", "arity"],
     )?;
-    let wrong_type = f
+    let operand_types = f
         .operands
+        .and(&v.expression_types.rename("expression", "operand")?)?;
+
+    let wrong_type = operand_types
         .and(&f.operations)?
         .and(&roles.and_not(&overloaded)?.rename("type", "operand_type")?)?
-        .and(&v.expression_types.rename("expression", "operand")?)?
         .and_relconst(&Relconst::not_equal("type", "operand_type"))?
         .project(&["operand", "operator", "operand_type", "type"])?
         .rename("operand", "expression")?;
@@ -306,6 +317,40 @@ fn operations(
             row.text("operator"),
             row.text("operand_type"),
             row.text("type")
+        )
+    });
+
+    // The signatures each operand rules out, and the operations that every signature of their
+    // operator is ruled out for.
+    let ruled_out = operand_types
+        .and(&f.operations)?
+        .and(&roles.rename("type", "operand_type")?)?
+        .and_relconst(&Relconst::not_equal("type", "operand_type"))?
+        .project(&["expression", "signature"])?;
+    let overloaded_operations = f.operations.and(&overloaded)?;
+    let fitting = overloaded_operations
+        .and(&roles.project(&["operator", "arity", "signature"])?)?
+        .project(&["expression", "signature"])?
+        .and_not(&ruled_out)?;
+    let unfit = overloaded_operations.and_not(&fitting.project(&["expression"])?)?;
+
+    // Each is described by the types of its two operands.
+    let side = |role: &str, name: &str| -> Result<Relation, Error> {
+        operand_types
+            .and(&constant("role", role))?
+            .project(&["expression", "type"])?
+            .rename("type", name)
+    };
+    let described = unfit
+        .and(&side("left", "left_type")?)?
+        .and(&side("right", "right_type")?)?
+        .and(&f.expression_spans)?;
+    report(found, &described, |row| {
+        format!(
+            "`{}` doesn't take `{}` and `{}`",
+            row.text("operator"),
+            row.text("left_type"),
+            row.text("right_type")
         )
     });
 

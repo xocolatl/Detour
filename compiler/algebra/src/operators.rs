@@ -20,7 +20,8 @@
 //! through the typed functions at the end of this module, such as [`plus`].
 //!
 //! Comparisons have no `result` role: their value as a condition is whether a pair of values is
-//! in the relation at all.
+//! in the relation at all. That value is a Boolean, and `not`, `and`, and `or` are operators on
+//! Booleans like the others.
 
 use crate::{Text, Type, Value};
 
@@ -46,10 +47,15 @@ pub enum Operator {
     Modulo,
     /// `||`.
     Concatenate,
+    Not,
+    And,
+    Or,
+    /// `implies`: `a implies b` is `not a or b`.
+    Implies,
 }
 
 impl Operator {
-    pub const ALL: [Operator; 14] = [
+    pub const ALL: [Operator; 18] = [
         Operator::Equal,
         Operator::NotEqual,
         Operator::Less,
@@ -64,6 +70,10 @@ impl Operator {
         Operator::Divide,
         Operator::Modulo,
         Operator::Concatenate,
+        Operator::Not,
+        Operator::And,
+        Operator::Or,
+        Operator::Implies,
     ];
 
     /// How the operator is written in Detour. A unary and a binary operator can share a symbol;
@@ -82,6 +92,10 @@ impl Operator {
             Operator::Divide => "div",
             Operator::Modulo => "mod",
             Operator::Concatenate => "||",
+            Operator::Not => "not",
+            Operator::And => "and",
+            Operator::Or => "or",
+            Operator::Implies => "implies",
         }
     }
 
@@ -94,13 +108,16 @@ impl Operator {
             | Operator::LessOrEqual
             | Operator::Greater
             | Operator::GreaterOrEqual => &["left", "right"],
-            Operator::Identity | Operator::Negate => &["operand", "result"],
+            Operator::Identity | Operator::Negate | Operator::Not => &["operand", "result"],
             Operator::Plus
             | Operator::Minus
             | Operator::Times
             | Operator::Divide
             | Operator::Modulo
-            | Operator::Concatenate => &["left", "right", "result"],
+            | Operator::Concatenate
+            | Operator::And
+            | Operator::Or
+            | Operator::Implies => &["left", "right", "result"],
         }
     }
 
@@ -123,6 +140,8 @@ impl Operator {
             | Operator::Divide
             | Operator::Modulo => &[&[Integer, Integer, Integer]],
             Operator::Concatenate => &[&[Text, Text, Text]],
+            Operator::Not => &[&[Boolean, Boolean]],
+            Operator::And | Operator::Or | Operator::Implies => &[&[Boolean, Boolean, Boolean]],
         }
     }
 
@@ -130,8 +149,11 @@ impl Operator {
     /// values determine the values of all the other roles.
     pub fn keys(self) -> &'static [&'static [usize]] {
         match self {
-            // Equal values determine each other, and so do an Integer and its negation.
-            Operator::Equal | Operator::Identity | Operator::Negate => &[&[0], &[1]],
+            // Equal values determine each other, and so do an Integer and its negation, and a
+            // Boolean and its negation.
+            Operator::Equal | Operator::Identity | Operator::Negate | Operator::Not => {
+                &[&[0], &[1]]
+            }
             Operator::NotEqual
             | Operator::Less
             | Operator::LessOrEqual
@@ -142,8 +164,14 @@ impl Operator {
             Operator::Plus | Operator::Minus | Operator::Concatenate => {
                 &[&[0, 1], &[0, 2], &[1, 2]]
             }
-            // `0 * x`, `x div 2`, and `x mod 2` give the same result for many `x`.
-            Operator::Times | Operator::Divide | Operator::Modulo => &[&[0, 1]],
+            // `0 * x`, `x div 2`, and `x mod 2` give the same result for many `x`, and so do
+            // `false and x`, `true or x`, and `false implies x`.
+            Operator::Times
+            | Operator::Divide
+            | Operator::Modulo
+            | Operator::And
+            | Operator::Or
+            | Operator::Implies => &[&[0, 1]],
         }
     }
 
@@ -167,7 +195,7 @@ impl Operator {
     /// `key` must be one of [`Operator::keys`], and the values must have the types of one of
     /// the operator's signatures.
     pub fn evaluate(self, key: &[usize], known: &[&Value], out: &mut Vec<Value>) -> bool {
-        use Value::{Integer as I, Text as T};
+        use Value::{Boolean as B, Integer as I, Text as T};
 
         let found = match (self, key, known) {
             // Comparisons with both values known add nothing; the pair is in the relation or
@@ -196,6 +224,11 @@ impl Operator {
                 whole.strip_suffix(r.as_str()).map(|rest| T(rest.into()))
             }
 
+            (Operator::Not, [_], [B(x)]) => Some(B(!x)),
+            (Operator::And, [0, 1], [B(l), B(r)]) => Some(B(*l && *r)),
+            (Operator::Or, [0, 1], [B(l), B(r)]) => Some(B(*l || *r)),
+            (Operator::Implies, [0, 1], [B(l), B(r)]) => Some(B(!l || *r)),
+
             _ => unreachable!("{self:?} evaluated from {key:?} with {known:?}"),
         };
 
@@ -211,7 +244,7 @@ impl Operator {
     /// Whether the relation has the tuple with these values, one for each role, in role order.
     /// The values must have the types of one of the operator's signatures.
     pub fn contains(self, values: &[&Value]) -> bool {
-        use Value::{Integer as I, Text as T};
+        use Value::{Boolean as B, Integer as I, Text as T};
 
         match (self, values) {
             (_, [x, y]) if self.complement().is_some() => self.compares(x, y),
@@ -228,6 +261,10 @@ impl Operator {
                     && whole.starts_with(l.as_str())
                     && whole.ends_with(r.as_str())
             }
+            (Operator::Not, [B(x), B(y)]) => x != y,
+            (Operator::And, [B(l), B(r), B(result)]) => *result == (*l && *r),
+            (Operator::Or, [B(l), B(r), B(result)]) => *result == (*l || *r),
+            (Operator::Implies, [B(l), B(r), B(result)]) => *result == (!l || *r),
             _ => unreachable!("{self:?} tested with {values:?}"),
         }
     }
