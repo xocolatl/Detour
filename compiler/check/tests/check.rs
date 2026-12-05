@@ -473,6 +473,132 @@ fn a_program_overloads_an_operators_function_only_for_its_own_types() {
 }
 
 #[test]
+fn relations_are_values() {
+    // A relation type's text puts its attributes in the order of their names, so a literal's
+    // inferred type is the same type as a heading written in another order.
+    let src = in_program(
+        r#"const people = Relation{ {name: "Ann", age: 3}, {name: "Bo", age: 5} };
+           var same: Relation {age: Integer, name: Text} := people;
+           var none := Relation {name: Text} {};
+           var dee := Relation{ {} };
+           var dum := Relation {} {};
+           var n := count{people} + count{none} + count{dee} + count{dum};"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        ("people =", "Relation {age: Integer, name: Text}"),
+        ("none :=", "Relation {name: Text}"),
+        ("dee :=", "Boolean"),
+        ("dum :=", "Boolean"),
+        ("n :=", "Integer"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    // The relations with no attributes are the Booleans: `Relation {}` is Boolean, so its
+    // literals are conditions, and `count` takes a Boolean like any relation.
+    let src = in_program(
+        "var b: Boolean := Relation{ {} };
+         var r: Relation {} := false;
+         var n := count{true} + count{b};
+         if Relation {} {} or r then [ n := 0; ];",
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    assert_eq!(
+        checked.local_type(position(&src, "r:", 0)).as_deref(),
+        Some("Boolean")
+    );
+
+    // Relations pass to parameters and come back as results like any other value.
+    let src = format!(
+        "{PROGRAM}function same{{r: Relation {{a: Integer}}}} -> Relation {{a: Integer}} [ r ];"
+    );
+    assert_eq!(problems(&src), []);
+    assert_eq!(
+        problems(&in_program("var n := count{1};")),
+        [problem(
+            "`relation` takes `Relation`, but this argument is `Integer`",
+            "1"
+        )]
+    );
+}
+
+#[test]
+fn a_relation_literals_tuples_agree() {
+    // Every tuple has the literal's attributes: its heading's, or all its tuples' together.
+    assert_eq!(
+        problems(&in_program("const r = Relation{ {a: 1, b: 2}, {a: 3} };")),
+        [problem("this tuple has no `b`", "{a: 3}")]
+    );
+    assert_eq!(
+        problems(&in_program(
+            "const r = Relation {a: Integer} { {a: 1, b: 2} };"
+        )),
+        [problem("the heading has no `b`", "b")]
+    );
+    assert_eq!(
+        problems(&in_program(
+            "const r = Relation {a: Integer, b: Text} { {a: 1} };"
+        )),
+        [problem("this tuple has no `b`", "{a: 1}")]
+    );
+
+    // An attribute's values have the heading's type, or else agree on one.
+    assert_eq!(
+        problems(&in_program(
+            r#"const r = Relation {a: Integer} { {a: "x"} };"#
+        )),
+        [problem(
+            "`a` takes `Integer`, but this value is `Text`",
+            "\"x\""
+        )]
+    );
+    let src = in_program(r#"const r = Relation{ {a: 1}, {a: "x"} };"#);
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`a` is `Integer` in some tuples and `Text` in others",
+            r#"Relation{ {a: 1}, {a: "x"} }"#
+        )]
+    );
+
+    // A value can't be a relation yet.
+    let src = in_program("const r = Relation{ {a: 1} }; const s = Relation{ {r} };");
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "relation-valued attributes aren't supported yet",
+            "r"
+        )]
+    );
+}
+
+#[test]
+fn only_the_prelude_takes_any_relation() {
+    let src = format!("{PROGRAM}procedure p{{r: Relation}} [ ];");
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`Relation` alone, any relation type, is for the prelude's built-ins; give a \
+             heading, as in `Relation {name: Text}`",
+            "Relation"
+        )]
+    );
+    assert_eq!(
+        problems(&format!(
+            "{PROGRAM}procedure p{{r: Relation {{a: Nope}}}} [ ];"
+        )),
+        [problem("there is no type named `Nope`", "Nope")]
+    );
+}
+
+#[test]
 fn variables_must_be_in_scope() {
     assert_eq!(
         problems(&in_program("call writeln{x};")),

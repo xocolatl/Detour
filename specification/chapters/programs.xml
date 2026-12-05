@@ -63,7 +63,7 @@
 
     <grammar>
       <production name="heading"><t>{</t> ( <nt>parameter</nt> ( <t>,</t> <nt>parameter</nt> )* <t>,</t>? )? <t>}</t></production>
-      <production name="parameter"><nt>mode</nt>? <nt>name</nt> <t>:</t> <nt>type-name</nt></production>
+      <production name="parameter"><nt>mode</nt>? <nt>name</nt> <t>:</t> <nt>type</nt></production>
       <production name="mode"><t>const</t> | <t>var</t> | <t>out</t></production>
     </grammar>
 
@@ -136,7 +136,7 @@ procedure increment{var count: Integer} [
     <title>Function declarations</title>
 
     <grammar>
-      <production name="function-declaration"><t>function</t> <nt>name</nt> <nt>heading</nt> <t>-></t> <nt>type-name</nt> <nt>function-body</nt>? <t>;</t></production>
+      <production name="function-declaration"><t>function</t> <nt>name</nt> <nt>heading</nt> <t>-></t> <nt>type</nt> <nt>function-body</nt>? <t>;</t></production>
       <production name="function-body"><t>[</t> <nt>statement</nt>* <nt>expression</nt> <t>]</t></production>
     </grammar>
 

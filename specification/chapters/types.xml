@@ -2,19 +2,23 @@
 <chapter id="types">
   <title>Types and values</title>
 
-  <p>A <term>type</term> is a named set of values. Every variable, constant, parameter, and
+  <p>A <term>type</term> is a set of values: a type declared by name, or a relation type, which
+  is written out (see <ref to="relation-types"/>). Every variable, constant, parameter, and
   expression has a type, which the program's text determines before it runs: a variable only
   ever holds values of its type, and an expression only ever denotes values of its type. The
   types so far have no values in common.</p>
+
+  <grammar>
+    <production name="type"><nt>type-name</nt> | <nt>relation-type</nt></production>
+  </grammar>
 
   <p>A value is never converted to another type to fit where it is used. An operator takes only
   operands of the types it is defined for, and a parameter only arguments of its own type, so
   <code>1 + 2e0</code> is an error, and so is passing an Integer where a Text is wanted.</p>
 
   <p>Two values are equal when they are the same value, and only then: no operator can tell
-  equal values apart. The comparison <code>=</code> takes two values of the same type, of any
-  type, and is <code>true</code> exactly when they are equal (see
-  <ref to="boolean-operations"/>).</p>
+  equal values apart. The comparison <code>=</code> takes two values of the same built-in type,
+  and is <code>true</code> exactly when they are equal (see <ref to="boolean-operations"/>).</p>
 
   <section id="built-in-types">
     <title>Built-in types</title>
@@ -30,7 +34,7 @@
       <row>
         <cell>Boolean</cell>
         <cell><code>true</code> and <code>false</code>, the two relations with no
-        attributes</cell>
+        attributes (see <ref to="relation-types"/>)</cell>
         <cell><ref to="boolean-literals"/>, <ref to="boolean-operations"/></cell>
       </row>
       <row>
@@ -55,5 +59,47 @@
     <code>0</code> to <code>10FFFF</code> except the surrogates, from <code>D800</code> to
     <code>DFFF</code>. Two Texts are equal when they have the same characters in the same order.
     Texts aren't normalized, so two Texts that look alike can be different values.</p>
+  </section>
+
+  <section id="relation-types">
+    <title>Relation types</title>
+
+    <grammar>
+      <production name="relation-type"><t>Relation</t> <nt>relation-heading</nt>?</production>
+      <production name="relation-heading"><t>{</t> ( <nt>attribute-type</nt> ( <t>,</t> <nt>attribute-type</nt> )* <t>,</t>? )? <t>}</t></production>
+      <production name="attribute-type"><nt>name</nt> <t>:</t> <nt>type-name</nt></production>
+    </grammar>
+
+    <p>A <term>relation</term> is a set of tuples, and a <term>tuple</term> is a set of
+    attributes, each a name with a value. All the tuples of a relation have the same attribute
+    names, with values of the same types: the relation's <term>heading</term>. A relation type's
+    values are the relations with its heading, so <code>Relation {name: Text, age: Integer}</code>
+    is the type of the relations whose tuples each have a <code>name</code>, a Text, and an
+    <code>age</code>, an Integer. A heading's attributes have no order, so
+    <code>Relation {age: Integer, name: Text}</code> is the same type, and no two of them can have
+    the same name. Nor do a relation's tuples have an order, and a relation holds each tuple
+    once.</p>
+
+    <p>A heading can have no attributes. Then there is only one tuple a relation can hold, the
+    one with no attributes, so there are only two relations: the one that holds it,
+    <code>true</code>, and the one that doesn't, <code>false</code>. <code>Relation {}</code> is
+    therefore Boolean, whichever way it is written.</p>
+
+    <p><code>Relation</code> alone, with no heading, stands for any relation type. Only the
+    prelude can write it, in the headings of its built-ins, such as <code>count</code> (see
+    <ref to="prelude"/>).</p>
+
+    <example kind="declarations">
+-- The number of people in `people`, twice.
+function twice{people: Relation {name: Text, age: Integer}} -> Integer [
+    count{people} * 2
+];
+    </example>
+
+    <note>
+      <p>An attribute's type can only be a declared type so far, or Boolean, whose values have
+      no attributes: other relation-valued attributes aren't specified yet. Neither are
+      comparing relations other than Booleans, and the relational operators.</p>
+    </note>
   </section>
 </chapter>

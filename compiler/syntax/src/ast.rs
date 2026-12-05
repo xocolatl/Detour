@@ -51,7 +51,7 @@ pub struct Operator {
     pub name: Name,
     pub parameters: Vec<Parameter>,
     /// The type after `->`. Every function has one and no procedure does.
-    pub result: Option<Name>,
+    pub result: Option<TypeExpression>,
     pub body: Option<Block>,
     pub span: Span,
 }
@@ -84,8 +84,89 @@ pub enum Mode {
 pub struct Parameter {
     pub mode: Mode,
     pub name: Name,
-    pub ty: Name,
+    pub ty: TypeExpression,
     pub span: Span,
+}
+
+/// A type, as written: the name of a declared type, or a relation type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TypeExpression {
+    /// The name of a declared type, such as `Integer`.
+    Named(Name),
+    /// `Relation {name: Type, ...}`, the type of the relations with that heading. Without a
+    /// heading, `Relation` alone is any relation type, which only the prelude may write, for
+    /// its built-ins.
+    Relation {
+        heading: Option<Vec<AttributeType>>,
+        span: Span,
+    },
+}
+
+/// One attribute of a heading that has types: `name: Type`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttributeType {
+    pub name: Name,
+    pub ty: TypeExpression,
+    pub span: Span,
+}
+
+impl TypeExpression {
+    pub fn span(&self) -> Span {
+        match self {
+            TypeExpression::Named(name) => name.span.clone(),
+            TypeExpression::Relation { span, .. } => span.clone(),
+        }
+    }
+
+    /// The type's canonical text, the same however the type is written: a declared type's
+    /// name, `Relation` alone for any relation type, or `Relation {a: A, b: B}`, with the
+    /// attributes in the order of their names, or for the relations with no attributes,
+    /// `Boolean`, which they are.
+    pub fn text(&self) -> String {
+        match self {
+            TypeExpression::Named(name) => name.text.clone(),
+            TypeExpression::Relation { heading: None, .. } => "Relation".to_owned(),
+            TypeExpression::Relation {
+                heading: Some(heading),
+                ..
+            } => relation_type(
+                heading
+                    .iter()
+                    .map(|attribute| (attribute.name.text.clone(), attribute.ty.text())),
+            ),
+        }
+    }
+
+    /// The names of the declared types it is written with, a relation type's attributes'
+    /// included.
+    pub fn names(&self) -> Vec<&Name> {
+        match self {
+            TypeExpression::Named(name) => vec![name],
+            TypeExpression::Relation { heading, .. } => heading
+                .iter()
+                .flatten()
+                .flat_map(|attribute| attribute.ty.names())
+                .collect(),
+        }
+    }
+}
+
+/// The canonical text of the relation type whose heading has these attributes and types:
+/// `Relation {a: A, b: B}`, with the attributes in the order of their names. With no attributes,
+/// it is `Boolean`, since the relations with no attributes are the Boolean values: `true` has the
+/// one tuple with no attributes, and `false` has none.
+pub fn relation_type(attributes: impl IntoIterator<Item = (String, String)>) -> String {
+    let mut attributes: Vec<(String, String)> = attributes.into_iter().collect();
+    if attributes.is_empty() {
+        return "Boolean".to_owned();
+    }
+    attributes.sort();
+    let attributes: Vec<String> = attributes
+        .iter()
+        .map(|(name, ty)| format!("{name}: {ty}"))
+        .collect();
+
+    format!("Relation {{{}}}", attributes.join(", "))
 }
 
 /// `[ statement; ... ]`, or `[ statement; ... value ]` for a function's body, which ends with
@@ -161,7 +242,7 @@ pub struct Constant {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Local {
     pub name: Name,
-    pub ty: Option<Name>,
+    pub ty: Option<TypeExpression>,
     pub value: Option<Expression>,
     pub span: Span,
 }
@@ -181,6 +262,21 @@ pub struct Call {
     /// The name of the function or procedure it calls.
     pub name: Name,
     pub arguments: Vec<Argument>,
+    pub span: Span,
+}
+
+/// `{a: 1, b}`: one tuple of a relation literal, where `b` is short for `b: b`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TupleLiteral {
+    pub attributes: Vec<TupleAttribute>,
+    pub span: Span,
+}
+
+/// One attribute of a tuple literal, and its value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TupleAttribute {
+    pub name: Name,
+    pub value: Expression,
     pub span: Span,
 }
 
@@ -222,6 +318,14 @@ pub enum Expression {
     Name(Name),
     /// `name{arguments}`, a call of a function.
     Call(Call),
+    /// `Relation{ {a: 1}, ... }`, the relation of the tuples written, whose heading is inferred
+    /// from them, or `Relation {a: Integer} { ... }`, with its heading given, as an empty one
+    /// needs.
+    Relation {
+        heading: Option<Vec<AttributeType>>,
+        tuples: Vec<TupleLiteral>,
+        span: Span,
+    },
     /// `+operand`, `-operand`, or `not operand`.
     Unary {
         operator: UnaryOperator,
@@ -376,7 +480,8 @@ impl Expression {
             | Expression::Unary { span, .. }
             | Expression::Binary { span, .. }
             | Expression::If { span, .. }
-            | Expression::Call(Call { span, .. }) => span.clone(),
+            | Expression::Call(Call { span, .. })
+            | Expression::Relation { span, .. } => span.clone(),
             Expression::Name(name) => name.span.clone(),
         }
     }

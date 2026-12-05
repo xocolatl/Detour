@@ -517,3 +517,44 @@ program {var exit_code: Integer} [
     assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
     assert_eq!(stdout(&output), "x\n");
 }
+
+#[test]
+fn relations_are_values() {
+    // Equal tuples are one, so `people` has two tuples and `numbers` two, and TABLE_DEE has one.
+    let file = program(
+        "relations.detour",
+        r#"function twice{r: Relation {a: Integer}} -> Integer [ count{r} * 2 ];
+program {var exit_code: Integer} [
+    const people = Relation{ {name: "Ann", age: 3}, {name: "Bo", age: 5}, {name: "Ann", age: 3} };
+    var none := Relation {name: Text} {};
+    var numbers: Relation {a: Integer} := Relation{ {a: 1}, {a: 2}, {a: 1 + 1} };
+    exit_code := count{people} * 100 + count{none} * 10 + twice{numbers} + count{Relation{ {} }};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(205), "{}", stderr(&output));
+
+    // The relations with no attributes are the Booleans: `true` has one tuple, and `false` none.
+    let file = program(
+        "booleans-are-relations.detour",
+        r#"program {var exit_code: Integer} [
+    var b: Boolean := Relation{ {} };
+    var r: Relation {} := false;
+    exit_code := count{true} * 10 + count{r} + (if b and not r then 5 else 0);
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(15), "{}", stderr(&output));
+
+    // A tuple's values are evaluated in the order they are written, so when two of them fail,
+    // the error is the first one's.
+    let file = program(
+        "tuple-errors.detour",
+        "program {} [ const r = Relation{ {b: 1 div 0, a: 9223372036854775807 + 1} }; ];\n",
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr(&output), "error: division by zero\n");
+}

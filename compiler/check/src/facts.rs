@@ -33,6 +33,12 @@
 //! it, which is what scope depends on: a local variable is in scope in the statements after its
 //! declaration in its block, and in everything those statements contain.
 //!
+//! A type is recorded as its canonical text (see `detour_syntax::ast::TypeExpression::text`):
+//! a declared type's name, or a relation type with its attributes in the order of their names,
+//! so that types compare as text however they were written. A relation literal's tuples and
+//! their attributes are in relations of their own; a literal written with a heading is a literal
+//! of that type, and one without gets its type from its values (see `rules::literal_types`).
+//!
 //! Values are expressions, whether they are a call's arguments, what an assignment assigns, or
 //! the value a function's body ends with, which is evaluated at a node of its own, after the
 //! body's statements, as if it were one more. Each expression is numbered too, and records the
@@ -42,8 +48,9 @@
 
 use detour_algebra::{Approximate, Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{
-    Assignment, BinaryOperator, Block, Call, Constant, Expression, File, Item, Jump, Local, Loop,
-    Mode, Name, OperatorKind, Parameter, Span, Statement, UnaryOperator,
+    Assignment, AttributeType, BinaryOperator, Block, Call, Constant, Expression, File, Item, Jump,
+    Local, Loop, Mode, Name, OperatorKind, Parameter, Span, Statement, TupleLiteral,
+    TypeExpression, UnaryOperator, relation_type,
 };
 
 /// Where the statements being gathered are: their routine, the file it's in, the statements that
@@ -125,6 +132,9 @@ pub(crate) struct Facts {
     pub type_uses: Relation,
     /// `{use, start, end}`
     pub use_spans: Relation,
+    /// `{use}`: each `Relation` written alone, for any relation type, in one of the program's
+    /// headings, results, or local variables. Its span is in `use_spans`.
+    pub any_relations: Relation,
     /// `{routine}`: the program's routines that have a body.
     pub bodies: Relation,
     /// `{statement, routine, block, position}`: every statement in the program, the routine
@@ -197,6 +207,22 @@ pub(crate) struct Facts {
     /// `{expression, condition, then, otherwise}`: the `if` expressions, and the expressions
     /// that are their condition and their two branches.
     pub conditionals: Relation,
+    /// `{expression}`: the relation literals.
+    pub relation_literals: Relation,
+    /// `{expression}`: the relation literals written with their heading.
+    pub headed: Relation,
+    /// `{expression, attribute, type}`: the attributes of each heading written in a relation
+    /// literal, with their types.
+    pub literal_headings: Relation,
+    /// `{tuple, expression}`: each tuple of each relation literal.
+    pub tuples: Relation,
+    /// `{tuple, start, end}`
+    pub tuple_spans: Relation,
+    /// `{tuple, attribute, value}`: each attribute of each tuple, and the expression that is its
+    /// value.
+    pub tuple_attributes: Relation,
+    /// `{tuple, attribute, start, end}`: the span of each attribute's name in each tuple.
+    pub attribute_spans: Relation,
 }
 
 impl Facts {
@@ -266,6 +292,7 @@ impl Facts {
             )?,
             type_uses: relation(&[("use", Integer), ("type", Text)], rows.type_uses)?,
             use_spans: relation(&spans("use"), rows.use_spans)?,
+            any_relations: relation(&[("use", Integer)], rows.any_relations)?,
             bodies: relation(&[("routine", Integer)], rows.bodies)?,
             statements: relation(
                 &[
@@ -377,6 +404,27 @@ impl Facts {
                 ],
                 rows.conditionals,
             )?,
+            relation_literals: relation(&[("expression", Integer)], rows.relation_literals)?,
+            headed: relation(&[("expression", Integer)], rows.headed)?,
+            literal_headings: relation(
+                &[("expression", Integer), ("attribute", Text), ("type", Text)],
+                rows.literal_headings,
+            )?,
+            tuples: relation(&[("tuple", Integer), ("expression", Integer)], rows.tuples)?,
+            tuple_spans: relation(&spans("tuple"), rows.tuple_spans)?,
+            tuple_attributes: relation(
+                &[("tuple", Integer), ("attribute", Text), ("value", Integer)],
+                rows.tuple_attributes,
+            )?,
+            attribute_spans: relation(
+                &[
+                    ("tuple", Integer),
+                    ("attribute", Text),
+                    ("start", Integer),
+                    ("end", Integer),
+                ],
+                rows.attribute_spans,
+            )?,
         })
     }
 }
@@ -431,6 +479,7 @@ struct Rows {
     initializers: Vec<Vec<Value>>,
     type_uses: Vec<Vec<Value>>,
     use_spans: Vec<Vec<Value>>,
+    any_relations: Vec<Vec<Value>>,
     bodies: Vec<Vec<Value>>,
     statements: Vec<Vec<Value>>,
     ancestors: Vec<Vec<Value>>,
@@ -458,6 +507,13 @@ struct Rows {
     operations: Vec<Vec<Value>>,
     operands: Vec<Vec<Value>>,
     conditionals: Vec<Vec<Value>>,
+    relation_literals: Vec<Vec<Value>>,
+    headed: Vec<Vec<Value>>,
+    literal_headings: Vec<Vec<Value>>,
+    tuples: Vec<Vec<Value>>,
+    tuple_spans: Vec<Vec<Value>>,
+    tuple_attributes: Vec<Vec<Value>>,
+    attribute_spans: Vec<Vec<Value>>,
 }
 
 impl Rows {
@@ -528,7 +584,7 @@ impl Rows {
         which: &str,
         checked: bool,
         parameters: &[Parameter],
-        result: Option<&Name>,
+        result: Option<&TypeExpression>,
         body: Option<&Block>,
     ) {
         for parameter in parameters {
@@ -536,13 +592,13 @@ impl Rows {
             self.parameters.push(vec![
                 number.into(),
                 text(&parameter.name),
-                text(&parameter.ty),
+                parameter.ty.text().into(),
                 mode(parameter.mode).into(),
                 declaration.into(),
             ]);
         }
         if let Some(ty) = result {
-            self.results.push(vec![number.into(), text(ty)]);
+            self.results.push(vec![number.into(), ty.text().into()]);
         }
 
         if !checked {
@@ -551,7 +607,7 @@ impl Rows {
 
         let headings_types = parameters.iter().map(|p| &p.ty);
         for ty in headings_types.chain(result) {
-            self.type_use(ty);
+            self.type_uses_in(ty);
         }
 
         if let Some(body) = body {
@@ -738,12 +794,30 @@ impl Rows {
         self.use_spans.push(vec![number.into(), start, end]);
     }
 
+    /// The uses of declared types in a type as written, and of `Relation` alone, any relation
+    /// type.
+    fn type_uses_in(&mut self, ty: &TypeExpression) {
+        for name in ty.names() {
+            self.type_use(name);
+        }
+        if let TypeExpression::Relation {
+            heading: None,
+            span: at,
+        } = ty
+        {
+            let number = self.number();
+            self.any_relations.push(vec![number.into()]);
+            let [start, end] = span(at);
+            self.use_spans.push(vec![number.into(), start, end]);
+        }
+    }
+
     /// A local variable declared at `place` by the statement numbered `statement`.
     fn local(&mut self, place: &Place, statement: i64, local: &Local) {
         let number = self.declare_local(place, statement, &local.name);
         if let Some(ty) = &local.ty {
-            self.local_types.push(vec![number.into(), text(ty)]);
-            self.type_use(ty);
+            self.local_types.push(vec![number.into(), ty.text().into()]);
+            self.type_uses_in(ty);
         }
         if let Some(value) = &local.value {
             self.initializer(number, place.routine, statement, value);
@@ -778,6 +852,55 @@ impl Rows {
     }
 
     /// A call made by the routine numbered `caller`, as the statement numbered `statement`.
+    /// The relation literal numbered `id`, in `routine`, evaluated by `statement`, with its
+    /// heading, if it is given, and its tuples. A literal with a heading is a literal of the type
+    /// the heading gives; one without has the type its tuples' values give it.
+    fn relation_literal(
+        &mut self,
+        id: i64,
+        routine: i64,
+        statement: i64,
+        heading: Option<&[AttributeType]>,
+        tuples: &[TupleLiteral],
+    ) {
+        self.relation_literals.push(vec![id.into()]);
+        if let Some(heading) = heading {
+            self.headed.push(vec![id.into()]);
+            for attribute in heading {
+                self.literal_headings.push(vec![
+                    id.into(),
+                    text(&attribute.name),
+                    attribute.ty.text().into(),
+                ]);
+                self.type_uses_in(&attribute.ty);
+            }
+            let ty = relation_type(
+                heading
+                    .iter()
+                    .map(|attribute| (attribute.name.text.clone(), attribute.ty.text())),
+            );
+            self.literals.push(vec![id.into(), ty.into()]);
+        }
+
+        for tuple in tuples {
+            let number = self.number();
+            self.tuples.push(vec![number.into(), id.into()]);
+            let [start, end] = span(&tuple.span);
+            self.tuple_spans.push(vec![number.into(), start, end]);
+            for attribute in &tuple.attributes {
+                let value = self.expression(routine, statement, &attribute.value);
+                self.tuple_attributes.push(vec![
+                    number.into(),
+                    text(&attribute.name),
+                    value.into(),
+                ]);
+                let [start, end] = span(&attribute.name.span);
+                self.attribute_spans
+                    .push(vec![number.into(), text(&attribute.name), start, end]);
+            }
+        }
+    }
+
     /// The call statement or call expression `call` in the routine `caller`, evaluated by
     /// `statement`, with its arguments. Returns its number.
     fn call(&mut self, caller: i64, statement: i64, call: &Call) -> i64 {
@@ -865,6 +988,9 @@ impl Rows {
                 let number = self.call(routine, statement, call);
                 self.function_calls.push(vec![number.into(), id.into()]);
             }
+            Expression::Relation {
+                heading, tuples, ..
+            } => self.relation_literal(id, routine, statement, heading.as_deref(), tuples),
             Expression::Unary {
                 operator, operand, ..
             } => {

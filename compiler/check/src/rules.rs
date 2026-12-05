@@ -52,8 +52,11 @@
 //! The expressions are written with the operators as methods (see `detour_algebra`), so that
 //! each reads in the order it is worked out: `f.parameters.project(&["routine"])?.and(...)?`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use detour_algebra::{Attribute, Error, Operator, Relation, Relconst, Tuple, Type, Value};
 use detour_syntax::ast::Span;
+use detour_syntax::ast::relation_type;
 use detour_syntax::parser::Diagnostic;
 
 use crate::facts::{Facts, PRELUDE, PROGRAM};
@@ -92,6 +95,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     assignments(f, &v, &mut found)?;
     definite_assignment(f, &v, &mut found)?;
     function_bodies(f, &v, &mut found)?;
+    relation_literals(f, &v, &mut found)?;
     let (calls, arguments) = calls(f, &v, &bindings, &mut found)?;
 
     // The stages after checking find local variables and expressions in the syntax trees by
@@ -191,6 +195,18 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             "`{}` has no body; only the prelude declares built-in operators",
             row.text("name")
         )
+    });
+
+    // `Relation` alone, any relation type, is what the prelude's built-ins take.
+    /*
+        const any_relations: Relation {use: Integer, start: Integer, end: Integer} =
+            f.any_relations join f.use_spans;
+    */
+    let any_relations = f.any_relations.and(&f.use_spans)?;
+    report(found, &any_relations, |_| {
+        "`Relation` alone, any relation type, is for the prelude's built-ins; give a heading, \
+         as in `Relation {name: Text}`"
+            .to_owned()
     });
 
     // Type definitions can't be written yet, so every type a program declares is built in.
@@ -1196,6 +1212,223 @@ fn needed(f: &Facts, uses: &Relation, given: &Relation) -> Result<Relation, Erro
     }
 }
 
+/// Relation literals: every tuple has the literal's attributes, which are those of its heading if
+/// it is written with one, and otherwise those of all its tuples together; each attribute's
+/// values have the heading's type, or else agree on one; and no value is a relation, since
+/// relation-valued attributes aren't handled yet. A type is a relation type exactly when it
+/// isn't the name of a declared type, so Boolean, which is declared, is the exception: a Boolean
+/// attribute is relation-valued, of degree zero, but is handled as the single value it is.
+fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const literal_attributes: Relation {expression: Integer, attribute: Text} = union{
+            f.literal_headings project {expression, attribute},
+            f.tuples
+                not matching f.headed
+                join f.tuple_attributes
+                project {expression, attribute},
+        };
+
+        const lacking: Relation {
+            tuple: Integer, expression: Integer, attribute: Text, start: Integer, end: Integer,
+        } = f.tuples
+            join literal_attributes
+            not matching f.tuple_attributes
+            join f.tuple_spans;
+
+        const unheaded: Relation {
+            tuple: Integer, attribute: Text, value: Integer, expression: Integer, start: Integer,
+            end: Integer,
+        } = f.tuple_attributes
+            join (f.tuples matching f.headed)
+            not matching f.literal_headings
+            join f.attribute_spans;
+    */
+    let literal_attributes = f
+        .literal_headings
+        .project(&["expression", "attribute"])?
+        .or(&f
+            .tuples
+            .and_not(&f.headed)?
+            .and(&f.tuple_attributes)?
+            .project(&["expression", "attribute"])?)?;
+    let lacking = f
+        .tuples
+        .and(&literal_attributes)?
+        .and_not(&f.tuple_attributes.project(&["tuple", "attribute"])?)?
+        .and(&f.tuple_spans)?;
+    report(found, &lacking, |row| {
+        format!("this tuple has no `{}`", row.text("attribute"))
+    });
+    let unheaded = f
+        .tuple_attributes
+        .and(&f.tuples.and(&f.headed)?)?
+        .and_not(&f.literal_headings.project(&["expression", "attribute"])?)?
+        .and(&f.attribute_spans)?;
+    report(found, &unheaded, |row| {
+        format!("the heading has no `{}`", row.text("attribute"))
+    });
+
+    // The values' types, against the heading's, or against each other's.
+    /*
+        const values: Relation {
+            tuple: Integer, attribute: Text, value: Integer, expression: Integer, type: Text,
+        } = f.tuple_attributes
+            join f.tuples
+            join (v.expression_types rename {expression as value});
+
+        const mistyped: Relation {
+            tuple: Integer, attribute: Text, value: Integer, expression: Integer, type: Text,
+            attribute_type: Text, start: Integer, end: Integer,
+        } = values
+            join (f.literal_headings rename {type as attribute_type})
+            where type <> attribute_type
+            join (f.expression_spans rename {expression as value});
+
+        const typed: Relation {expression: Integer, attribute: Text, type: Text} =
+            values not matching f.headed project {expression, attribute, type};
+
+        const disagreeing: Relation {
+            expression: Integer, attribute: Text, type: Text, other: Text, start: Integer,
+            end: Integer,
+        } = typed
+            join (typed rename {type as other})
+            where type < other
+            join f.expression_spans;
+
+        const relation_valued: Relation {
+            tuple: Integer, attribute: Text, value: Integer, expression: Integer, type: Text,
+            start: Integer, end: Integer,
+        } = values
+            not matching f.types
+            join (f.expression_spans rename {expression as value});
+    */
+    let values = f
+        .tuple_attributes
+        .and(&f.tuples)?
+        .and(&v.expression_types.rename("expression", "value")?)?;
+    let value_spans = f.expression_spans.rename("expression", "value")?;
+    let mistyped = values
+        .and(&f.literal_headings.rename("type", "attribute_type")?)?
+        .and_relconst(&Relconst::not_equal("type", "attribute_type"))?
+        .and(&value_spans)?;
+    report(found, &mistyped, |row| {
+        format!(
+            "`{}` takes `{}`, but this value is `{}`",
+            row.text("attribute"),
+            row.text("attribute_type"),
+            row.text("type")
+        )
+    });
+    let typed = values
+        .and_not(&f.headed)?
+        .project(&["expression", "attribute", "type"])?;
+    let disagreeing = typed
+        .and(&typed.rename("type", "other")?)?
+        .and_relconst(&Relconst::less("type", "other"))?
+        .and(&f.expression_spans)?;
+    report(found, &disagreeing, |row| {
+        format!(
+            "`{}` is `{}` in some tuples and `{}` in others",
+            row.text("attribute"),
+            row.text("type"),
+            row.text("other")
+        )
+    });
+    let relation_valued = values
+        .and_not(&f.types.project(&["type"])?)?
+        .and(&value_spans)?;
+    report(found, &relation_valued, |_| {
+        "relation-valued attributes aren't supported yet".to_owned()
+    });
+
+    Ok(())
+}
+
+/// `{expression, type}`: the type of each relation literal written without a heading, once its
+/// attributes' values have types, with `types` as the types known so far. It is the relation
+/// type of its attributes, each with its values' type. A literal whose values disagree on an
+/// attribute's type, or give one a relation type, has none.
+///
+/// This is the one step of working out types that isn't relational: the algebra can't build a
+/// type's text from its parts, so the attributes and their types are gathered here in Rust.
+fn literal_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
+    let unheaded = f.relation_literals.and_not(&f.headed)?;
+    let attributes = f
+        .tuples
+        .and(&unheaded)?
+        .and(&f.tuple_attributes)?
+        .project(&["expression", "attribute"])?;
+    let typed = f
+        .tuples
+        .and(&f.tuple_attributes)?
+        .and(&types.rename("expression", "value")?)?
+        .and(&attributes)?
+        .project(&["expression", "attribute", "type"])?;
+
+    let integer = |r: &Relation, t: &Tuple, name: &str| match &t[r.position(name).unwrap()] {
+        Value::Integer(i) => *i,
+        other => unreachable!("`{name}` is {other}"),
+    };
+    let text = |r: &Relation, t: &Tuple, name: &str| match &t[r.position(name).unwrap()] {
+        Value::Text(text) => text.to_string(),
+        other => unreachable!("`{name}` is {other}"),
+    };
+    let declared: BTreeSet<String> = f
+        .types
+        .tuples()
+        .iter()
+        .map(|t| text(&f.types, t, "type"))
+        .collect();
+
+    // Each literal's attributes, and the types their values have.
+    let mut literals: BTreeMap<i64, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
+    for t in unheaded.tuples() {
+        literals
+            .entry(integer(&unheaded, t, "expression"))
+            .or_default();
+    }
+    for t in attributes.tuples() {
+        literals
+            .entry(integer(&attributes, t, "expression"))
+            .or_default()
+            .entry(text(&attributes, t, "attribute"))
+            .or_default();
+    }
+    for t in typed.tuples() {
+        literals
+            .entry(integer(&typed, t, "expression"))
+            .or_default()
+            .entry(text(&typed, t, "attribute"))
+            .or_default()
+            .insert(text(&typed, t, "type"));
+    }
+
+    // A literal has a type when each of its attributes has exactly one, a declared type.
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    for (expression, attributes) in literals {
+        let heading: Option<Vec<(String, String)>> = attributes
+            .into_iter()
+            .map(
+                |(attribute, types)| match types.iter().collect::<Vec<_>>()[..] {
+                    [ty] if declared.contains(ty) => Some((attribute, ty.clone())),
+                    _ => None,
+                },
+            )
+            .collect();
+        if let Some(heading) = heading {
+            rows.push(vec![expression.into(), relation_type(heading).into()]);
+        }
+    }
+
+    Relation::new(
+        vec![
+            Attribute::new("expression", Type::Integer),
+            Attribute::new("type", Type::Text),
+        ],
+        rows,
+    )
+}
+
 /// A function's body ends with its result, a value of the function's result type, and calls no
 /// procedure, since a function changes nothing and a procedure can.
 fn function_bodies(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
@@ -1783,11 +2016,14 @@ impl Bindings {
     /// `{argument, call, candidate, parameter, type, parameter_type}`: the arguments whose type,
     /// as `types` (`{expression, type}`) has it, isn't their parameter's.
     fn wrong_type(&self, f: &Facts, types: &Relation) -> Result<Relation, Error> {
+        // A parameter of type `Relation` alone, which only built-ins have, takes any relation
+        // type: Boolean, the type of the relations with no attributes, and any type that isn't
+        // a declared type's name.
         /*
             const argument_types: Relation {argument: Integer, type: Text} =
                 f.arguments join types project {argument, type};
 
-            const wrong_type: Relation {
+            const unequal: Relation {
                 argument: Integer, call: Integer, candidate: Integer, parameter: Text,
                 type: Text, parameter_type: Text,
             } = self.bound
@@ -1795,13 +2031,22 @@ impl Bindings {
                 join argument_types
                 where type <> parameter_type
                 project {argument, call, candidate, parameter, type, parameter_type};
+
+            const wrong_type: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+                type: Text, parameter_type: Text,
+            } = unequal minus union{
+                unequal where parameter_type = "Relation" not matching f.types,
+                unequal where parameter_type = "Relation" and type = "Boolean",
+            };
         */
         let argument_types = f
             .arguments
             .project(&["argument", "expression"])?
             .and(types)?
             .project(&["argument", "type"])?;
-        self.bound
+        let unequal = self
+            .bound
             .and(&self.parameters)?
             .and(&argument_types)?
             .and_relconst(&Relconst::not_equal("type", "parameter_type"))?
@@ -1812,7 +2057,12 @@ impl Bindings {
                 "parameter",
                 "type",
                 "parameter_type",
-            ])
+            ])?;
+        let generic = unequal.and(&constant("parameter_type", "Relation"))?;
+        let any_relation = generic
+            .and_not(&f.types.project(&["type"])?)?
+            .or(&generic.and(&constant("type", "Boolean"))?)?;
+        unequal.and_not(&any_relation)
     }
 
     /// `{call, candidate}`: the operators whose headings each call's arguments fit, with the
@@ -2116,6 +2366,7 @@ impl Variables {
                     conditional_types,
                     operation_types{f, catalog, types: expression_types},
                     call_types{f, bindings, types: expression_types},
+                    literal_types{f, types: expression_types},
                 };
 
                 -- The variables are those of the round that finds nothing more.
@@ -2171,7 +2422,8 @@ impl Variables {
             let more = values
                 .or(&conditional_types)?
                 .or(&operation_types(f, catalog, &expression_types)?)?
-                .or(&call_types(f, bindings, &expression_types)?)?;
+                .or(&call_types(f, bindings, &expression_types)?)?
+                .or(&literal_types(f, &expression_types)?)?;
 
             if more == values {
                 return Ok(Variables {

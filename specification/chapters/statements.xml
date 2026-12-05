@@ -151,7 +151,7 @@ procedure greet{name: Text} [
     <title>Local variables</title>
 
     <grammar>
-      <production name="local-variable"><t>var</t> <nt>name</nt> ( <t>:</t> <nt>type-name</nt> ( <t>:=</t> <nt>expression</nt> )? | <t>:=</t> <nt>expression</nt> ) <t>;</t></production>
+      <production name="local-variable"><t>var</t> <nt>name</nt> ( <t>:</t> <nt>type</nt> ( <t>:=</t> <nt>expression</nt> )? | <t>:=</t> <nt>expression</nt> ) <t>;</t></production>
     </grammar>
 
     <p>A local variable declaration declares a variable, which is in scope from the next

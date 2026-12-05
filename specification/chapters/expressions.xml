@@ -18,7 +18,7 @@
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
     <production name="product"><nt>factor</nt> ( ( <t>*</t> | <t>/</t> | <t>div</t> | <t>mod</t> ) <nt>factor</nt> )*</production>
     <production name="factor">( <t>+</t> | <t>-</t> ) <nt>factor</nt> | <nt>primary</nt></production>
-    <production name="primary"><nt>integer-literal</nt> | <nt>approximate-literal</nt> | <nt>text-literal</nt> | <nt>boolean-literal</nt> | <nt>function-call</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
+    <production name="primary"><nt>integer-literal</nt> | <nt>approximate-literal</nt> | <nt>text-literal</nt> | <nt>boolean-literal</nt> | <nt>relation-literal</nt> | <nt>function-call</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
   </grammar>
 
   <p>A name denotes the value of the variable or constant it names, which must be in scope
@@ -201,6 +201,49 @@ program {var exit_code: Integer} [
 
     <p>The second call's only argument goes to the only parameter, so the program ends with
     exit status 16 + 9, which is 25.</p>
+  </section>
+
+  <section id="relation-literals">
+    <title>Relation literals</title>
+
+    <grammar>
+      <production name="relation-literal"><t>Relation</t> ( <t>{</t> <nt>tuple</nt> ( <t>,</t> <nt>tuple</nt> )* <t>,</t>? <t>}</t> | <nt>relation-heading</nt> <nt>tuples</nt> )</production>
+      <production name="tuples"><t>{</t> ( <nt>tuple</nt> ( <t>,</t> <nt>tuple</nt> )* <t>,</t>? )? <t>}</t></production>
+      <production name="tuple"><t>{</t> ( <nt>tuple-attribute</nt> ( <t>,</t> <nt>tuple-attribute</nt> )* <t>,</t>? )? <t>}</t></production>
+      <production name="tuple-attribute"><nt>name</nt> ( <t>:</t> <nt>expression</nt> )?</production>
+    </grammar>
+
+    <p>A relation literal denotes the relation of the tuples it lists (see
+    <ref to="relation-types"/>). Each tuple gives each of its attributes a value, and an
+    attribute written without one, as in <code>{name}</code>, is short for <code>{name:
+    name}</code>. No tuple can give an attribute two values. The tuples are evaluated in the
+    order they are written, and each tuple's values in the order they are written, and equal
+    tuples are one tuple of the relation.</p>
+
+    <p>A literal written with a heading, after <code>Relation</code>, has that heading: every
+    tuple has exactly its attributes, with values of their types. A literal written without
+    one has the heading its tuples give it: every tuple has the same attributes, and the values
+    of each attribute have the same type, which is that attribute's type. So a literal without
+    a heading needs at least one tuple, and a relation with no tuples is written with its
+    heading: <code>Relation {name: Text} {}</code>. A <code>{</code> right after the first
+    <code>{</code> starts the tuples; anything else starts a heading, so
+    <code>Relation {}</code> is an error.</p>
+
+    <example kind="expressions">
+count{Relation{ {name: "Ann", age: 3}, {name: "Bo", age: 5} }}   -- 2
+count{Relation{ {a: 1}, {a: 2}, {a: 1} }}                         -- 2
+count{Relation {name: Text} {}}                                   -- 0
+count{Relation{ {} }}                                             -- 1
+count{Relation {} {}}                                             -- 0
+Relation{ {} } = true                                             -- true
+Relation {} {} = false                                            -- true
+count{true} + count{false}                                        -- 1
+    </example>
+
+    <p>A literal with no attributes is a Boolean (see <ref to="relation-types"/>):
+    <code>Relation{ {} }</code> is <code>true</code>, and <code>Relation {} {}</code> is
+    <code>false</code>.</p>
+
   </section>
 
   <section id="integer-operations">

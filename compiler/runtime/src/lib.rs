@@ -3,8 +3,8 @@
 //! The compiler turns a program into Rust that calls into this crate: for the operators the
 //! prelude declares without a body, and to start the program, handing it what the prelude's
 //! `program` declaration says the runtime supplies (see [`run`]). The values a program works
-//! with are the relational engine's own (see [`Text`] and [`Approximate`]), so they move between
-//! a program and its relations without being converted.
+//! with are the relational engine's own (see [`Text`], [`Approximate`], and [`Relation`]), so
+//! they move between a program and its relations without being converted.
 //!
 //! A parameter the prelude declares as `const` is taken by reference, since the operator never
 //! changes it: a call passes what it already has, and a literal costs nothing.
@@ -15,9 +15,9 @@
 use std::io::{self, Write};
 use std::process::{self, ExitCode};
 
-use detour_algebra::{Undefined, operators};
+use detour_algebra::{Attribute, Undefined, operators};
 
-pub use detour_algebra::{Approximate, Text};
+pub use detour_algebra::{Approximate, Relation, Text, Type, Value};
 
 /// What the runtime supplies to a program: one field for each attribute of the heading of the
 /// prelude's `program` declaration. A program's own `program` takes whichever of them it asks
@@ -109,6 +109,31 @@ pub fn modulo(left: i64, right: i64) -> i64 {
 #[inline]
 pub fn concatenate(left: &Text, right: &Text) -> Text {
     operators::concatenate(left, right)
+}
+
+/// The value of a relation literal: the relation whose heading has these attributes, in the order
+/// of their names, and these tuples, each with its values in that order. Equal tuples are one.
+pub fn relation(heading: &[(&str, Type)], tuples: Vec<Vec<Value>>) -> Relation {
+    let layout = heading
+        .iter()
+        .map(|&(name, ty)| Attribute::new(name, ty))
+        .collect();
+
+    // The checker makes sure every tuple has the heading's attributes, with values of their
+    // types, which is all the engine requires of a relation.
+    Relation::new(layout, tuples).expect("a relation literal that the checker accepted")
+}
+
+/// The relation a Boolean is, where any relation is taken: TABLE_DEE, whose one tuple has no
+/// attributes, for `true`, and TABLE_DUM, with no tuples, for `false`.
+pub fn as_relation(value: bool) -> Relation {
+    let tuples: Vec<Vec<Value>> = if value { vec![Vec::new()] } else { Vec::new() };
+    Relation::new(Vec::new(), tuples).expect("a relation with no attributes")
+}
+
+/// `count{relation}`: the number of tuples in `relation`.
+pub fn count(relation: &Relation) -> i64 {
+    relation.cardinality() as i64
 }
 
 /// The operators on Approximates, which the engine defines as PostgreSQL does for `double

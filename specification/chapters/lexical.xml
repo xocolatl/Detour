@@ -128,8 +128,8 @@ call writeln{"hi"};  -- It can follow code.
     <code>call</code>, <code>const</code>, <code>continue</code>, <code>div</code>,
     <code>else</code>, <code>function</code>, <code>if</code>, <code>implies</code>,
     <code>loop</code>, <code>mod</code>, <code>not</code>, <code>or</code>, <code>out</code>,
-    <code>procedure</code>, <code>program</code>, <code>then</code>, <code>type</code>,
-    <code>var</code>, and <code>while</code>.</p>
+    <code>procedure</code>, <code>program</code>, <code>Relation</code>, <code>then</code>,
+    <code>type</code>, <code>var</code>, and <code>while</code>.</p>
 
     <p>The only exceptions are <code>true</code> and <code>false</code>, the Boolean literals
     (see <ref to="boolean-literals"/>), which are reserved everywhere, so that neither can be

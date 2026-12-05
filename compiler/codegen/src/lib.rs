@@ -69,8 +69,9 @@ use std::fmt;
 
 use detour_check::{Checked, Declaration, Source};
 use detour_syntax::ast::{
-    Argument, Assignment, BinaryOperator, Block, Call, Constant, Expression, IfStatement, Item,
-    Jump, Local, Loop, Mode, Name, Operator, Parameter, Program, Statement, UnaryOperator,
+    Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Constant, Expression,
+    IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, Parameter, Program, Statement,
+    TupleLiteral, TypeExpression, UnaryOperator,
 };
 
 /// How each built-in operator the prelude declares is written in Rust, by its heading as
@@ -79,6 +80,10 @@ const BUILTINS: &[(&str, Builtin)] = {
     use Builtin::{Function, Infix, Operand};
     &[
         ("writeln{line: Text}", Function("::detour_runtime::writeln")),
+        (
+            "count{relation: Relation}",
+            Function("::detour_runtime::count"),
+        ),
         ("equal{left: Boolean, right: Boolean}", Infix("==")),
         ("equal{left: Integer, right: Integer}", Infix("==")),
         ("equal{left: Text, right: Text}", Infix("==")),
@@ -290,7 +295,7 @@ fn start(program: &Program) -> Result<String, InternalError> {
     for parameter in &program.parameters {
         let field = format!("supplied.{}", supplied(parameter)?);
         match parameter.mode {
-            Mode::Const if is_copy(&parameter.ty.text) => inputs.push(field),
+            Mode::Const if is_copy(&parameter.ty.text()) => inputs.push(field),
             Mode::Const => inputs.push(format!("&{field}")),
             Mode::Var => inputs.push(format!("&mut {field}")),
             Mode::Out => targets.push(field),
@@ -383,7 +388,7 @@ impl<'c> Generator<'c> {
         &self,
         name: &str,
         heading: &[Parameter],
-        result: Option<&Name>,
+        result: Option<&TypeExpression>,
         body: &Block,
         out: &mut String,
     ) -> Result<(), InternalError> {
@@ -392,9 +397,9 @@ impl<'c> Generator<'c> {
         let mut outs = Vec::new();
         for parameter in heading {
             let variable = identifier(&parameter.name.text);
-            let ty = rust_type(&parameter.ty.text)?;
+            let ty = rust_type(&parameter.ty.text())?;
             match parameter.mode {
-                Mode::Const if is_copy(&parameter.ty.text) => {
+                Mode::Const if is_copy(&parameter.ty.text()) => {
                     parameters.push(format!("{variable}: {ty}"))
                 }
                 Mode::Const => parameters.push(format!("{variable}: &{ty}")),
@@ -403,7 +408,7 @@ impl<'c> Generator<'c> {
             }
         }
         let returns = match (result, &outs[..]) {
-            (Some(ty), _) => format!(" -> {}", rust_type(&ty.text)?),
+            (Some(ty), _) => format!(" -> {}", rust_type(&ty.text())?),
             (None, []) => String::new(),
             (None, [(_, ty)]) => format!(" -> {ty}"),
             (None, _) => {
@@ -430,17 +435,14 @@ impl<'c> Generator<'c> {
                     Mode::Var => Held::Borrowed,
                     Mode::Out => Held::Owned,
                 };
-                (
-                    parameter.name.text.as_str(),
-                    (held, parameter.ty.text.clone()),
-                )
+                (parameter.name.text.as_str(), (held, parameter.ty.text()))
             })
             .collect();
         self.temporaries.set(0);
         self.labels.set(0);
         self.statements(&mut scope, &body.statements, 2, out)?;
         if let (Some(ty), Some(value)) = (result, &body.value) {
-            let rust = self.value(&scope, value, &ty.text)?;
+            let rust = self.value(&scope, value, &ty.text())?;
             for temporary in self.pending.borrow_mut().drain(..) {
                 out.push_str(&format!("        let mut {temporary};\n"));
             }
@@ -656,7 +658,7 @@ impl<'c> Generator<'c> {
                 return internal(format!("no argument for `{}`", parameter.name.text));
             };
             let value = &argument.value;
-            let ty = &parameter.ty.text;
+            let ty = &parameter.ty.text();
             let input = match parameter.mode {
                 Mode::Const if !is_copy(ty) && lends(value, &changed) => {
                     format!("&{}", self.value(scope, value, ty)?)
@@ -765,6 +767,9 @@ impl<'c> Generator<'c> {
             Expression::Unary { .. } | Expression::Binary { .. } | Expression::Call(_) => {
                 return self.operation(scope, value);
             }
+            Expression::Relation {
+                heading, tuples, ..
+            } => return self.relation_literal(scope, heading.as_deref(), tuples),
             Expression::If {
                 condition,
                 then,
@@ -831,6 +836,15 @@ impl<'c> Generator<'c> {
             Expression::Unary { .. } | Expression::Binary { .. } | Expression::Call(_) => {
                 Ok(format!("&{}", self.operation(scope, value)?))
             }
+            Expression::Relation {
+                heading, tuples, ..
+            } if is_copy(ty) => self.relation_literal(scope, heading.as_deref(), tuples),
+            Expression::Relation {
+                heading, tuples, ..
+            } => Ok(format!(
+                "&{}",
+                self.relation_literal(scope, heading.as_deref(), tuples)?
+            )),
             Expression::If { .. } if is_copy(ty) => self.value(scope, value, ty),
             Expression::If {
                 condition,
@@ -995,7 +1009,19 @@ impl<'c> Generator<'c> {
             else {
                 return internal(format!("no argument for `{}`", parameter.name.text));
             };
-            evaluated.push((position, self.argument(scope, value, &parameter.ty.text)?));
+            // A Boolean passed where any relation is taken is passed as the relation it is.
+            let ty = parameter.ty.text();
+            let input = if ty == "Relation"
+                && self.checked.expression_type(&value.span()).as_deref() == Some("Boolean")
+            {
+                format!(
+                    "&::detour_runtime::as_relation({})",
+                    self.value(scope, value, "Boolean")?
+                )
+            } else {
+                self.argument(scope, value, &ty)?
+            };
+            evaluated.push((position, input));
         }
 
         let in_order = evaluated.is_sorted_by_key(|(position, _)| *position);
@@ -1031,6 +1057,95 @@ impl<'c> Generator<'c> {
             .map(|(position, input)| format!("let {} = {input};", local(*position)))
             .collect();
         Ok(format!("{{ {} {invocation} }}", lets.join(" ")))
+    }
+
+    /// A relation literal, as the runtime's relation of its tuples, whose attributes are in the
+    /// order of their names. Their types are those of its heading, or without one, those of the
+    /// first tuple's values, since every tuple's agree; a literal without a heading always has a
+    /// tuple. Each value is stored in the relation, as a variable's value is. A literal with no
+    /// attributes is a Boolean, held as Booleans are: `true` if it has a tuple.
+    fn relation_literal(
+        &self,
+        scope: &Scope,
+        heading: Option<&[AttributeType]>,
+        tuples: &[TupleLiteral],
+    ) -> Result<String, InternalError> {
+        let mut types: Vec<(String, String)> = Vec::new();
+        match (heading, tuples.first()) {
+            (Some(heading), _) => {
+                for attribute in heading {
+                    types.push((attribute.name.text.clone(), attribute.ty.text()));
+                }
+            }
+            (None, Some(tuple)) => {
+                for attribute in &tuple.attributes {
+                    let Some(ty) = self.checked.expression_type(&attribute.value.span()) else {
+                        return internal(format!("`{}` has no type", attribute.name.text));
+                    };
+                    types.push((attribute.name.text.clone(), ty));
+                }
+            }
+            (None, None) => return internal("a relation literal without a heading or a tuple"),
+        }
+        types.sort();
+        if types.is_empty() {
+            return Ok((!tuples.is_empty()).to_string());
+        }
+
+        let mut attributes = Vec::new();
+        for (name, ty) in &types {
+            attributes.push(format!("({name:?}, {})", engine_type(ty)?));
+        }
+        // A tuple's values are evaluated in the order they are written, so where that isn't the
+        // order of the attributes' names, they are evaluated first, in a block, into locals of
+        // their own, as a call's arguments are.
+        let mut rows = Vec::new();
+        for tuple in tuples {
+            let mut evaluated: Vec<(usize, String)> = Vec::new();
+            for (name, ty) in &types {
+                let Some((written, attribute)) = tuple
+                    .attributes
+                    .iter()
+                    .enumerate()
+                    .find(|(_, a)| a.name.text == *name)
+                else {
+                    return internal(format!("a tuple without `{name}`"));
+                };
+                evaluated.push((written, self.value(scope, &attribute.value, ty)?));
+            }
+
+            let in_order = evaluated.is_sorted_by_key(|(written, _)| *written);
+            let local = |written: usize| format!("__value{written}");
+            let values: Vec<String> = evaluated
+                .iter()
+                .map(|(written, value)| {
+                    let value = if in_order {
+                        value.clone()
+                    } else {
+                        local(*written)
+                    };
+                    format!("::detour_runtime::Value::from({value})")
+                })
+                .collect();
+            let row = format!("::std::vec![{}]", values.join(", "));
+            if in_order {
+                rows.push(row);
+                continue;
+            }
+
+            evaluated.sort_by_key(|(written, _)| *written);
+            let lets: Vec<String> = evaluated
+                .iter()
+                .map(|(written, value)| format!("let {} = {value};", local(*written)))
+                .collect();
+            rows.push(format!("{{ {} {row} }}", lets.join(" ")));
+        }
+
+        Ok(format!(
+            "::detour_runtime::relation(&[{}], ::std::vec![{}])",
+            attributes.join(", "),
+            rows.join(", ")
+        ))
     }
 
     /// The place an argument for a `var` or `out` parameter refers to, which the checker
@@ -1097,7 +1212,7 @@ fn attribute(parameter: &Parameter) -> String {
         Mode::Out => "out ",
     };
 
-    format!("{mode}{}: {}", parameter.name.text, parameter.ty.text)
+    format!("{mode}{}: {}", parameter.name.text, parameter.ty.text())
 }
 
 /// The field of what the runtime supplies behind an attribute of the `program` heading.
@@ -1151,8 +1266,12 @@ fn builtin(operator: &Operator) -> Result<Builtin, InternalError> {
     }
 }
 
-/// The Rust type that represents a Detour type. Only the prelude declares types so far.
+/// The Rust type that represents a Detour type. Only the prelude declares types so far, and every
+/// relation type, `Relation` alone included, is the engine's relation.
 fn rust_type(name: &str) -> Result<String, InternalError> {
+    if name == "Relation" || name.starts_with("Relation {") {
+        return Ok("::detour_runtime::Relation".to_owned());
+    }
     match name {
         "Boolean" => Ok("::core::primitive::bool".to_owned()),
         "Integer" => Ok("::core::primitive::i64".to_owned()),
@@ -1163,6 +1282,17 @@ fn rust_type(name: &str) -> Result<String, InternalError> {
 }
 
 /// Whether values of a Detour type are cheap enough to copy that they are passed by value.
+/// The engine's type for an attribute of a relation, which has a type that Detour declares.
+fn engine_type(name: &str) -> Result<&'static str, InternalError> {
+    match name {
+        "Boolean" => Ok("::detour_runtime::Type::Boolean"),
+        "Integer" => Ok("::detour_runtime::Type::Integer"),
+        "Text" => Ok("::detour_runtime::Type::Text"),
+        "Approximate" => Ok("::detour_runtime::Type::Approximate"),
+        _ => internal(format!("no attribute type for `{name}`")),
+    }
+}
+
 fn is_copy(name: &str) -> bool {
     matches!(name, "Boolean" | "Integer" | "Approximate")
 }
@@ -1590,6 +1720,34 @@ mod program {
              let __argument1 = 1_i64; self::pair(__argument1, __argument0) }, \
              &::detour_runtime::Text::literal(\"y\"));"
         ));
+    }
+
+    #[test]
+    fn relations() {
+        // A literal's attributes are in the order of their names, and its values are stored in
+        // it as they would be in variables, evaluated in the order they are written. A relation
+        // is passed by reference, like a Text.
+        let rust = generated(
+            "program {} [
+                 var r := Relation{ {b: \"x\", a: 1} };
+                 var n := count{r} + count{Relation {} {}};
+             ];",
+        );
+        assert!(rust.contains(
+            "let mut r: ::detour_runtime::Relation = ::detour_runtime::relation(\
+             &[(\"a\", ::detour_runtime::Type::Integer), (\"b\", ::detour_runtime::Type::Text)], \
+             ::std::vec![{ let __value0 = ::detour_runtime::Text::literal(\"x\"); \
+             let __value1 = 1_i64; ::std::vec![::detour_runtime::Value::from(__value1), \
+             ::detour_runtime::Value::from(__value0)] }]);"
+        ));
+        assert!(rust.contains(
+            "::detour_runtime::add(::detour_runtime::count(&r), \
+             ::detour_runtime::count(&::detour_runtime::as_relation(false)))"
+        ));
+
+        // The relations with no attributes are Booleans, held as Booleans are.
+        let rust = generated("program {} [ var b := Relation{ {} } and not Relation {} {}; ];");
+        assert!(rust.contains("let mut b: ::core::primitive::bool = (true && (!false));"));
     }
 
     #[test]

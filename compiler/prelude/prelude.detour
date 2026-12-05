@@ -65,6 +65,10 @@ function quotient{left: Approximate, right: Approximate} -> Approximate;
 -- `||`, which joins two texts.
 function concatenate{left: Text, right: Text} -> Text;
 
+-- The number of tuples in `relation`, which can be a relation of any type: `Relation` alone, which
+-- only the prelude writes, is any relation type.
+function count{relation: Relation} -> Integer;
+
 -- Writes `line` to standard output, followed by a line break.
 procedure writeln{line: Text};
 

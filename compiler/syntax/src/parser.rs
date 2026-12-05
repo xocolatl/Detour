@@ -33,9 +33,9 @@
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
-    Argument, Assignment, BinaryOperator, Block, Call, Constant, Expression, File, IfStatement,
-    Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter, Program, Span,
-    Statement, TypeDeclaration, UnaryOperator,
+    Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Constant, Expression, File,
+    IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter, Program,
+    Span, Statement, TupleAttribute, TupleLiteral, TypeDeclaration, TypeExpression, UnaryOperator,
 };
 
 /// What a block holds: a statement, or the value it ends with.
@@ -341,7 +341,7 @@ impl<'s> Parser<'s> {
         let name = self.name("a name", Highlight::Function)?;
         let parameters = self.heading()?;
         let result = if self.eat_symbol("->") {
-            Some(self.name("a type", Highlight::Type)?)
+            Some(self.type_expression()?)
         } else {
             None
         };
@@ -354,7 +354,7 @@ impl<'s> Parser<'s> {
                 "a function must say what type it returns, as in `-> Integer`".to_owned(),
             ),
             (OperatorKind::Procedure, Some(ty)) => self.error(
-                ty.span.clone(),
+                ty.span(),
                 "a procedure doesn't return a value, so it can't have `->`".to_owned(),
             ),
             _ => {}
@@ -413,9 +413,9 @@ impl<'s> Parser<'s> {
             let mode = self.mode(false);
             let name = self.name("a parameter name", Highlight::Parameter)?;
             self.expect_symbol(":")?;
-            let ty = self.name("a type", Highlight::Type)?;
+            let ty = self.type_expression()?;
 
-            let span = start..ty.span.end;
+            let span = start..ty.span().end;
             parameters.push(Parameter {
                 mode,
                 name,
@@ -429,6 +429,64 @@ impl<'s> Parser<'s> {
         self.expect_symbol("}")?;
 
         Some(parameters)
+    }
+
+    /// A type: a declared type's name, or `Relation`, followed by a heading for a relation type,
+    /// or alone for any relation type. `Relation` is a keyword wherever a type is.
+    fn type_expression(&mut self) -> Option<TypeExpression> {
+        if self.word_at(0) != Some("Relation") {
+            return self
+                .name("a type", Highlight::Type)
+                .map(TypeExpression::Named);
+        }
+
+        let keyword = self.keyword();
+        if !self.at_symbol("{") {
+            return Some(TypeExpression::Relation {
+                heading: None,
+                span: keyword,
+            });
+        }
+        let (heading, end) = self.attribute_types()?;
+        Some(TypeExpression::Relation {
+            heading: Some(heading),
+            span: keyword.start..end,
+        })
+    }
+
+    /// `{name: Type, ...}`, the heading of a relation type, where a trailing comma is allowed,
+    /// and where its closing `}` ends. An attribute's type can't be a relation type yet.
+    fn attribute_types(&mut self) -> Option<(Vec<AttributeType>, usize)> {
+        self.expect_symbol("{")?;
+
+        let mut attributes: Vec<AttributeType> = Vec::new();
+        while !self.at_symbol("}") {
+            let name = self.name("an attribute name", Highlight::Parameter)?;
+            self.expect_symbol(":")?;
+            let ty = self.type_expression()?;
+            if let TypeExpression::Relation { span, .. } = &ty {
+                self.unsupported(span.clone(), "relation-valued attributes");
+                return None;
+            }
+            if attributes.iter().any(|other| other.name.text == name.text) {
+                self.error(
+                    name.span.clone(),
+                    format!(
+                        "this heading already has an attribute named `{}`",
+                        name.text
+                    ),
+                );
+            }
+
+            let span = name.span.start..ty.span().end;
+            attributes.push(AttributeType { name, ty, span });
+            if !self.eat_symbol(",") {
+                break;
+            }
+        }
+        let end = self.expect_symbol("}")?.end;
+
+        Some((attributes, end))
     }
 
     /// An optional mode. A mode word is a keyword only when what follows it can't be read any
@@ -553,7 +611,7 @@ impl<'s> Parser<'s> {
         let start = self.keyword().start;
         let name = self.name("a variable name", Highlight::Variable)?;
         let ty = if self.eat_symbol(":") {
-            Some(self.name("a type", Highlight::Type)?)
+            Some(self.type_expression()?)
         } else {
             None
         };
@@ -1091,6 +1149,10 @@ impl<'s> Parser<'s> {
                 self.unsupported(span, "rational numbers");
                 None
             }
+            // `Relation` followed by `{` starts a relation literal.
+            TokenKind::Word if &self.src[span.clone()] == "Relation" && self.symbol_at(1, "{") => {
+                self.relation_literal()
+            }
             // A name followed by `{` is a call of a function, such as `area{width: 3, height: 4}`.
             TokenKind::Word if self.symbol_at(1, "{") => {
                 let name = self.name("a function name", Highlight::Function)?;
@@ -1127,6 +1189,103 @@ impl<'s> Parser<'s> {
                 None
             }
         }
+    }
+
+    /// `Relation{ tuple, ... }`, whose heading is inferred from its tuples, or
+    /// `Relation {name: Type, ...} { tuple, ... }`, with its heading given, as a relation with
+    /// no tuples needs, since there is nothing to infer it from. A `{` right after the first one
+    /// starts the tuples; anything else starts a heading, `}` included, as in `Relation {} {}`.
+    fn relation_literal(&mut self) -> Option<Expression> {
+        let start = self.keyword().start;
+        let heading = if self.symbol_at(1, "{") {
+            None
+        } else {
+            let (heading, end) = self.attribute_types()?;
+            if !self.at_symbol("{") {
+                self.error(
+                    start..end,
+                    "a relation with no tuples needs its heading, as in `Relation {name: Text} {}`"
+                        .to_owned(),
+                );
+                return None;
+            }
+            Some(heading)
+        };
+
+        self.expect_symbol("{")?;
+        let mut tuples = Vec::new();
+        while !self.at_symbol("}") {
+            tuples.push(self.tuple_literal()?);
+            if !self.eat_symbol(",") {
+                break;
+            }
+        }
+        let end = self.expect_symbol("}")?.end;
+
+        Some(Expression::Relation {
+            heading,
+            tuples,
+            span: start..end,
+        })
+    }
+
+    /// `{name: value, ...}`, a tuple of a relation literal, where `{name}` is short for
+    /// `{name: name}` and a trailing comma is allowed.
+    fn tuple_literal(&mut self) -> Option<TupleLiteral> {
+        let start = self.expect_symbol("{")?.start;
+
+        let mut attributes: Vec<TupleAttribute> = Vec::new();
+        while !self.at_symbol("}") {
+            let attribute = if self.word_at(0).is_some() && self.symbol_at(1, ":") {
+                let name = self.name("an attribute name", Highlight::Parameter)?;
+                self.bump(); // the `:`
+                let value = self.expression()?;
+                TupleAttribute {
+                    span: name.span.start..value.span().end,
+                    name,
+                    value,
+                }
+            } else if self.word_at(0).is_some()
+                && (self.symbol_at(1, ",") || self.symbol_at(1, "}"))
+            {
+                let name = self.name("an attribute name", Highlight::Variable)?;
+                TupleAttribute {
+                    span: name.span.clone(),
+                    value: Expression::Name(name.clone()),
+                    name,
+                }
+            } else {
+                let span = self.here();
+                self.error(
+                    span,
+                    "say which attribute this value is for, as in `name: value`".to_owned(),
+                );
+                return None;
+            };
+
+            if attributes
+                .iter()
+                .any(|other| other.name.text == attribute.name.text)
+            {
+                self.error(
+                    attribute.name.span.clone(),
+                    format!(
+                        "this tuple already has an attribute named `{}`",
+                        attribute.name.text
+                    ),
+                );
+            }
+            attributes.push(attribute);
+            if !self.eat_symbol(",") {
+                break;
+            }
+        }
+        let end = self.expect_symbol("}")?.end;
+
+        Some(TupleLiteral {
+            attributes,
+            span: start..end,
+        })
     }
 
     /// What a text literal stands for: the text between its quotes, with each escape replaced
@@ -1387,7 +1546,7 @@ mod tests {
             };
             assert_eq!(parameter.mode, Mode::Var);
             assert_eq!(
-                (parameter.name.text.as_str(), parameter.ty.text.as_str()),
+                (parameter.name.text.as_str(), parameter.ty.text().as_str()),
                 ("exit_code", "Integer")
             );
             assert_eq!(program.body.is_some(), src.contains('['));
@@ -1451,12 +1610,12 @@ mod tests {
 
         let file = parse(src).file;
         let statements = &operators(&file)[0].body.as_ref().unwrap().statements;
-        let locals: Vec<(&str, Option<&str>, bool)> = statements
+        let locals: Vec<(&str, Option<String>, bool)> = statements
             .iter()
             .filter_map(|statement| match statement {
                 Statement::Local(local) => Some((
                     local.name.text.as_str(),
-                    local.ty.as_ref().map(|ty| ty.text.as_str()),
+                    local.ty.as_ref().map(TypeExpression::text),
                     local.value.is_some(),
                 )),
                 _ => None,
@@ -1465,8 +1624,8 @@ mod tests {
         assert_eq!(
             locals,
             [
-                ("a", Some("Integer"), false),
-                ("b", Some("Text"), true),
+                ("a", Some("Integer".to_owned()), false),
+                ("b", Some("Text".to_owned()), true),
                 ("c", None, true),
             ]
         );
@@ -1527,6 +1686,20 @@ mod tests {
                 Expression::Text { value, .. } => format!("{value:?}"),
                 Expression::Boolean { value, .. } => value.to_string(),
                 Expression::Name(name) => name.text.clone(),
+                Expression::Relation { tuples, .. } => {
+                    let tuples: Vec<String> = tuples
+                        .iter()
+                        .map(|tuple| {
+                            let attributes: Vec<String> = tuple
+                                .attributes
+                                .iter()
+                                .map(|a| format!("{}: {}", a.name.text, show(&a.value)))
+                                .collect();
+                            format!("{{{}}}", attributes.join(", "))
+                        })
+                        .collect();
+                    format!("Relation{{{}}}", tuples.join(", "))
+                }
                 Expression::Call(call) => {
                     let arguments: Vec<String> = call
                         .arguments
@@ -1861,7 +2034,7 @@ mod tests {
         let modes = |o: &Operator| o.parameters.iter().map(|p| p.mode).collect::<Vec<_>>();
         assert_eq!(names(f), ["a", "out"]);
         assert_eq!(modes(f), [Mode::Const, Mode::Const]);
-        assert_eq!(f.result.as_ref().unwrap().text, "Boolean");
+        assert_eq!(f.result.as_ref().unwrap().text(), "Boolean");
         assert!(f.body.is_none());
         assert_eq!(modes(p), [Mode::Out, Mode::Var, Mode::Const]);
     }
@@ -2157,6 +2330,98 @@ mod tests {
         assert_eq!(
             &"procedure p{} [ x := area{width: 3, height: 4}; ];"[call.span.clone()],
             "area{width: 3, height: 4}"
+        );
+    }
+
+    #[test]
+    fn relation_types() {
+        let types = |src: &str| -> Vec<String> {
+            let file = parse(src).file;
+            operators(&file)[0]
+                .parameters
+                .iter()
+                .map(|p| p.ty.text())
+                .collect()
+        };
+
+        // A relation type's text puts its attributes in the order of their names, so that
+        // headings written in different orders give the same type. With no attributes, it is
+        // Boolean.
+        assert_eq!(
+            types(
+                "procedure p{r: Relation {name: Text, age: Integer}, s: Relation {}, t: Relation};"
+            ),
+            ["Relation {age: Integer, name: Text}", "Boolean", "Relation"]
+        );
+        assert_eq!(
+            problems("procedure p{r: Relation {a: Integer, a: Text}};"),
+            [problem(
+                "this heading already has an attribute named `a`",
+                "a"
+            )]
+        );
+        assert_eq!(
+            problems("procedure p{r: Relation {a: Relation {b: Integer}}};"),
+            [problem(
+                "relation-valued attributes aren't supported yet",
+                "Relation {b: Integer}"
+            )]
+        );
+    }
+
+    #[test]
+    fn relation_literals() {
+        assert_eq!(
+            grouped("Relation{ {name: \"Ann\", age: 1 + 2}, {age: 3, name} }"),
+            "Relation{{name: \"Ann\", age: (1 + 2)}, {age: 3, name: name}}"
+        );
+        assert_eq!(grouped("Relation{ {} }"), "Relation{{}}");
+
+        // A heading is given before the tuples, as one with no tuples needs.
+        let file =
+            parse("procedure p{} [ x := Relation {} {}; y := Relation {a: Integer} {}; ];").file;
+        let headings: Vec<Option<usize>> = operators(&file)[0]
+            .body
+            .as_ref()
+            .unwrap()
+            .statements
+            .iter()
+            .map(|statement| match statement {
+                Statement::Assignment(Assignment {
+                    value:
+                        Expression::Relation {
+                            heading, tuples, ..
+                        },
+                    ..
+                }) => {
+                    assert!(tuples.is_empty());
+                    heading.as_ref().map(Vec::len)
+                }
+                _ => panic!("an assignment of a relation"),
+            })
+            .collect();
+        assert_eq!(headings, [Some(0), Some(1)]);
+
+        assert_eq!(
+            problems("procedure p{} [ x := Relation {}; ];"),
+            [problem(
+                "a relation with no tuples needs its heading, as in `Relation {name: Text} {}`",
+                "Relation {}"
+            )]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := Relation{ {a: 1, a: 2} }; ];"),
+            [problem(
+                "this tuple already has an attribute named `a`",
+                "a"
+            )]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := Relation{ {1} }; ];"),
+            [problem(
+                "say which attribute this value is for, as in `name: value`",
+                "1"
+            )]
         );
     }
 

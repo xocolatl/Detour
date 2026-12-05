@@ -51,6 +51,8 @@ function quotient{left: Approximate, right: Approximate} -> Approximate;
 
 function concatenate{left: Text, right: Text} -> Text;
 
+function count{relation: Relation} -> Integer;
+
 procedure writeln{line: Text};
 
 program {var exit_code: Integer};
@@ -63,6 +65,9 @@ program {var exit_code: Integer};
   as the sections on operations on Integers, Approximates, and Texts, and on comparisons and
   Booleans, describe (see <ref to="integer-operations"/>, <ref to="approximate-operations"/>,
   <ref to="text-operations"/>, and <ref to="boolean-operations"/>).</p>
+
+  <p><code>count</code> gives the number of tuples in a relation of any type, a Boolean
+  included (see <ref to="relation-types"/>).</p>
 
   <p><code>writeln</code> writes the characters of <code>line</code> to standard output,
   followed by a line feed, U+000A. A failure to write is a runtime error (see
