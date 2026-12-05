@@ -467,3 +467,32 @@ fn each_ordering_is_the_complement_of_another() {
         );
     }
 }
+
+#[test]
+fn methods_do_what_the_operators_do() {
+    let r = rel!({a: Integer, b: Integer} [1, 2] [2, 3]);
+    let s = rel!({b: Integer, c: Integer} [2, 5] [3, 6]);
+
+    assert_eq!(r.and(&s).unwrap(), and(&r, &s).unwrap());
+    let some_b = rel!({b: Integer} [2]);
+    assert_eq!(r.and_not(&some_b).unwrap(), and_not(&r, &some_b).unwrap());
+    assert_eq!(r.remove(&["b"]).unwrap(), remove(&r, &["b"]).unwrap());
+    assert_eq!(r.rename("b", "x").unwrap(), rename(&r, "b", "x").unwrap());
+    assert_eq!(r.tclose().unwrap(), tclose(&r).unwrap());
+
+    // Projecting keeps the named attributes, and several renames happen one after another.
+    assert_eq!(r.project(&["a"]).unwrap(), remove(&r, &["b"]).unwrap());
+    assert_eq!(
+        r.rename_all(&[("a", "x"), ("b", "y")]).unwrap(),
+        rename(&rename(&r, "a", "x").unwrap(), "b", "y").unwrap()
+    );
+}
+
+#[test]
+fn projecting_onto_an_unknown_attribute_is_an_error() {
+    let r = suppliers();
+    assert_eq!(
+        r.project(&["s", "z"]).unwrap_err(),
+        Error::UnknownAttribute("z".into())
+    );
+}

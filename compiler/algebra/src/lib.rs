@@ -11,9 +11,12 @@
 //! The operators follow Algebra A from *The Third Manifesto*, Appendix A: [`and`], [`or`],
 //! [`not`], [`rename`], [`remove`], [`compose`], and [`tclose`], plus [`and_not`], the finite
 //! form of `a ◄AND► (◄NOT► b)`. Restriction and extension are ◄AND► with a [`Relconst`], a
-//! relation that stands for an operator: see [`and_relconst`] and [`and_not_relconst`].
+//! relation that stands for an operator: see [`and_relconst`] and [`and_not_relconst`]. Each
+//! operator but ◄NOT► is also a method of [`Relation`], so that expressions can be written in
+//! the order they are worked out: `a.and(&b)?.project(&["x"])?`.
 
 mod error;
+mod methods;
 mod ops;
 mod relation;
 mod relconst;

@@ -36,11 +36,11 @@
 //! parameter of a heading that has one, provided it is the call's only argument. A heading fits
 //! when every argument goes to exactly one parameter, every parameter gets exactly one argument,
 //! and the types and modes agree.
+//!
+//! The expressions are written with the operators as methods (see `detour_algebra`), so that
+//! each reads in the order it is worked out: `f.parameters.project(&["routine"])?.and(...)?`.
 
-use detour_algebra::{
-    Attribute, Error, Name, Relation, Relconst, Tuple, Value, and, and_not, and_relconst, or,
-    remove, rename, tclose,
-};
+use detour_algebra::{Attribute, Error, Relation, Relconst, Tuple, Value};
 use detour_syntax::ast::Span;
 use detour_syntax::parser::Diagnostic;
 
@@ -75,25 +75,24 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
 
     // The stages after checking find local variables and expressions in the syntax trees by
     // where they start.
-    let local_types = and(
-        &and(&project(&f.locals, &["declaration"])?, &v.types)?,
-        &project(&f.declarations, &["declaration", "start"])?,
-    )?;
-    let moved = and(
-        &moves(f, &v)?,
-        &project(&f.expression_spans, &["expression", "start"])?,
-    )?;
+    let locals = f
+        .locals
+        .project(&["declaration"])?
+        .and(&v.types)?
+        .and(&f.declarations.project(&["declaration", "start"])?)?
+        .project(&["start", "type"])?
+        .rename("start", "local")?;
+    let moves = moves(f, &v)?
+        .and(&f.expression_spans.project(&["expression", "start"])?)?
+        .project(&["start"])?
+        .rename("start", "expression")?;
 
     Ok(Outcome {
         diagnostics: found,
         calls,
         arguments,
-        locals: rename(
-            &project(&local_types, &["start", "type"])?,
-            "start",
-            "local",
-        )?,
-        moves: rename(&project(&moved, &["start"])?, "start", "expression")?,
+        locals,
+        moves,
     })
 }
 
@@ -105,14 +104,12 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     }
 
     let operators = in_checked(
-        &rename(
-            &project(&f.operators, &["routine", "name"])?,
-            "routine",
-            "declaration",
-        )?,
+        &f.operators
+            .project(&["routine", "name"])?
+            .rename("routine", "declaration")?,
         f,
     )?;
-    let bodiless = and_not(&operators, &rename(&f.bodies, "routine", "declaration")?)?;
+    let bodiless = operators.and_not(&f.bodies.rename("routine", "declaration")?)?;
     report(found, &bodiless, |row| {
         format!(
             "`{}` has no body; only the prelude declares built-in operators",
@@ -133,19 +130,17 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 
 /// Unknown types in headings, and types declared more than once.
 fn types(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let declared = project(&f.types, &["type"])?;
-    let unknown = and_not(&f.type_uses, &declared)?;
-    report(found, &and(&unknown, &f.use_spans)?, |row| {
+    let unknown = f.type_uses.and_not(&f.types.project(&["type"])?)?;
+    report(found, &unknown.and(&f.use_spans)?, |row| {
         format!("there is no type named `{}`", row.text("type"))
     });
 
     // Two declarations of one name, reported where the program makes them.
-    let others = rename(&f.types, "declaration", "other")?;
-    let pairs = and(&f.types, &others)?;
-    let duplicates = project(
-        &and_relconst(&pairs, &Relconst::not_equal("declaration", "other"))?,
-        &["type", "declaration"],
-    )?;
+    let duplicates = f
+        .types
+        .and(&f.types.rename("declaration", "other")?)?
+        .and_relconst(&Relconst::not_equal("declaration", "other"))?
+        .project(&["type", "declaration"])?;
     report(found, &in_checked(&duplicates, f)?, |row| {
         format!("there is more than one type named `{}`", row.text("type"))
     });
@@ -155,15 +150,13 @@ fn types(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 
 /// Headings that name two parameters alike, and functions with parameters they could change.
 fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let parameters = project(&f.parameters, &["routine", "parameter", "declaration"])?;
-    let others = rename(&parameters, "declaration", "other")?;
-    let duplicates = project(
-        &and_relconst(
-            &and(&parameters, &others)?,
-            &Relconst::not_equal("declaration", "other"),
-        )?,
-        &["parameter", "declaration"],
-    )?;
+    let parameters = f
+        .parameters
+        .project(&["routine", "parameter", "declaration"])?;
+    let duplicates = parameters
+        .and(&parameters.rename("declaration", "other")?)?
+        .and_relconst(&Relconst::not_equal("declaration", "other"))?
+        .project(&["parameter", "declaration"])?;
     report(found, &in_checked(&duplicates, f)?, |row| {
         format!(
             "this heading already has a parameter named `{}`",
@@ -172,21 +165,20 @@ fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     });
 
     // A function sees its parameters only as values; changing them is for procedures.
-    let functions = project(
-        &and(&f.operators, &constant("kind", "function"))?,
-        &["routine"],
-    )?;
-    let changeable = and_not(&f.parameters, &constant("mode", "const"))?;
-    report(
-        found,
-        &in_checked(&and(&changeable, &functions)?, f)?,
-        |row| {
-            format!(
-                "a function's parameters can't be `{}`; only procedures change their arguments",
-                row.text("mode")
-            )
-        },
-    );
+    let functions = f
+        .operators
+        .and(&constant("kind", "function"))?
+        .project(&["routine"])?;
+    let changeable = f
+        .parameters
+        .and_not(&constant("mode", "const"))?
+        .and(&functions)?;
+    report(found, &in_checked(&changeable, f)?, |row| {
+        format!(
+            "a function's parameters can't be `{}`; only procedures change their arguments",
+            row.text("mode")
+        )
+    });
 
     Ok(())
 }
@@ -196,16 +188,16 @@ fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 /// there; the heading can leave out whatever the program doesn't use. The prelude has at most
 /// one, without a body, since its heading only says what the runtime supplies.
 fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let declared = in_checked(&rename(&f.programs, "routine", "declaration")?, f)?;
-    let ours = project(&declared, &["declaration"])?;
+    let declared = in_checked(&f.programs.rename("routine", "declaration")?, f)?;
+    let ours = declared.project(&["declaration"])?;
     let several = more_than_one(&ours, "declaration", &["declaration"])?;
-    report(found, &and(&several, &f.declarations)?, |_| {
+    report(found, &several.and(&f.declarations)?, |_| {
         "there is more than one `program`".to_owned()
     });
 
-    let bodies = rename(&f.bodies, "routine", "declaration")?;
+    let bodies = f.bodies.rename("routine", "declaration")?;
     if f.checked == PRELUDE {
-        report(found, &and(&declared, &bodies)?, |_| {
+        report(found, &declared.and(&bodies)?, |_| {
             "the prelude's `program` has no body; its heading says what the runtime supplies"
                 .to_owned()
         });
@@ -219,33 +211,29 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         });
     }
 
-    let bodiless = and_not(&declared, &bodies)?;
-    report(found, &bodiless, |_| {
+    report(found, &declared.and_not(&bodies)?, |_| {
         "this `program` has no body; only the prelude declares `program` without one".to_owned()
     });
 
     // What the program asks for, against what the prelude's `program` supplies.
-    let theirs = rename(&ours, "declaration", "routine")?;
-    let preludes = and_not(&f.programs, &theirs)?;
-    let supplied = rename_all(
-        &project(
-            &and(&f.parameters, &preludes)?,
-            &["parameter", "type", "mode"],
-        )?,
-        &[("type", "supplied_type"), ("mode", "supplied_mode")],
-    )?;
-    let asked = project(
-        &and(&f.parameters, &theirs)?,
-        &["parameter", "type", "mode", "declaration"],
-    )?;
+    let theirs = ours.rename("declaration", "routine")?;
+    let supplied = f
+        .parameters
+        .and(&f.programs.and_not(&theirs)?)?
+        .project(&["parameter", "type", "mode"])?
+        .rename_all(&[("type", "supplied_type"), ("mode", "supplied_mode")])?;
+    let asked =
+        f.parameters
+            .and(&theirs)?
+            .project(&["parameter", "type", "mode", "declaration"])?;
 
-    let unknown = and_not(&asked, &project(&supplied, &["parameter"])?)?;
+    let unknown = asked.and_not(&supplied.project(&["parameter"])?)?;
     report(found, &in_checked(&unknown, f)?, |row| {
         format!("the runtime doesn't supply `{}`", row.text("parameter"))
     });
 
-    let matched = and(&asked, &supplied)?;
-    let wrong_type = and_relconst(&matched, &Relconst::not_equal("type", "supplied_type"))?;
+    let matched = asked.and(&supplied)?;
+    let wrong_type = matched.and_relconst(&Relconst::not_equal("type", "supplied_type"))?;
     report(found, &in_checked(&wrong_type, f)?, |row| {
         format!(
             "the runtime supplies `{}` as `{}`, not `{}`",
@@ -254,7 +242,7 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             row.text("type")
         )
     });
-    let wrong_mode = and_relconst(&matched, &Relconst::not_equal("mode", "supplied_mode"))?;
+    let wrong_mode = matched.and_relconst(&Relconst::not_equal("mode", "supplied_mode"))?;
     report(found, &in_checked(&wrong_mode, f)?, |row| {
         format!(
             "`{}` must be `{}`, as the runtime supplies it",
@@ -268,11 +256,10 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 
 /// Integer literals that don't fit in an Integer, which holds 64 bits.
 fn literals(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let too_large = and_not(
-        &f.integer_literals,
-        &project(&f.integer_values, &["expression"])?,
-    )?;
-    report(found, &and(&too_large, &f.expression_spans)?, |row| {
+    let too_large = f
+        .integer_literals
+        .and_not(&f.integer_values.project(&["expression"])?)?;
+    report(found, &too_large.and(&f.expression_spans)?, |row| {
         format!(
             "`{}` is too large for an Integer, whose largest value is {}",
             row.text("digits"),
@@ -288,16 +275,15 @@ fn literals(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 fn scope(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     let message = |row: &Row| format!("there is no `{}` here", row.text("variable"));
 
-    let unbound = and_not(&f.references, &project(&v.bound, &["expression"])?)?;
-    report(found, &and(&unbound, &f.expression_spans)?, message);
+    let unbound = f.references.and_not(&v.bound.project(&["expression"])?)?;
+    report(found, &unbound.and(&f.expression_spans)?, message);
 
-    let targets = rename(
-        &project(&f.assignments, &["assignment", "target"])?,
-        "target",
-        "variable",
-    )?;
-    let unassignable = and_not(&targets, &project(&v.assigned, &["assignment"])?)?;
-    report(found, &and(&unassignable, &f.assignment_spans)?, message);
+    let unassignable = f
+        .assignments
+        .project(&["assignment", "target"])?
+        .rename("target", "variable")?
+        .and_not(&v.assigned.project(&["assignment"])?)?;
+    report(found, &unassignable.and(&f.assignment_spans)?, message);
 
     Ok(())
 }
@@ -305,54 +291,38 @@ fn scope(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Er
 /// Local variables: none is named like a variable declared before it in its routine, and a
 /// value it is declared with has its declared type.
 fn locals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let earlier = rename_all(
-        &v.declared,
-        &[("declaration", "other"), ("from", "other_from")],
-    )?;
-    let named_alike = and_relconst(
-        &and(&rename(&f.locals, "step", "from")?, &earlier)?,
-        &Relconst::less("other_from", "from"),
-    )?;
-    report(
-        found,
-        &in_checked(&project(&named_alike, &["declaration", "variable"])?, f)?,
-        |row| {
-            format!(
-                "there is already a variable named `{}` here",
-                row.text("variable")
-            )
-        },
-    );
+    let earlier = v
+        .declared
+        .rename_all(&[("declaration", "other"), ("from", "other_from")])?;
+    let named_alike = f
+        .locals
+        .rename("step", "from")?
+        .and(&earlier)?
+        .and_relconst(&Relconst::less("other_from", "from"))?
+        .project(&["declaration", "variable"])?;
+    report(found, &in_checked(&named_alike, f)?, |row| {
+        format!(
+            "there is already a variable named `{}` here",
+            row.text("variable")
+        )
+    });
 
-    let declared = and(
-        &and(
-            &project(&f.locals, &["declaration", "variable"])?,
-            &rename(&f.local_types, "type", "variable_type")?,
-        )?,
-        &f.initializers,
-    )?;
-    let wrong_type = and_relconst(
-        &and(&declared, &v.expression_types)?,
-        &Relconst::not_equal("type", "variable_type"),
-    )?;
-    report(
-        found,
-        &and(
-            &project(
-                &wrong_type,
-                &["expression", "variable", "variable_type", "type"],
-            )?,
-            &f.expression_spans,
-        )?,
-        |row| {
-            format!(
-                "`{}` takes `{}`, but this value is `{}`",
-                row.text("variable"),
-                row.text("variable_type"),
-                row.text("type")
-            )
-        },
-    );
+    let wrong_type = f
+        .locals
+        .project(&["declaration", "variable"])?
+        .and(&f.local_types.rename("type", "variable_type")?)?
+        .and(&f.initializers)?
+        .and(&v.expression_types)?
+        .and_relconst(&Relconst::not_equal("type", "variable_type"))?
+        .project(&["expression", "variable", "variable_type", "type"])?;
+    report(found, &wrong_type.and(&f.expression_spans)?, |row| {
+        format!(
+            "`{}` takes `{}`, but this value is `{}`",
+            row.text("variable"),
+            row.text("variable_type"),
+            row.text("type")
+        )
+    });
 
     Ok(())
 }
@@ -360,48 +330,33 @@ fn locals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), E
 /// Assignments: only a variable that may be changed can be assigned, and only a value of its
 /// type.
 fn assignments(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let targets = and(
-        &and(
-            &rename(
-                &project(&f.assignments, &["assignment", "target", "expression"])?,
-                "target",
-                "variable",
-            )?,
-            &v.assigned,
-        )?,
-        &rename(&v.types, "type", "variable_type")?,
-    )?;
+    let targets = f
+        .assignments
+        .project(&["assignment", "target", "expression"])?
+        .rename("target", "variable")?
+        .and(&v.assigned)?
+        .and(&v.types.rename("type", "variable_type")?)?;
 
-    let unchangeable = and(&targets, &constant("variable_mode", "const"))?;
-    report(found, &and(&unchangeable, &f.assignment_spans)?, |row| {
+    let unchangeable = targets.and(&constant("variable_mode", "const"))?;
+    report(found, &unchangeable.and(&f.assignment_spans)?, |row| {
         format!(
             "`{}` can't be changed here, so it can't be assigned",
             row.text("variable")
         )
     });
 
-    let wrong_type = and_relconst(
-        &and(&targets, &v.expression_types)?,
-        &Relconst::not_equal("type", "variable_type"),
-    )?;
-    report(
-        found,
-        &and(
-            &project(
-                &wrong_type,
-                &["expression", "variable", "variable_type", "type"],
-            )?,
-            &f.expression_spans,
-        )?,
-        |row| {
-            format!(
-                "`{}` takes `{}`, but this value is `{}`",
-                row.text("variable"),
-                row.text("variable_type"),
-                row.text("type")
-            )
-        },
-    );
+    let wrong_type = targets
+        .and(&v.expression_types)?
+        .and_relconst(&Relconst::not_equal("type", "variable_type"))?
+        .project(&["expression", "variable", "variable_type", "type"])?;
+    report(found, &wrong_type.and(&f.expression_spans)?, |row| {
+        format!(
+            "`{}` takes `{}`, but this value is `{}`",
+            row.text("variable"),
+            row.text("variable_type"),
+            row.text("type")
+        )
+    });
 
     Ok(())
 }
@@ -416,37 +371,29 @@ fn assignments(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
 /// the statement's own, and not yet in the statement's other expressions. A procedure without a
 /// body is built in and keeps the rule by itself.
 fn definite_assignment(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let given = rename(&v.given(f)?, "step", "given")?;
+    let given = v.given(f)?.rename("step", "given")?;
 
     // An `out` parameter of a routine with a body that no step gives a value.
-    let out_parameters = rename(
-        &project(
-            &and(&f.parameters, &constant("mode", "out"))?,
-            &["routine", "parameter", "declaration"],
-        )?,
-        "parameter",
-        "variable",
-    )?;
-    let procedures = rename(
-        &project(&f.operators, &["routine", "name"])?,
-        "name",
-        "procedure",
-    )?;
-    let never = and(
-        &and_not(
-            &and(&out_parameters, &f.bodies)?,
-            &project(&given, &["declaration"])?,
-        )?,
-        &f.declarations,
-    )?;
-    report(found, &and(&never, &procedures)?, |row| {
+    let never = f
+        .parameters
+        .and(&constant("mode", "out"))?
+        .project(&["routine", "parameter", "declaration"])?
+        .rename("parameter", "variable")?
+        .and(&f.bodies)?
+        .and_not(&given.project(&["declaration"])?)?
+        .and(&f.declarations)?;
+    let procedures = f
+        .operators
+        .project(&["routine", "name"])?
+        .rename("name", "procedure")?;
+    report(found, &never.and(&procedures)?, |row| {
         format!(
             "`{}` must be given a value before `{}` returns",
             row.text("variable"),
             row.text("procedure")
         )
     });
-    report(found, &and(&never, &f.programs)?, |row| {
+    report(found, &never.and(&f.programs)?, |row| {
         format!(
             "`{}` must be given a value before the program ends",
             row.text("variable")
@@ -454,17 +401,18 @@ fn definite_assignment(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) ->
     });
 
     // A read of a variable the routine owns, with nothing giving it a value at an earlier step.
-    let reads = and(&v.reads(f)?, &v.owned)?;
-    let given_earlier = project(
-        &and_relconst(&and(&reads, &given)?, &Relconst::less("given", "step"))?,
-        &["expression"],
-    )?;
-    let too_early = and_not(&reads, &given_earlier)?;
-    report(
-        found,
-        &and(&and(&too_early, &f.references)?, &f.expression_spans)?,
-        |row| format!("`{}` has no value yet here", row.text("variable")),
-    );
+    let reads = v.reads(f)?.and(&v.owned)?;
+    let given_earlier = reads
+        .and(&given)?
+        .and_relconst(&Relconst::less("given", "step"))?
+        .project(&["expression"])?;
+    let too_early = reads
+        .and_not(&given_earlier)?
+        .and(&f.references)?
+        .and(&f.expression_spans)?;
+    report(found, &too_early, |row| {
+        format!("`{}` has no value yet here", row.text("variable"))
+    });
 
     Ok(())
 }
@@ -477,56 +425,47 @@ fn definite_assignment(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) ->
 /// An `out` parameter's value is read when the routine returns. So far every body is
 /// straight-line code, so what happens after a read is what happens at later steps.
 fn moves(f: &Facts, v: &Variables) -> Result<Relation, Error> {
-    let by_value = or(
-        &project(&f.assignments, &["expression"])?,
-        &project(&f.initializers, &["expression"])?,
-    )?;
-    let candidates = and(
-        &and(&v.bound, &by_value)?,
-        &and(&v.owned, &project(&f.expressions, &["expression", "step"])?)?,
+    let by_value = f
+        .assignments
+        .project(&["expression"])?
+        .or(&f.initializers.project(&["expression"])?)?;
+    let candidates = v.bound.and(&by_value)?.and(
+        &v.owned
+            .and(&f.expressions.project(&["expression", "step"])?)?,
     )?;
 
-    let reads = rename_all(
-        &v.reads(f)?,
-        &[("expression", "read"), ("step", "read_step")],
-    )?;
-    let writes = rename(&v.given(f)?, "step", "write_step")?;
+    let reads = v
+        .reads(f)?
+        .rename_all(&[("expression", "read"), ("step", "read_step")])?;
+    let writes = v.given(f)?.rename("step", "write_step")?;
 
     // A read at a later step needs the value, unless a write in between replaces it.
-    let later = and_relconst(
-        &and(&candidates, &reads)?,
-        &Relconst::less("step", "read_step"),
-    )?;
-    let replaced = project(
-        &and_relconst(
-            &and_relconst(
-                &and(&later, &writes)?,
-                &Relconst::less("step", "write_step"),
-            )?,
-            &Relconst::less("write_step", "read_step"),
-        )?,
-        &["expression", "read"],
-    )?;
-    let needed_later = project(&and_not(&later, &replaced)?, &["expression"])?;
+    let later = candidates
+        .and(&reads)?
+        .and_relconst(&Relconst::less("step", "read_step"))?;
+    let replaced = later
+        .and(&writes)?
+        .and_relconst(&Relconst::less("step", "write_step"))?
+        .and_relconst(&Relconst::less("write_step", "read_step"))?
+        .project(&["expression", "read"])?;
+    let needed_later = later.and_not(&replaced)?.project(&["expression"])?;
 
     // So does returning an `out` parameter, unless a later write replaces the value.
-    let outs = and(
-        &candidates,
-        &project(
-            &and(&f.parameters, &constant("mode", "out"))?,
-            &["declaration"],
-        )?,
+    let outs = candidates.and(
+        &f.parameters
+            .and(&constant("mode", "out"))?
+            .project(&["declaration"])?,
     )?;
-    let rewritten = project(
-        &and_relconst(&and(&outs, &writes)?, &Relconst::less("step", "write_step"))?,
-        &["expression"],
-    )?;
-    let returned = and_not(&project(&outs, &["expression"])?, &rewritten)?;
+    let rewritten = outs
+        .and(&writes)?
+        .and_relconst(&Relconst::less("step", "write_step"))?
+        .project(&["expression"])?;
+    let returned = outs.project(&["expression"])?.and_not(&rewritten)?;
 
-    and_not(
-        &and_not(&project(&candidates, &["expression"])?, &needed_later)?,
-        &returned,
-    )
+    candidates
+        .project(&["expression"])?
+        .and_not(&needed_later)?
+        .and_not(&returned)
 }
 
 /// Calls: what they name, the variables their arguments use, and whether the arguments fit.
@@ -537,134 +476,123 @@ fn calls(
     v: &Variables,
     found: &mut Vec<Diagnostic>,
 ) -> Result<(Relation, Relation), Error> {
-    let procedures = and(&f.operators, &constant("kind", "procedure"))?;
-    let functions = and(&f.operators, &constant("kind", "function"))?;
-    let names = |operators: &Relation| -> Result<Relation, Error> {
-        rename(&project(operators, &["name"])?, "name", "procedure")
+    let procedures = f.operators.and(&constant("kind", "procedure"))?;
+    let names = |kind: &str| -> Result<Relation, Error> {
+        f.operators
+            .and(&constant("kind", kind))?
+            .project(&["name"])?
+            .rename("name", "procedure")
     };
-    let procedure_names = names(&procedures)?;
-    let function_names = names(&functions)?;
-    let call_names = project(&f.calls, &["call", "procedure"])?;
+    let procedure_names = names("procedure")?;
+    let function_names = names("function")?;
+    let call_names = f.calls.project(&["call", "procedure"])?;
 
     // Calls to a name that no procedure has: either it names only functions, or nothing at all.
-    let not_procedures = and_not(&f.calls, &procedure_names)?;
-    report(
-        found,
-        &and(&and(&not_procedures, &function_names)?, &f.call_spans)?,
-        |row| {
-            format!(
-                "`{}` is a function; `call` only works with procedures",
-                row.text("procedure")
-            )
-        },
-    );
-    report(
-        found,
-        &and(&and_not(&not_procedures, &function_names)?, &f.call_spans)?,
-        |row| format!("there is no procedure named `{}`", row.text("procedure")),
-    );
+    let not_procedures = f.calls.and_not(&procedure_names)?;
+    let to_functions = not_procedures.and(&function_names)?.and(&f.call_spans)?;
+    report(found, &to_functions, |row| {
+        format!(
+            "`{}` is a function; `call` only works with procedures",
+            row.text("procedure")
+        )
+    });
+    let to_nothing = not_procedures
+        .and_not(&function_names)?
+        .and(&f.call_spans)?;
+    report(found, &to_nothing, |row| {
+        format!("there is no procedure named `{}`", row.text("procedure"))
+    });
 
     // The type of each argument whose type is known, and the variable of each argument that
     // is one.
-    let argument_calls = project(&f.arguments, &["argument", "call"])?;
-    let argument_expressions = project(&f.arguments, &["argument", "expression"])?;
-    let argument_types = project(
-        &and(&argument_expressions, &v.expression_types)?,
-        &["argument", "type"],
-    )?;
-    let argument_variables = project(
-        &and(&argument_expressions, &f.references)?,
-        &["argument", "variable"],
-    )?;
+    let argument_calls = f.arguments.project(&["argument", "call"])?;
+    let argument_expressions = f.arguments.project(&["argument", "expression"])?;
+    let argument_types = argument_expressions
+        .and(&v.expression_types)?
+        .project(&["argument", "type"])?;
+    let argument_variables = argument_expressions
+        .and(&f.references)?
+        .project(&["argument", "variable"])?;
 
     passing_to_be_changed(f, v, found)?;
 
     // Every argument tried against every procedure its call could mean.
-    let candidates = and(
-        &call_names,
-        &rename_all(
-            &project(&procedures, &["routine", "name"])?,
-            &[("routine", "candidate"), ("name", "procedure")],
-        )?,
-    )?;
-    let pairs = project(&candidates, &["call", "candidate"])?;
-    let candidate_parameters = rename_all(
-        &project(&f.parameters, &["routine", "parameter", "type", "mode"])?,
-        &[
+    let pairs = call_names
+        .and(
+            &procedures
+                .project(&["routine", "name"])?
+                .rename_all(&[("routine", "candidate"), ("name", "procedure")])?,
+        )?
+        .project(&["call", "candidate"])?;
+    let candidate_parameters = f
+        .parameters
+        .project(&["routine", "parameter", "type", "mode"])?
+        .rename_all(&[
             ("routine", "candidate"),
             ("type", "parameter_type"),
             ("mode", "parameter_mode"),
-        ],
-    )?;
-    let parameter_names = project(&candidate_parameters, &["candidate", "parameter"])?;
-    let tried = and(&argument_calls, &pairs)?;
+        ])?;
+    let parameter_names = candidate_parameters.project(&["candidate", "parameter"])?;
+    let tried = argument_calls.and(&pairs)?;
 
     // A named argument goes to the parameter it names, if there is one.
-    let named = and(&tried, &rename(&f.named, "name", "parameter")?)?;
-    let named_bound = and(&named, &parameter_names)?;
-    let named_unknown = and_not(&named, &parameter_names)?;
+    let named = tried.and(&f.named.rename("name", "parameter")?)?;
+    let named_bound = named.and(&parameter_names)?;
+    let named_unknown = named.and_not(&parameter_names)?;
 
     // An unnamed variable goes to the parameter named like it. Any other unnamed argument goes
     // to the only parameter of a one-parameter heading, if it is the call's only argument.
-    let unnamed = and_not(&tried, &project(&f.named, &["argument"])?)?;
-    let shorthand_bound = and(
-        &and(
-            &unnamed,
-            &rename(&argument_variables, "variable", "parameter")?,
-        )?,
-        &parameter_names,
-    )?;
-    let positional = and_not(
-        &unnamed,
-        &project(&shorthand_bound, &["argument", "candidate"])?,
-    )?;
+    let unnamed = tried.and_not(&f.named.project(&["argument"])?)?;
+    let shorthand_bound = unnamed
+        .and(&argument_variables.rename("variable", "parameter")?)?
+        .and(&parameter_names)?;
+    let positional = unnamed.and_not(&shorthand_bound.project(&["argument", "candidate"])?)?;
     let several_parameters = more_than_one(&parameter_names, "parameter", &["candidate"])?;
-    let only_parameter = and_not(&parameter_names, &several_parameters)?;
+    let only_parameter = parameter_names.and_not(&several_parameters)?;
     let several_arguments = more_than_one(&argument_calls, "argument", &["call"])?;
-    let positional_bound = and_not(&and(&positional, &only_parameter)?, &several_arguments)?;
-    let unbound = and_not(
-        &positional,
-        &project(&positional_bound, &["argument", "candidate"])?,
-    )?;
+    let positional_bound = positional
+        .and(&only_parameter)?
+        .and_not(&several_arguments)?;
+    let unbound = positional.and_not(&positional_bound.project(&["argument", "candidate"])?)?;
 
-    let bindings = or(&named_bound, &or(&shorthand_bound, &positional_bound)?)?;
+    let bindings = named_bound.or(&shorthand_bound.or(&positional_bound)?)?;
 
     // What can stop a heading from fitting a call.
-    let missing = and_not(
-        &and(&pairs, &parameter_names)?,
-        &project(&bindings, &["call", "candidate", "parameter"])?,
-    )?;
+    let missing = pairs.and(&parameter_names)?.and_not(&bindings.project(&[
+        "call",
+        "candidate",
+        "parameter",
+    ])?)?;
     let doubled = more_than_one(
         &bindings,
         "argument",
         &["argument", "call", "candidate", "parameter"],
     )?;
-    let wrong_type = and_relconst(
-        &and(&and(&bindings, &candidate_parameters)?, &argument_types)?,
-        &Relconst::not_equal("type", "parameter_type"),
-    )?;
-    let wrong_mode = and_relconst(
-        &and(
-            &and(&bindings, &candidate_parameters)?,
-            &project(&f.arguments, &["argument", "mode"])?,
-        )?,
-        &Relconst::not_equal("mode", "parameter_mode"),
-    )?;
+    let wrong_type = bindings
+        .and(&candidate_parameters)?
+        .and(&argument_types)?
+        .and_relconst(&Relconst::not_equal("type", "parameter_type"))?;
+    let wrong_mode = bindings
+        .and(&candidate_parameters)?
+        .and(&f.arguments.project(&["argument", "mode"])?)?
+        .and_relconst(&Relconst::not_equal("mode", "parameter_mode"))?;
 
-    let mut failed = project(&named_unknown, &["call", "candidate"])?;
+    let mut failed = named_unknown.project(&["call", "candidate"])?;
     for reason in [&unbound, &missing, &doubled, &wrong_type, &wrong_mode] {
-        failed = or(&failed, &project(reason, &["call", "candidate"])?)?;
+        failed = failed.or(&reason.project(&["call", "candidate"])?)?;
     }
-    let fits = and_not(&pairs, &failed)?;
+    let fits = pairs.and_not(&failed)?;
 
     // A call that nothing fits. With a single candidate, say exactly what is wrong; with
     // several, that none of them fit.
     let several_candidates = more_than_one(&pairs, "candidate", &["call"])?;
-    let unfit = and_not(&project(&pairs, &["call"])?, &project(&fits, &["call"])?)?;
-    let explained = and(&and_not(&unfit, &several_candidates)?, &call_names)?;
+    let unfit = pairs
+        .project(&["call"])?
+        .and_not(&fits.project(&["call"])?)?;
+    let explained = unfit.and_not(&several_candidates)?.and(&call_names)?;
 
     let at_argument = |reason: &Relation| -> Result<Relation, Error> {
-        and(&and(reason, &explained)?, &f.argument_spans)
+        reason.and(&explained)?.and(&f.argument_spans)
     };
     report(found, &at_argument(&named_unknown)?, |row| {
         format!(
@@ -701,7 +629,7 @@ fn calls(
     });
     report(
         found,
-        &and(&and(&missing, &explained)?, &f.call_spans)?,
+        &missing.and(&explained)?.and(&f.call_spans)?,
         |row| {
             format!(
                 "`{}` needs an argument for `{}`",
@@ -712,18 +640,14 @@ fn calls(
     );
 
     let at_call = |calls: &Relation| -> Result<Relation, Error> {
-        and(&and(calls, &call_names)?, &f.call_spans)
+        calls.and(&call_names)?.and(&f.call_spans)
     };
-    report(
-        found,
-        &at_call(&and(&unfit, &several_candidates)?)?,
-        |row| {
-            format!(
-                "none of the `{}` procedures take these arguments",
-                row.text("procedure")
-            )
-        },
-    );
+    report(found, &at_call(&unfit.and(&several_candidates)?)?, |row| {
+        format!(
+            "none of the `{}` procedures take these arguments",
+            row.text("procedure")
+        )
+    });
     let ambiguous = more_than_one(&fits, "candidate", &["call"])?;
     report(found, &at_call(&ambiguous)?, |row| {
         format!(
@@ -735,36 +659,25 @@ fn calls(
     // A call that exactly one procedure fits resolves to it. The stages after checking find
     // calls and operators in the syntax trees by position, so that is how they are given: a
     // call by where its procedure name is, an operator by its file and where its name is.
-    let resolved = and_not(&fits, &ambiguous)?;
-    let calls_at = rename(
-        &project(&f.call_spans, &["call", "start"])?,
-        "start",
-        "position",
-    )?;
-    let operators_at = rename_all(
-        &project(&f.declarations, &["declaration", "file", "start"])?,
-        &[("declaration", "candidate"), ("start", "operator")],
-    )?;
-    let located = project(
-        &and(&and(&resolved, &calls_at)?, &operators_at)?,
-        &["position", "file", "operator"],
-    )?;
+    let resolved = fits.and_not(&ambiguous)?;
+    let located = resolved
+        .and(&f.call_spans.project(&["call", "start"])?)?
+        .and(
+            &f.declarations
+                .project(&["declaration", "file", "start"])?
+                .rename_all(&[("declaration", "candidate"), ("start", "operator")])?,
+        )?
+        .project(&["start", "file", "operator"])?
+        .rename("start", "call")?;
 
     // The parameter each argument of a resolved call goes to, by where the argument starts.
-    let arguments_at = rename(
-        &project(&f.argument_spans, &["argument", "start"])?,
-        "start",
-        "position",
-    )?;
-    let bound = project(
-        &and(&and(&bindings, &resolved)?, &arguments_at)?,
-        &["position", "parameter"],
-    )?;
+    let parameters = bindings
+        .and(&resolved)?
+        .and(&f.argument_spans.project(&["argument", "start"])?)?
+        .project(&["start", "parameter"])?
+        .rename("start", "argument")?;
 
-    Ok((
-        rename(&located, "position", "call")?,
-        rename(&bound, "position", "argument")?,
-    ))
+    Ok((located, parameters))
 }
 
 /// Arguments passed as `var` or `out`: they must be variables that may be changed, and no
@@ -775,22 +688,24 @@ fn passing_to_be_changed(
     v: &Variables,
     found: &mut Vec<Diagnostic>,
 ) -> Result<(), Error> {
-    let changeable = or(
-        &and(&f.arguments, &constant("mode", "var"))?,
-        &and(&f.arguments, &constant("mode", "out"))?,
-    )?;
+    let changeable = f
+        .arguments
+        .and(&constant("mode", "var"))?
+        .or(&f.arguments.and(&constant("mode", "out"))?)?;
 
-    let literals = and(
-        &project(&changeable, &["argument", "mode", "expression"])?,
-        &f.literals,
-    )?;
-    report(found, &and(&literals, &f.argument_spans)?, |row| {
+    let literals = changeable
+        .project(&["argument", "mode", "expression"])?
+        .and(&f.literals)?
+        .and(&f.argument_spans)?;
+    report(found, &literals, |row| {
         format!("only a variable can be passed as `{}`", row.text("mode"))
     });
 
-    let passed = and(&changeable, &v.referenced)?;
-    let unchangeable = and(&passed, &constant("variable_mode", "const"))?;
-    report(found, &and(&unchangeable, &f.argument_spans)?, |row| {
+    let passed = changeable.and(&v.referenced)?;
+    let unchangeable = passed
+        .and(&constant("variable_mode", "const"))?
+        .and(&f.argument_spans)?;
+    report(found, &unchangeable, |row| {
         format!(
             "`{}` can't be changed here, so it can't be passed as `{}`",
             row.text("variable"),
@@ -798,9 +713,9 @@ fn passing_to_be_changed(
         )
     });
 
-    let changed = project(&passed, &["argument", "call", "variable"])?;
+    let changed = passed.project(&["argument", "call", "variable"])?;
     let twice = more_than_one(&changed, "argument", &["argument", "variable"])?;
-    report(found, &and(&twice, &f.argument_spans)?, |row| {
+    report(found, &twice.and(&f.argument_spans)?, |row| {
         format!(
             "`{}` is passed to be changed more than once in this call",
             row.text("variable")
@@ -839,76 +754,70 @@ struct Variables {
 
 impl Variables {
     fn work_out(f: &Facts) -> Result<Variables, Error> {
-        let parameters = and(
-            &rename(
-                &project(&f.parameters, &["routine", "parameter", "declaration"])?,
-                "parameter",
-                "variable",
-            )?,
-            &constant("from", -1),
-        )?;
-        let declared = or(&parameters, &rename(&f.locals, "step", "from")?)?;
-        let owned = or(
-            &project(
-                &and(&f.parameters, &constant("mode", "out"))?,
-                &["declaration"],
-            )?,
-            &project(&f.locals, &["declaration"])?,
-        )?;
+        let parameters = f
+            .parameters
+            .project(&["routine", "parameter", "declaration"])?
+            .rename("parameter", "variable")?
+            .and(&constant("from", -1))?;
+        let declared = parameters.or(&f.locals.rename("step", "from")?)?;
+        let owned = f
+            .parameters
+            .and(&constant("mode", "out"))?
+            .project(&["declaration"])?
+            .or(&f.locals.project(&["declaration"])?)?;
 
         // A name refers to the variable of that name that is in scope at the step that uses it.
-        let in_scope = |uses: &Relation, key: &str| -> Result<Relation, Error> {
-            project(
-                &and_relconst(&and(uses, &declared)?, &Relconst::less("from", "step"))?,
-                &[key, "declaration"],
-            )
+        let in_scope = |uses: Relation, key: &str| -> Result<Relation, Error> {
+            uses.and(&declared)?
+                .and_relconst(&Relconst::less("from", "step"))?
+                .project(&[key, "declaration"])
         };
         let bound = in_scope(
-            &and(
-                &f.references,
-                &project(&f.expressions, &["expression", "routine", "step"])?,
-            )?,
+            f.references
+                .and(&f.expressions.project(&["expression", "routine", "step"])?)?,
             "expression",
         )?;
         let assigned = in_scope(
-            &rename(
-                &project(&f.assignments, &["assignment", "routine", "target", "step"])?,
-                "target",
-                "variable",
-            )?,
+            f.assignments
+                .project(&["assignment", "routine", "target", "step"])?
+                .rename("target", "variable")?,
             "assignment",
         )?;
 
         // A local variable declared without a type has its value's: a literal's type, or the
         // type of the variable it is a copy of. That variable may be a copy in turn, so the
         // closure of the copies leads from each such variable to one whose type is known.
-        let parameter_types = project(&f.parameters, &["declaration", "type"])?;
-        let untyped = and_not(
-            &and(&project(&f.locals, &["declaration"])?, &f.initializers)?,
-            &project(&f.local_types, &["declaration"])?,
-        )?;
-        let from_literals = project(&and(&untyped, &f.literals)?, &["declaration", "type"])?;
-        let copies = project(
-            &and(&untyped, &rename(&bound, "declaration", "source")?)?,
-            &["declaration", "source"],
-        )?;
-        let known = or(&or(&parameter_types, &f.local_types)?, &from_literals)?;
-        let from_copies = project(
-            &and(&tclose(&copies)?, &rename(&known, "declaration", "source")?)?,
-            &["declaration", "type"],
-        )?;
-        let local_types = or(&or(&f.local_types, &from_literals)?, &from_copies)?;
+        let untyped = f
+            .locals
+            .project(&["declaration"])?
+            .and(&f.initializers)?
+            .and_not(&f.local_types.project(&["declaration"])?)?;
+        let from_literals = untyped
+            .and(&f.literals)?
+            .project(&["declaration", "type"])?;
+        let copies = untyped
+            .and(&bound.rename("declaration", "source")?)?
+            .project(&["declaration", "source"])?;
+        let known = f
+            .parameters
+            .project(&["declaration", "type"])?
+            .or(&f.local_types)?
+            .or(&from_literals)?;
+        let from_copies = copies
+            .tclose()?
+            .and(&known.rename("declaration", "source")?)?
+            .project(&["declaration", "type"])?;
+        let local_types = f.local_types.or(&from_literals)?.or(&from_copies)?;
 
-        let types = or(
-            &rename(
-                &project(&f.parameters, &["declaration", "type", "mode"])?,
-                "mode",
-                "variable_mode",
-            )?,
-            &and(&local_types, &constant("variable_mode", "local"))?,
-        )?;
-        let referenced = and(&and(&f.references, &bound)?, &types)?;
-        let expression_types = or(&f.literals, &project(&referenced, &["expression", "type"])?)?;
+        let types = f
+            .parameters
+            .project(&["declaration", "type", "mode"])?
+            .rename("mode", "variable_mode")?
+            .or(&local_types.and(&constant("variable_mode", "local"))?)?;
+        let referenced = f.references.and(&bound)?.and(&types)?;
+        let expression_types = f
+            .literals
+            .or(&referenced.project(&["expression", "type"])?)?;
 
         Ok(Variables {
             declared,
@@ -924,44 +833,37 @@ impl Variables {
     /// `{expression, declaration, step}`: every read of a variable, which is any use of it but
     /// as an `out` argument, with its step.
     fn reads(&self, f: &Facts) -> Result<Relation, Error> {
-        and(
-            &and_not(&self.bound, &out_arguments(f)?)?,
-            &project(&f.expressions, &["expression", "step"])?,
-        )
+        self.bound
+            .and_not(&out_arguments(f)?)?
+            .and(&f.expressions.project(&["expression", "step"])?)
     }
 
     /// `{declaration, step}`: the steps at which variables are given values, by `out` arguments,
     /// by assignments, and by the values local variables are declared with.
     fn given(&self, f: &Facts) -> Result<Relation, Error> {
-        let passed_out = project(
-            &and(
-                &and(&self.bound, &out_arguments(f)?)?,
-                &project(&f.expressions, &["expression", "step"])?,
-            )?,
-            &["declaration", "step"],
-        )?;
-        let assigned = project(
-            &and(
-                &self.assigned,
-                &project(&f.assignments, &["assignment", "step"])?,
-            )?,
-            &["declaration", "step"],
-        )?;
-        let initialized = project(
-            &and(&f.locals, &project(&f.initializers, &["declaration"])?)?,
-            &["declaration", "step"],
-        )?;
+        let passed_out = self
+            .bound
+            .and(&out_arguments(f)?)?
+            .and(&f.expressions.project(&["expression", "step"])?)?
+            .project(&["declaration", "step"])?;
+        let assigned = self
+            .assigned
+            .and(&f.assignments.project(&["assignment", "step"])?)?
+            .project(&["declaration", "step"])?;
+        let initialized = f
+            .locals
+            .and(&f.initializers.project(&["declaration"])?)?
+            .project(&["declaration", "step"])?;
 
-        or(&or(&passed_out, &assigned)?, &initialized)
+        passed_out.or(&assigned)?.or(&initialized)
     }
 }
 
 /// `{expression}`: the values of the arguments passed as `out`.
 fn out_arguments(f: &Facts) -> Result<Relation, Error> {
-    project(
-        &and(&f.arguments, &constant("mode", "out"))?,
-        &["expression"],
-    )
+    f.arguments
+        .and(&constant("mode", "out"))?
+        .project(&["expression"])
 }
 
 // Relational helpers.
@@ -970,39 +872,15 @@ fn out_arguments(f: &Facts) -> Result<Relation, Error> {
 /// the other attributes, projected onto `keep`. For example, with `distinct` being `argument`,
 /// the calls that have more than one argument.
 fn more_than_one(r: &Relation, distinct: &str, keep: &[&str]) -> Result<Relation, Error> {
-    let others = rename(r, distinct, "other")?;
-    let pairs = and_relconst(&and(r, &others)?, &Relconst::not_equal(distinct, "other"))?;
-
-    project(&pairs, keep)
+    r.and(&r.rename(distinct, "other")?)?
+        .and_relconst(&Relconst::not_equal(distinct, "other"))?
+        .project(keep)
 }
 
 /// The tuples of `r`, which has a `declaration` attribute, declared in the file being checked,
 /// joined with where they are declared.
 fn in_checked(r: &Relation, f: &Facts) -> Result<Relation, Error> {
-    let checked = and(&f.declarations, &constant("file", f.checked))?;
-
-    and(r, &checked)
-}
-
-/// `r` with only the attributes in `keep`.
-fn project(r: &Relation, keep: &[&str]) -> Result<Relation, Error> {
-    let others: Vec<Name> = r
-        .layout()
-        .iter()
-        .filter(|attribute| !keep.contains(&&*attribute.name))
-        .map(|attribute| attribute.name.clone())
-        .collect();
-
-    remove(r, &others)
-}
-
-fn rename_all(r: &Relation, renames: &[(&str, &str)]) -> Result<Relation, Error> {
-    let mut result = r.clone();
-    for (from, to) in renames {
-        result = rename(&result, from, to)?;
-    }
-
-    Ok(result)
+    r.and(&f.declarations.and(&constant("file", f.checked))?)
 }
 
 /// The relation with a single attribute and a single tuple. ◄AND► with it restricts to the

@@ -22,7 +22,7 @@
 mod facts;
 mod rules;
 
-use detour_algebra::{Attribute, Relation, Type, Value, and};
+use detour_algebra::{Attribute, Relation, Type, Value};
 use detour_syntax::ast::File;
 use detour_syntax::parser::{Diagnostic, parse};
 
@@ -81,7 +81,7 @@ impl Checked {
     /// The operator that the call whose procedure name starts at `position` resolved to, if it
     /// resolved to exactly one.
     pub fn resolution(&self, position: usize) -> Option<Declaration> {
-        let found = and(&self.calls, &at("call", position)).ok()?;
+        let found = self.calls.and(&at("call", position)).ok()?;
         let tuple = found.tuples().first()?;
         let value = |name: &str| found.position(name).map(|at| &tuple[at]);
 
@@ -101,7 +101,7 @@ impl Checked {
 
     /// The type of the local variable whose name is at `position` in its declaration.
     pub fn local_type(&self, position: usize) -> Option<String> {
-        let found = and(&self.locals, &at("local", position)).ok()?;
+        let found = self.locals.and(&at("local", position)).ok()?;
         let tuple = found.tuples().first()?;
         match &tuple[found.position("type")?] {
             Value::Text(ty) => Some(ty.to_string()),
@@ -111,12 +111,14 @@ impl Checked {
 
     /// Whether the variable read at `position` can be moved from rather than copied.
     pub fn moves(&self, position: usize) -> bool {
-        and(&self.moves, &at("expression", position)).is_ok_and(|found| found.cardinality() > 0)
+        self.moves
+            .and(&at("expression", position))
+            .is_ok_and(|found| found.cardinality() > 0)
     }
 
     /// The parameter that the argument starting at `position` goes to, if its call resolved.
     pub fn parameter(&self, position: usize) -> Option<String> {
-        let found = and(&self.arguments, &at("argument", position)).ok()?;
+        let found = self.arguments.and(&at("argument", position)).ok()?;
         let tuple = found.tuples().first()?;
         match &tuple[found.position("parameter")?] {
             Value::Text(parameter) => Some(parameter.to_string()),
