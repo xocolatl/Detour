@@ -91,17 +91,26 @@ procedure give{out y: Text} [ call give{out y}; call writeln{y}; ];
 }
 
 #[test]
-fn the_program_gets_its_exit_code_from_the_runtime() {
-    // Nothing can change the exit code yet, but passing it on must build and keep it at 0.
+fn assignment_sets_the_exit_code() {
+    // `copy` is never called, since nothing could receive its `out` parameter, but it must
+    // still build: it assigns values that aren't cheap to copy.
     let file = program(
-        "exit-code.detour",
-        "program {var exit_code: Integer} [ call keep{var exit_code}; ];
-procedure keep{var code: Integer} [ ];
-",
+        "assignment.detour",
+        r#"program {var exit_code: Integer} [
+    call writeln{"set"};
+    exit_code := 3;
+];
+procedure copy{line: Text, var v: Text, out t: Text} [
+    t := line;
+    v := t;
+    t := v;
+];
+"#,
     );
 
     let output = detour(&["run", &file]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "set\n");
 }
 
 #[test]

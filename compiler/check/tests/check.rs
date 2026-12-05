@@ -551,8 +551,75 @@ fn out_parameters_have_no_value_until_given_one() {
         format!("{PROGRAM}procedure give{{out y: Text}} [ call both{{out a: y, b: y}}; ];");
     assert_eq!(
         problems_with_builtins(&same_call),
-        [problem("`y` has no value yet here", "b: y")]
+        [problem("`y` has no value yet here", "y")]
     );
+}
+
+#[test]
+fn assignment_changes_only_what_may_change() {
+    let src = format!(
+        "{PROGRAM}procedure p{{var n: Integer, out t: Text, line: Text}} [ n := 3; t := line; n := n; ];"
+    );
+    assert_eq!(problems(&src), []);
+    assert_eq!(
+        problems("program {var exit_code: Integer} [ exit_code := 3; ];"),
+        []
+    );
+
+    let src = format!(r#"{PROGRAM}procedure p{{line: Text}} [ line := "x"; ];"#);
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`line` can't be changed here, so it can't be assigned",
+            "line"
+        )]
+    );
+}
+
+#[test]
+fn assignment_takes_a_value_of_the_variables_type() {
+    let src = format!(r#"{PROGRAM}procedure p{{var n: Integer, t: Text}} [ n := "x"; n := t; ];"#);
+    assert_eq!(
+        problems(&src),
+        [
+            problem("`n` takes `Integer`, but this value is `Text`", "\"x\""),
+            problem("`n` takes `Integer`, but this value is `Text`", "t"),
+        ]
+    );
+
+    let src = format!("{PROGRAM}procedure p{{var n: Integer}} [ n := 9223372036854775808; ];");
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`9223372036854775808` is too large for an Integer, whose largest value is 9223372036854775807",
+            "9223372036854775808"
+        )]
+    );
+}
+
+#[test]
+fn assignment_uses_variables_in_scope() {
+    assert_eq!(
+        problems(&in_program("x := y;")),
+        [
+            problem("there is no `x` here", "x"),
+            problem("there is no `y` here", "y"),
+        ]
+    );
+}
+
+#[test]
+fn assigning_an_out_parameter_gives_it_a_value() {
+    let src =
+        format!(r#"{PROGRAM}procedure give{{out y: Text}} [ y := "x"; call writeln{{y}}; ];"#);
+    assert_eq!(problems(&src), []);
+
+    // Not before the assignment, and not in the value it assigns.
+    let src =
+        format!(r#"{PROGRAM}procedure give{{out y: Text}} [ call writeln{{y}}; y := "x"; ];"#);
+    assert_eq!(problems(&src), [problem("`y` has no value yet here", "y")]);
+    let src = format!("{PROGRAM}procedure give{{out y: Text}} [ y := y; ];");
+    assert_eq!(problems(&src), [problem("`y` has no value yet here", "y")]);
 }
 
 #[test]

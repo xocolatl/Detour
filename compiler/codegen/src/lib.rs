@@ -23,8 +23,13 @@
 //! and `Boolean`, and by reference otherwise, which is how the runtime takes them as well. A
 //! `var` parameter is passed as a mutable reference. An `out` parameter becomes a return value,
 //! several of them a tuple, in the order the heading declares them; inside the routine it
-//! starts as an uninitialized local, and the call that gives it a value assigns to it. Rust's
-//! own check that variables are assigned before use then agrees with the checker's.
+//! starts as an uninitialized local, and the statement that gives it a value assigns to it.
+//! Rust's own check that variables are assigned before use then agrees with the checker's.
+//!
+//! Assignment. Every variable so far outlives any assignment that reads it: a `const` or `var`
+//! parameter belongs to the caller, and an `out` parameter is returned at the end. So the value
+//! an assignment reads from a variable is needed in two places, and a value that isn't cheap to
+//! copy is cloned, which for `Text` only counts one more reference.
 //!
 //! The input must have passed the checker without problems, and everything the checker accepts
 //! can be translated. So anything missing from the checker's results, such as a call that
@@ -35,7 +40,8 @@ use std::fmt;
 
 use detour_check::{Checked, Source};
 use detour_syntax::ast::{
-    Argument, Block, Call, Expression, Item, Mode, Name, Operator, Parameter, Program, Statement,
+    Argument, Assignment, Block, Call, Expression, Item, Mode, Name, Operator, Parameter, Program,
+    Statement,
 };
 
 /// The runtime function behind each built-in operator the prelude declares, by its heading as
@@ -258,8 +264,12 @@ impl<'c> Generator<'c> {
         for (variable, ty) in &outs {
             out.push_str(&format!("        let mut {variable}: {ty};\n"));
         }
-        for Statement::Call(call) in &body.statements {
-            out.push_str(&format!("        {}\n", self.call(heading, call)?));
+        for statement in &body.statements {
+            let rust = match statement {
+                Statement::Call(call) => self.call(heading, call)?,
+                Statement::Assignment(assignment) => self.assignment(heading, assignment)?,
+            };
+            out.push_str(&format!("        {rust}\n"));
         }
         match &outs[..] {
             [] => {}
@@ -310,10 +320,11 @@ impl<'c> Generator<'c> {
             let Some(&argument) = arguments.get(&parameter.name.text) else {
                 return internal(format!("no argument for `{}`", parameter.name.text));
             };
+            let value = &argument.value;
             match parameter.mode {
-                Mode::Const => inputs.push(self.value(caller, argument, &parameter.ty.text)?),
-                Mode::Var => inputs.push(format!("&mut {}", self.place(caller, argument)?)),
-                Mode::Out => targets.push(self.place(caller, argument)?),
+                Mode::Const => inputs.push(self.value(caller, value, &parameter.ty.text)?),
+                Mode::Var => inputs.push(format!("&mut {}", self.place(caller, value)?)),
+                Mode::Out => targets.push(self.place(caller, value)?),
             }
         }
 
@@ -321,25 +332,41 @@ impl<'c> Generator<'c> {
         Ok(format!("{};", assigning(&targets, invocation)))
     }
 
+    /// An assignment in a routine whose heading is `caller`, as a Rust statement.
+    fn assignment(
+        &self,
+        caller: &[Parameter],
+        assignment: &Assignment,
+    ) -> Result<String, InternalError> {
+        let target = self.parameter(caller, &assignment.target)?;
+        let place = self.variable(caller, &assignment.target)?;
+        let value = match &assignment.value {
+            Expression::Name(name) => {
+                let variable = identifier(&name.text);
+                match (self.parameter(caller, name)?.mode, is_copy(&target.ty.text)) {
+                    (Mode::Var, true) => format!("*{variable}"),
+                    (_, true) => variable,
+                    (_, false) => format!("{variable}.clone()"),
+                }
+            }
+            constant => literal(constant)?,
+        };
+
+        Ok(format!("{place} = {value};"))
+    }
+
     /// An argument for a `const` parameter of type `ty`: by value if the type is cheap to
     /// copy, by reference otherwise.
     fn value(
         &self,
         caller: &[Parameter],
-        argument: &Argument,
+        value: &Expression,
         ty: &str,
     ) -> Result<String, InternalError> {
-        match &argument.value {
-            Expression::Text { value, .. } => {
-                Ok(format!("&::detour_runtime::Text::literal({value:?})"))
-            }
-            Expression::Integer { digits, .. } => match digits.parse::<i64>() {
-                Ok(value) => Ok(format!("{value}_i64")),
-                Err(_) => internal(format!("`{digits}` doesn't fit in an Integer")),
-            },
+        match value {
             Expression::Name(name) => {
                 let variable = identifier(&name.text);
-                Ok(match (self.mode_of(caller, name)?, is_copy(ty)) {
+                Ok(match (self.parameter(caller, name)?.mode, is_copy(ty)) {
                     // A `const` parameter is already held the way it is passed on.
                     (Mode::Const, _) => variable,
                     (Mode::Var, true) => format!("*{variable}"),
@@ -348,28 +375,39 @@ impl<'c> Generator<'c> {
                     (Mode::Out, false) => format!("&{variable}"),
                 })
             }
+            constant if is_copy(ty) => literal(constant),
+            constant => Ok(format!("&{}", literal(constant)?)),
         }
     }
 
     /// The place an argument for a `var` or `out` parameter refers to, which the checker
-    /// ensures is a variable that may be changed: the caller's `var` parameter, through its
-    /// reference, or its `out` parameter, a local.
-    fn place(&self, caller: &[Parameter], argument: &Argument) -> Result<String, InternalError> {
-        let Expression::Name(name) = &argument.value else {
-            return internal("only a variable can be passed to be changed");
-        };
+    /// ensures is a variable that may be changed.
+    fn place(&self, caller: &[Parameter], value: &Expression) -> Result<String, InternalError> {
+        match value {
+            Expression::Name(name) => self.variable(caller, name),
+            _ => internal("only a variable can be passed to be changed"),
+        }
+    }
+
+    /// The caller's variable `name` as a place that can be changed: its `var` parameter,
+    /// through its reference, or its `out` parameter, a local.
+    fn variable(&self, caller: &[Parameter], name: &Name) -> Result<String, InternalError> {
         let variable = identifier(&name.text);
-        match self.mode_of(caller, name)? {
+        match self.parameter(caller, name)?.mode {
             Mode::Var => Ok(format!("*{variable}")),
             Mode::Out => Ok(variable),
             Mode::Const => internal(format!("`{}` can't be changed", name.text)),
         }
     }
 
-    /// The mode of the caller's parameter that `name` refers to.
-    fn mode_of(&self, caller: &[Parameter], name: &Name) -> Result<Mode, InternalError> {
+    /// The caller's parameter that `name` refers to.
+    fn parameter<'p>(
+        &self,
+        caller: &'p [Parameter],
+        name: &Name,
+    ) -> Result<&'p Parameter, InternalError> {
         match caller.iter().find(|p| p.name.text == name.text) {
-            Some(parameter) => Ok(parameter.mode),
+            Some(parameter) => Ok(parameter),
             None => internal(format!("`{}` isn't in scope", name.text)),
         }
     }
@@ -400,6 +438,18 @@ fn supplied(parameter: &Parameter) -> Result<&'static str, InternalError> {
     match SUPPLIED.iter().find(|(a, _)| *a == attribute) {
         Some((_, field)) => Ok(field),
         None => internal(format!("the runtime doesn't supply `{attribute}`")),
+    }
+}
+
+/// A literal as a Rust value.
+fn literal(literal: &Expression) -> Result<String, InternalError> {
+    match literal {
+        Expression::Text { value, .. } => Ok(format!("::detour_runtime::Text::literal({value:?})")),
+        Expression::Integer { digits, .. } => match digits.parse::<i64>() {
+            Ok(value) => Ok(format!("{value}_i64")),
+            Err(_) => internal(format!("`{digits}` doesn't fit in an Integer")),
+        },
+        Expression::Name(name) => internal(format!("`{}` isn't a literal", name.text)),
     }
 }
 
@@ -506,6 +556,31 @@ mod program {
                 Item::Type(ty) => assert!(rust_type(&ty.name.text).is_ok(), "{}", ty.name.text),
             }
         }
+    }
+
+    #[test]
+    fn assignments() {
+        let rust = generated(
+            r#"program {var exit_code: Integer} [ exit_code := 3; ];
+               procedure p{n: Integer, var m: Integer, line: Text, var v: Text, out t: Text} [
+                   m := n;
+                   m := m;
+                   t := "x";
+                   t := line;
+                   v := t;
+                   t := v;
+               ];"#,
+        );
+        assert!(rust.contains("*exit_code = 3_i64;"));
+        assert!(rust.contains(
+            "        *m = n;\n        \
+             *m = *m;\n        \
+             t = ::detour_runtime::Text::literal(\"x\");\n        \
+             t = line.clone();\n        \
+             *v = t.clone();\n        \
+             t = v.clone();\n        \
+             t\n"
+        ));
     }
 
     #[test]

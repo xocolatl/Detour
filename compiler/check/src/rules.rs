@@ -9,10 +9,12 @@
 //! - no heading names two parameters alike, and a function's parameters are all `const`;
 //! - the program has exactly one `program` declaration, with a body, and its heading asks only
 //!   for what the prelude's `program` says the runtime supplies, declared the same way;
-//! - every call names a procedure, and every variable an argument uses is in scope;
-//! - each call's arguments fit exactly one of the procedures with that name;
+//! - every variable a statement uses is in scope;
+//! - every call names a procedure, and its arguments fit exactly one of the procedures with that
+//!   name;
 //! - only a variable that may be changed is passed as `var` or `out`, and no variable is passed
 //!   that way twice in one call;
+//! - only a variable that may be changed is assigned, and only a value of its type;
 //! - a variable has a value before it is read, and an `out` parameter has one before its
 //!   procedure returns or the program ends;
 //! - every integer literal fits in an Integer.
@@ -57,7 +59,9 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     parameters(f, &mut found)?;
     program(f, &mut found)?;
     literals(f, &mut found)?;
-    assignment(f, &mut found)?;
+    scope(f, &mut found)?;
+    assignments(f, &mut found)?;
+    definite_assignment(f, &mut found)?;
     let (calls, arguments) = calls(f, &mut found)?;
 
     Ok(Outcome {
@@ -240,9 +244,9 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 fn literals(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     let too_large = and_not(
         &f.integer_literals,
-        &project(&f.integer_values, &["argument"])?,
+        &project(&f.integer_values, &["expression"])?,
     )?;
-    report(found, &and(&too_large, &f.argument_spans)?, |row| {
+    report(found, &and(&too_large, &f.expression_spans)?, |row| {
         format!(
             "`{}` is too large for an Integer, whose largest value is {}",
             row.text("digits"),
@@ -253,54 +257,126 @@ fn literals(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     Ok(())
 }
 
+/// Variables that aren't in scope where a statement uses them, as a value or as the target of
+/// an assignment. So far the only variables are the routine's parameters.
+fn scope(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    let in_scope = project(&variables(f)?, &["routine", "variable"])?;
+    let message = |row: &Row| format!("there is no `{}` here", row.text("variable"));
+
+    let used = and(
+        &f.references,
+        &project(&f.expressions, &["expression", "routine"])?,
+    )?;
+    report(
+        found,
+        &and(&and_not(&used, &in_scope)?, &f.expression_spans)?,
+        message,
+    );
+
+    let targets = rename(
+        &project(&f.assignments, &["assignment", "routine", "target"])?,
+        "target",
+        "variable",
+    )?;
+    report(
+        found,
+        &and(&and_not(&targets, &in_scope)?, &f.assignment_spans)?,
+        message,
+    );
+
+    Ok(())
+}
+
+/// Assignments: only a variable that may be changed can be assigned, and only a value of its
+/// type.
+fn assignments(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    let targets = and(
+        &rename(&f.assignments, "target", "variable")?,
+        &rename(&variables(f)?, "type", "variable_type")?,
+    )?;
+
+    let unchangeable = and(&targets, &constant("variable_mode", "const"))?;
+    report(found, &and(&unchangeable, &f.assignment_spans)?, |row| {
+        format!(
+            "`{}` can't be changed here, so it can't be assigned",
+            row.text("variable")
+        )
+    });
+
+    let wrong_type = and_relconst(
+        &and(&targets, &expression_types(f)?)?,
+        &Relconst::not_equal("type", "variable_type"),
+    )?;
+    report(
+        found,
+        &and(
+            &project(
+                &wrong_type,
+                &["expression", "variable", "variable_type", "type"],
+            )?,
+            &f.expression_spans,
+        )?,
+        |row| {
+            format!(
+                "`{}` takes `{}`, but this value is `{}`",
+                row.text("variable"),
+                row.text("variable_type"),
+                row.text("type")
+            )
+        },
+    );
+
+    Ok(())
+}
+
 /// Variables must have a value before they are read, and an `out` parameter must have one
 /// before its procedure returns.
 ///
 /// Only `out` parameters can lack a value, since a `const` or `var` parameter gets its value
-/// from the caller. So far the only way to give one a value is to pass it as an `out` argument,
-/// which gives it a value once that call returns: in the steps after the call's own, and not
-/// yet in the call's other arguments. A procedure without a body is built in and keeps the rule
-/// by itself.
-fn assignment(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let out_parameters = rename_all(
+/// from the caller. An `out` parameter is given one by passing it as an `out` argument, once the
+/// call returns, or by assigning it, once the assignment is done: either way in the steps after
+/// the statement's own, and not yet in the statement's other expressions. A procedure without a
+/// body is built in and keeps the rule by itself.
+fn definite_assignment(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    let out_parameters = rename(
         &project(
             &and(&f.parameters, &constant("mode", "out"))?,
             &["routine", "parameter", "declaration"],
         )?,
-        &[("routine", "caller"), ("parameter", "variable")],
+        "parameter",
+        "variable",
+    )?;
+    let located = and(
+        &f.references,
+        &project(&f.expressions, &["expression", "routine", "step"])?,
     )?;
 
-    // Every argument that names one of its caller's `out` parameters, with its mode and step.
-    let references = and(
-        &and(
-            &f.references,
-            &project(&f.arguments, &["argument", "call", "mode"])?,
-        )?,
-        &and(&project(&f.calls, &["call", "caller"])?, &f.steps)?,
+    // The steps at which variables are given values, by `out` arguments and by assignments.
+    let out_arguments = project(
+        &and(&f.arguments, &constant("mode", "out"))?,
+        &["expression"],
     )?;
-    let uses = and(
-        &references,
-        &project(&out_parameters, &["caller", "variable"])?,
+    let passed_out = project(
+        &and(&located, &out_arguments)?,
+        &["routine", "variable", "step"],
     )?;
-    let assignments = rename(
-        &project(
-            &and(&uses, &constant("mode", "out"))?,
-            &["caller", "variable", "step"],
-        )?,
-        "step",
-        "assigned",
+    let assigned = rename(
+        &project(&f.assignments, &["routine", "target", "step"])?,
+        "target",
+        "variable",
     )?;
+    let given = rename(&or(&passed_out, &assigned)?, "step", "given")?;
 
     // An `out` parameter of a routine with a body that no step gives a value.
-    let procedures = rename_all(
+    let procedures = rename(
         &project(&f.operators, &["routine", "name"])?,
-        &[("routine", "caller"), ("name", "procedure")],
+        "name",
+        "procedure",
     )?;
-    let with_bodies = and(&out_parameters, &rename(&f.bodies, "routine", "caller")?)?;
     let never = and(
         &and_not(
-            &with_bodies,
-            &project(&assignments, &["caller", "variable"])?,
+            &and(&out_parameters, &f.bodies)?,
+            &project(&given, &["routine", "variable"])?,
         )?,
         &f.declarations,
     )?;
@@ -311,32 +387,28 @@ fn assignment(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             row.text("procedure")
         )
     });
-    report(
-        found,
-        &and(&never, &rename(&f.programs, "routine", "caller")?)?,
-        |row| {
-            format!(
-                "`{}` must be given a value before the program ends",
-                row.text("variable")
-            )
-        },
-    );
+    report(found, &and(&never, &f.programs)?, |row| {
+        format!(
+            "`{}` must be given a value before the program ends",
+            row.text("variable")
+        )
+    });
 
-    // A read of an `out` parameter, as a `const` or `var` argument, with no assignment at an
-    // earlier step.
-    let reads = or(
-        &and(&uses, &constant("mode", "const"))?,
-        &and(&uses, &constant("mode", "var"))?,
-    )?;
-    let assigned_earlier = project(
-        &and_relconst(
-            &and(&reads, &assignments)?,
-            &Relconst::less("assigned", "step"),
+    // A read of an `out` parameter, which is any use of it but as an `out` argument, with
+    // nothing giving it a value at an earlier step.
+    let reads = and_not(
+        &and(
+            &located,
+            &project(&out_parameters, &["routine", "variable"])?,
         )?,
-        &["argument"],
+        &out_arguments,
     )?;
-    let too_early = and_not(&reads, &assigned_earlier)?;
-    report(found, &and(&too_early, &f.argument_spans)?, |row| {
+    let given_earlier = project(
+        &and_relconst(&and(&reads, &given)?, &Relconst::less("given", "step"))?,
+        &["expression"],
+    )?;
+    let too_early = and_not(&reads, &given_earlier)?;
+    report(found, &and(&too_early, &f.expression_spans)?, |row| {
         format!("`{}` has no value yet here", row.text("variable"))
     });
 
@@ -374,27 +446,20 @@ fn calls(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(Relation, Relation),
         |row| format!("there is no procedure named `{}`", row.text("procedure")),
     );
 
-    // An argument's value is either a literal, whose type is known, or a variable, which must
-    // be a parameter of the operator making the call.
+    // The type of each argument whose type is known, and the variable of each argument that
+    // is one.
     let argument_calls = project(&f.arguments, &["argument", "call"])?;
-    let callers = project(&f.calls, &["call", "caller"])?;
-    let in_scope = rename_all(
-        &project(&f.parameters, &["routine", "parameter", "type", "mode"])?,
-        &[
-            ("routine", "caller"),
-            ("parameter", "variable"),
-            ("mode", "variable_mode"),
-        ],
+    let argument_expressions = project(&f.arguments, &["argument", "expression"])?;
+    let argument_types = project(
+        &and(&argument_expressions, &expression_types(f)?)?,
+        &["argument", "type"],
     )?;
-    let referenced = and(&and(&f.references, &argument_calls)?, &callers)?;
-    let unknown_variables = and_not(&referenced, &project(&in_scope, &["caller", "variable"])?)?;
-    report(found, &and(&unknown_variables, &f.argument_spans)?, |row| {
-        format!("there is no `{}` here", row.text("variable"))
-    });
-    let variables = and(&referenced, &in_scope)?;
-    let argument_types = or(&f.literals, &project(&variables, &["argument", "type"])?)?;
+    let argument_variables = project(
+        &and(&argument_expressions, &f.references)?,
+        &["argument", "variable"],
+    )?;
 
-    passing_to_be_changed(f, &variables, found)?;
+    passing_to_be_changed(f, found)?;
 
     // Every argument tried against every procedure its call could mean.
     let candidates = and(
@@ -425,7 +490,10 @@ fn calls(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(Relation, Relation),
     // to the only parameter of a one-parameter heading, if it is the call's only argument.
     let unnamed = and_not(&tried, &project(&f.named, &["argument"])?)?;
     let shorthand_bound = and(
-        &and(&unnamed, &rename(&f.references, "variable", "parameter")?)?,
+        &and(
+            &unnamed,
+            &rename(&argument_variables, "variable", "parameter")?,
+        )?,
         &parameter_names,
     )?;
     let positional = and_not(
@@ -584,22 +652,21 @@ fn calls(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(Relation, Relation),
 /// Arguments passed as `var` or `out`: they must be variables that may be changed, and no
 /// variable may be passed that way twice in one call, since the order in which the changes
 /// would be copied back is undefined.
-fn passing_to_be_changed(
-    f: &Facts,
-    variables: &Relation,
-    found: &mut Vec<Diagnostic>,
-) -> Result<(), Error> {
+fn passing_to_be_changed(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     let changeable = or(
         &and(&f.arguments, &constant("mode", "var"))?,
         &and(&f.arguments, &constant("mode", "out"))?,
     )?;
 
-    let literals = and(&project(&changeable, &["argument", "mode"])?, &f.literals)?;
+    let literals = and(
+        &project(&changeable, &["argument", "mode", "expression"])?,
+        &f.literals,
+    )?;
     report(found, &and(&literals, &f.argument_spans)?, |row| {
         format!("only a variable can be passed as `{}`", row.text("mode"))
     });
 
-    let passed = and(&changeable, variables)?;
+    let passed = and(&changeable, &referenced_variables(f)?)?;
     let unchangeable = and(&passed, &constant("variable_mode", "const"))?;
     report(found, &and(&unchangeable, &f.argument_spans)?, |row| {
         format!(
@@ -619,6 +686,38 @@ fn passing_to_be_changed(
     });
 
     Ok(())
+}
+
+// Relations derived from the facts, which several rules use.
+
+/// `{routine, variable, type, variable_mode}`: every variable a routine can use, with its type
+/// and the mode it can be used in. So far those are the routine's parameters.
+fn variables(f: &Facts) -> Result<Relation, Error> {
+    rename_all(
+        &project(&f.parameters, &["routine", "parameter", "type", "mode"])?,
+        &[("parameter", "variable"), ("mode", "variable_mode")],
+    )
+}
+
+/// `{expression, variable, routine, type, variable_mode}`: every expression that is a variable
+/// in scope where the expression is, with the variable's type and mode.
+fn referenced_variables(f: &Facts) -> Result<Relation, Error> {
+    and(
+        &and(
+            &f.references,
+            &project(&f.expressions, &["expression", "routine"])?,
+        )?,
+        &variables(f)?,
+    )
+}
+
+/// `{expression, type}`: the type of every expression whose type is known, which is every
+/// literal and every variable in scope.
+fn expression_types(f: &Facts) -> Result<Relation, Error> {
+    or(
+        &f.literals,
+        &project(&referenced_variables(f)?, &["expression", "type"])?,
+    )
 }
 
 // Relational helpers.

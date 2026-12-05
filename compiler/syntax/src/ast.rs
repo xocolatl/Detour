@@ -98,6 +98,15 @@ pub struct Block {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Statement {
     Call(Call),
+    Assignment(Assignment),
+}
+
+/// `target := value;`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Assignment {
+    pub target: Name,
+    pub value: Expression,
+    pub span: Span,
 }
 
 /// `call name{arguments};`

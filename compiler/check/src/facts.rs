@@ -17,13 +17,16 @@
 //! Otherwise the prelude is trusted, since a problem in it couldn't be reported against the
 //! program's text, and its own tests make sure it is sound.
 //!
-//! Statements run in order, so each call also records its step: its position in its block.
-//! Rules that depend on what happened earlier, such as whether a variable has a value yet,
-//! compare steps.
+//! Values are expressions, whether they are a call's arguments or what an assignment assigns.
+//! Each expression is numbered too, and records the routine it is in and the step it is
+//! evaluated at: the position of its statement in its block. Statements run in order, so rules
+//! that depend on what happened earlier, such as whether a variable has a value yet, compare
+//! steps. What an expression is, a literal or a variable, is in relations of its own.
 
 use detour_algebra::{Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{
-    Block, Call, Expression, File, Item, Mode, Name, OperatorKind, Parameter, Span, Statement,
+    Assignment, Block, Call, Expression, File, Item, Mode, Name, OperatorKind, Parameter, Span,
+    Statement,
 };
 
 /// Which file a declaration comes from, as the `file` attribute of `declarations`.
@@ -56,23 +59,33 @@ pub(crate) struct Facts {
     /// `{call, caller, procedure}`: every call in the program, the routine it is in, and the
     /// name it calls.
     pub calls: Relation,
-    /// `{call, step}`: each call's position in its block, counting from 0.
-    pub steps: Relation,
     /// `{call, start, end}`: the span of each call's procedure name.
     pub call_spans: Relation,
-    /// `{argument, call, mode}`
+    /// `{argument, call, mode, expression}`: every argument, and the expression that is its
+    /// value.
     pub arguments: Relation,
     /// `{argument, start, end}`
     pub argument_spans: Relation,
     /// `{argument, name}`: the arguments written with a name.
     pub named: Relation,
-    /// `{argument, type}`: the arguments whose value is a literal, with the literal's type.
+    /// `{assignment, routine, target, step, expression}`: every assignment in the program, the
+    /// routine it is in, the variable it assigns, its position in its block, counting from 0,
+    /// and the expression whose value it assigns.
+    pub assignments: Relation,
+    /// `{assignment, start, end}`: the span of each assignment's target.
+    pub assignment_spans: Relation,
+    /// `{expression, routine, step}`: every expression in the program, the routine it is in,
+    /// and the position of its statement in its block, counting from 0.
+    pub expressions: Relation,
+    /// `{expression, start, end}`
+    pub expression_spans: Relation,
+    /// `{expression, type}`: the expressions that are literals, with the literal's type.
     pub literals: Relation,
-    /// `{argument, digits}`: the digits of each integer literal, as written.
+    /// `{expression, digits}`: the digits of each integer literal, as written.
     pub integer_literals: Relation,
-    /// `{argument, value}`: the value of each integer literal that fits in an Integer.
+    /// `{expression, value}`: the value of each integer literal that fits in an Integer.
     pub integer_values: Relation,
-    /// `{argument, variable}`: the arguments whose value is a variable.
+    /// `{expression, variable}`: the expressions that are variables.
     pub references: Relation,
 }
 
@@ -115,52 +128,69 @@ impl Facts {
                 rows.declarations,
             )?,
             type_uses: relation(&[("use", Integer), ("type", Text)], rows.type_uses)?,
-            use_spans: relation(SPANS_OF_USES, rows.use_spans)?,
+            use_spans: relation(&spans("use"), rows.use_spans)?,
             bodies: relation(&[("routine", Integer)], rows.bodies)?,
             calls: relation(
                 &[("call", Integer), ("caller", Integer), ("procedure", Text)],
                 rows.calls,
             )?,
-            steps: relation(&[("call", Integer), ("step", Integer)], rows.steps)?,
-            call_spans: relation(SPANS_OF_CALLS, rows.call_spans)?,
+            call_spans: relation(&spans("call"), rows.call_spans)?,
             arguments: relation(
-                &[("argument", Integer), ("call", Integer), ("mode", Text)],
+                &[
+                    ("argument", Integer),
+                    ("call", Integer),
+                    ("mode", Text),
+                    ("expression", Integer),
+                ],
                 rows.arguments,
             )?,
-            argument_spans: relation(SPANS_OF_ARGUMENTS, rows.argument_spans)?,
+            argument_spans: relation(&spans("argument"), rows.argument_spans)?,
             named: relation(&[("argument", Integer), ("name", Text)], rows.named)?,
-            literals: relation(&[("argument", Integer), ("type", Text)], rows.literals)?,
+            assignments: relation(
+                &[
+                    ("assignment", Integer),
+                    ("routine", Integer),
+                    ("target", Text),
+                    ("step", Integer),
+                    ("expression", Integer),
+                ],
+                rows.assignments,
+            )?,
+            assignment_spans: relation(&spans("assignment"), rows.assignment_spans)?,
+            expressions: relation(
+                &[
+                    ("expression", Integer),
+                    ("routine", Integer),
+                    ("step", Integer),
+                ],
+                rows.expressions,
+            )?,
+            expression_spans: relation(&spans("expression"), rows.expression_spans)?,
+            literals: relation(&[("expression", Integer), ("type", Text)], rows.literals)?,
             integer_literals: relation(
-                &[("argument", Integer), ("digits", Text)],
+                &[("expression", Integer), ("digits", Text)],
                 rows.integer_literals,
             )?,
             integer_values: relation(
-                &[("argument", Integer), ("value", Integer)],
+                &[("expression", Integer), ("value", Integer)],
                 rows.integer_values,
             )?,
             references: relation(
-                &[("argument", Integer), ("variable", Text)],
+                &[("expression", Integer), ("variable", Text)],
                 rows.references,
             )?,
         })
     }
 }
 
-const SPANS_OF_USES: &[(&str, Type)] = &[
-    ("use", Type::Integer),
-    ("start", Type::Integer),
-    ("end", Type::Integer),
-];
-const SPANS_OF_CALLS: &[(&str, Type)] = &[
-    ("call", Type::Integer),
-    ("start", Type::Integer),
-    ("end", Type::Integer),
-];
-const SPANS_OF_ARGUMENTS: &[(&str, Type)] = &[
-    ("argument", Type::Integer),
-    ("start", Type::Integer),
-    ("end", Type::Integer),
-];
+/// The heading of a relation of spans, `{key, start, end}`.
+fn spans(key: &str) -> [(&str, Type); 3] {
+    [
+        (key, Type::Integer),
+        ("start", Type::Integer),
+        ("end", Type::Integer),
+    ]
+}
 
 fn relation(attributes: &[(&str, Type)], rows: Vec<Vec<Value>>) -> Result<Relation, Error> {
     let layout = attributes
@@ -184,11 +214,14 @@ struct Rows {
     use_spans: Vec<Vec<Value>>,
     bodies: Vec<Vec<Value>>,
     calls: Vec<Vec<Value>>,
-    steps: Vec<Vec<Value>>,
     call_spans: Vec<Vec<Value>>,
     arguments: Vec<Vec<Value>>,
     argument_spans: Vec<Vec<Value>>,
     named: Vec<Vec<Value>>,
+    assignments: Vec<Vec<Value>>,
+    assignment_spans: Vec<Vec<Value>>,
+    expressions: Vec<Vec<Value>>,
+    expression_spans: Vec<Vec<Value>>,
     literals: Vec<Vec<Value>>,
     integer_literals: Vec<Vec<Value>>,
     integer_values: Vec<Vec<Value>>,
@@ -291,45 +324,81 @@ impl Rows {
 
         if let Some(body) = body {
             self.bodies.push(vec![number.into()]);
-            for (step, Statement::Call(call)) in body.statements.iter().enumerate() {
-                self.call(number, step, call);
+            for (step, statement) in body.statements.iter().enumerate() {
+                match statement {
+                    Statement::Call(call) => self.call(number, step, call),
+                    Statement::Assignment(assignment) => self.assignment(number, step, assignment),
+                }
             }
         }
     }
 
+    /// A call made by the routine numbered `caller`, at `step` of its body.
     fn call(&mut self, caller: i64, step: usize, call: &Call) {
         let number = self.number();
         self.calls
             .push(vec![number.into(), caller.into(), text(&call.procedure)]);
-        self.steps.push(vec![number.into(), (step as i64).into()]);
         let [start, end] = span(&call.procedure.span);
         self.call_spans.push(vec![number.into(), start, end]);
 
         for argument in &call.arguments {
             let id = self.number();
-            self.arguments
-                .push(vec![id.into(), number.into(), mode(argument.mode).into()]);
+            let expression = self.expression(caller, step, &argument.value);
+            self.arguments.push(vec![
+                id.into(),
+                number.into(),
+                mode(argument.mode).into(),
+                expression.into(),
+            ]);
             let [start, end] = span(&argument.span);
             self.argument_spans.push(vec![id.into(), start, end]);
 
             if let Some(name) = &argument.name {
                 self.named.push(vec![id.into(), text(name)]);
             }
-            match &argument.value {
-                Expression::Integer { digits, .. } => {
-                    self.literals.push(vec![id.into(), "Integer".into()]);
-                    self.integer_literals
-                        .push(vec![id.into(), digits.as_str().into()]);
-                    // Whether the digits fit in an Integer is a fact about the literal, like its
-                    // type; the rule that reports literals that don't fit reads it from here.
-                    if let Ok(value) = digits.parse::<i64>() {
-                        self.integer_values.push(vec![id.into(), value.into()]);
-                    }
-                }
-                Expression::Text { .. } => self.literals.push(vec![id.into(), "Text".into()]),
-                Expression::Name(variable) => self.references.push(vec![id.into(), text(variable)]),
-            }
         }
+    }
+
+    /// An assignment in the routine numbered `routine`, at `step` of its body.
+    fn assignment(&mut self, routine: i64, step: usize, assignment: &Assignment) {
+        let number = self.number();
+        let expression = self.expression(routine, step, &assignment.value);
+        self.assignments.push(vec![
+            number.into(),
+            routine.into(),
+            text(&assignment.target),
+            (step as i64).into(),
+            expression.into(),
+        ]);
+        let [start, end] = span(&assignment.target.span);
+        self.assignment_spans.push(vec![number.into(), start, end]);
+    }
+
+    /// An expression evaluated at `step` of the body of the routine numbered `routine`,
+    /// returning its number.
+    fn expression(&mut self, routine: i64, step: usize, expression: &Expression) -> i64 {
+        let id = self.number();
+        self.expressions
+            .push(vec![id.into(), routine.into(), (step as i64).into()]);
+        let [start, end] = span(&expression.span());
+        self.expression_spans.push(vec![id.into(), start, end]);
+
+        match expression {
+            Expression::Integer { digits, .. } => {
+                self.literals.push(vec![id.into(), "Integer".into()]);
+                self.integer_literals
+                    .push(vec![id.into(), digits.as_str().into()]);
+                // Whether the digits fit in an Integer is a fact about the literal, like its
+                // type; the rule that reports literals that don't fit reads it from here.
+                if let Ok(value) = digits.parse::<i64>() {
+                    self.integer_values.push(vec![id.into(), value.into()]);
+                }
+            }
+            Expression::Text { .. } => self.literals.push(vec![id.into(), "Text".into()]),
+            Expression::Name(variable) => self.references.push(vec![id.into(), text(variable)]),
+        }
+
+        id
     }
 }
 

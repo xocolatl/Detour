@@ -3,7 +3,7 @@
 //! The parser is hand-written recursive descent over the lexer's tokens, with one function per
 //! construct. It covers only part of the language so far: type declarations without a
 //! definition, functions, procedures, the `program` declaration, and blocks of `call`
-//! statements. Valid Detour that it
+//! statements and assignments. Valid Detour that it
 //! doesn't handle yet is reported as not supported yet, rather than as a mistake, so the
 //! diagnostics double as a list of what is still to do.
 //!
@@ -29,8 +29,8 @@
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
-    Argument, Block, Call, Expression, File, Item, Mode, Name, Operator, OperatorKind, Parameter,
-    Program, Span, Statement, TypeDeclaration,
+    Argument, Assignment, Block, Call, Expression, File, Item, Mode, Name, Operator, OperatorKind,
+    Parameter, Program, Span, Statement, TypeDeclaration,
 };
 use crate::highlight::Highlight;
 use crate::lexer::{Token, TokenKind, lex};
@@ -474,9 +474,7 @@ impl<'s> Parser<'s> {
         // Any word followed by `:=` is an assignment, even one spelled like a keyword.
         let word = self.word_at(0);
         if word.is_some() && self.symbol_at(1, ":=") {
-            let span = self.here();
-            self.unsupported(span, "assignments");
-            return None;
+            return self.assignment().map(Statement::Assignment);
         }
 
         match word {
@@ -491,6 +489,20 @@ impl<'s> Parser<'s> {
                 None
             }
         }
+    }
+
+    /// `target := value;`
+    fn assignment(&mut self) -> Option<Assignment> {
+        let target = self.name("a variable", Highlight::Variable)?;
+        self.bump(); // the `:=`
+        let value = self.expression()?;
+        let end = self.expect_symbol(";")?.end;
+
+        Some(Assignment {
+            span: target.span.start..end,
+            target,
+            value,
+        })
     }
 
     /// `call name{arguments};`
@@ -864,6 +876,40 @@ mod tests {
     }
 
     #[test]
+    fn assignments() {
+        // The target can be any name, even one spelled like a keyword.
+        let src = "procedure p{} [ x := 1; call := \"a\"; y := x; ];";
+        assert_eq!(problems(src), []);
+
+        let file = parse(src).file;
+        let statements = &operators(&file)[0].body.as_ref().unwrap().statements;
+        let assigned: Vec<(&str, &Expression)> = statements
+            .iter()
+            .map(|statement| match statement {
+                Statement::Assignment(a) => (a.target.text.as_str(), &a.value),
+                Statement::Call(_) => panic!("expected only assignments"),
+            })
+            .collect();
+        assert!(matches!(
+            &assigned[..],
+            [
+                ("x", Expression::Integer { digits, .. }),
+                ("call", Expression::Text { value, .. }),
+                ("y", Expression::Name(Name { text, .. })),
+            ] if digits == "1" && value == "a" && text == "x"
+        ));
+        let Statement::Assignment(first) = &statements[0] else {
+            unreachable!()
+        };
+        assert_eq!(&src[first.span.clone()], "x := 1;");
+
+        assert_eq!(
+            problems("procedure p{} [ x := ; ];"),
+            [problem("expected an expression, found `;`", ";")]
+        );
+    }
+
+    #[test]
     fn headings_modes_and_results() {
         let src = "function f{a: Integer, out: Text,} -> Boolean;
                    procedure p{out o: Text, var v: Integer, const c: Text};";
@@ -899,7 +945,10 @@ mod tests {
             .unwrap()
             .statements
             .iter()
-            .map(|Statement::Call(call)| call)
+            .filter_map(|statement| match statement {
+                Statement::Call(call) => Some(call),
+                Statement::Assignment(_) => None,
+            })
             .collect();
 
         let [x, y] = &calls[0].arguments[..] else {
@@ -1095,17 +1144,21 @@ mod tests {
         );
 
         // The statements around an unsupported one still parse.
-        let src = "procedure p{} [ x := 1; if c [ call q{}; ] else [ call r{}; ]; call s{}; ];";
+        let src = "procedure p{} [ call q{}; if c [ call r{}; ] else [ call s{}; ]; call t{}; ];";
         assert_eq!(
             problems(src),
-            [
-                problem("assignments aren't supported yet", "x"),
-                problem("`if` statements aren't supported yet", "if"),
-            ]
+            [problem("`if` statements aren't supported yet", "if")]
         );
         let file = parse(src).file;
         let statements = &operators(&file)[0].body.as_ref().unwrap().statements;
-        assert!(matches!(&statements[..], [Statement::Call(c)] if c.procedure.text == "s"));
+        let called: Vec<&str> = statements
+            .iter()
+            .map(|statement| match statement {
+                Statement::Call(call) => call.procedure.text.as_str(),
+                Statement::Assignment(_) => "an assignment",
+            })
+            .collect();
+        assert_eq!(called, ["q", "t"]);
     }
 
     #[test]
