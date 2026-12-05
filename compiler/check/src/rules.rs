@@ -358,8 +358,8 @@ fn operations(
     Ok(())
 }
 
-/// `if` expressions and statements: the condition must be a Boolean, and an expression's
-/// branches must have the same type, which is the type of the expression.
+/// Conditions, of `if` expressions, `if` statements, and loops, must be Booleans, and an `if`
+/// expression's branches must have the same type, which is the type of the expression.
 fn conditionals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     let not_boolean = f
         .conditionals
@@ -374,7 +374,7 @@ fn conditionals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result
         .and(&f.expression_spans)?;
     report(found, &not_boolean, |row| {
         format!(
-            "the condition of `if` must be a `Boolean`, but this is `{}`",
+            "a condition must be a `Boolean`, but this is `{}`",
             row.text("type")
         )
     });

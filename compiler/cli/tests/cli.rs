@@ -247,6 +247,42 @@ procedure classify{n: Integer, out label: Text} [
 }
 
 #[test]
+fn loops_run_until_their_test_fails_or_they_break() {
+    // The odd numbers up to 9 add up to 25; the second loop breaks at 3; and in the third,
+    // `continue` still runs the test, which ends the loop at 3 rather than going on to 5.
+    let file = program(
+        "loops.detour",
+        r#"program {var exit_code: Integer} [
+    var i := 0;
+    var total := 0;
+    while i < 10 loop [
+        i := i + 1;
+        if i mod 2 = 0 then [ continue; ];
+        total := total + i;
+    ];
+    var n := 0;
+    loop [
+        n := n + 1;
+        if n = 3 then [ break; ];
+    ] while true;
+    var k := 0;
+    loop [
+        k := k + 1;
+        if k < 5 then [ continue; ];
+    ] while k < 3;
+    var line := "";
+    loop [ line := line || "ab"; ] while false;
+    call writeln{line};
+    exit_code := total + n + k;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(31), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "ab\n");
+}
+
+#[test]
 fn problems_are_reported_with_their_positions() {
     let file = program("mistake.detour", "program {} [ call writelm{\"x\"}; ];\n");
 

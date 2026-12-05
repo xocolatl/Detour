@@ -3,7 +3,7 @@
 //! The parser is hand-written recursive descent over the lexer's tokens, with one function per
 //! construct. It covers only part of the language so far: type declarations without a
 //! definition, functions, procedures, the `program` declaration, and blocks of `call`
-//! statements, assignments, local variables, local constants, and `if` statements. Valid Detour that it
+//! statements, assignments, local variables, local constants, `if` statements, and loops. Valid Detour that it
 //! doesn't handle yet is reported as not supported yet, rather than as a mistake, so the
 //! diagnostics double as a list of what is still to do.
 //!
@@ -33,7 +33,7 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
     Argument, Assignment, BinaryOperator, Block, Call, Constant, Expression, File, IfStatement,
-    Item, Local, Mode, Name, Operator, OperatorKind, Parameter, Program, Span, Statement,
+    Item, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter, Program, Span, Statement,
     TypeDeclaration, UnaryOperator,
 };
 use crate::highlight::Highlight;
@@ -80,6 +80,9 @@ struct Parser<'s> {
     pos: usize,
     diagnostics: Vec<Diagnostic>,
     highlights: Vec<(Span, Highlight)>,
+    /// How many loops enclose the statement being parsed, which is where `break` and
+    /// `continue` can be.
+    loops: usize,
 }
 
 impl<'s> Parser<'s> {
@@ -90,6 +93,7 @@ impl<'s> Parser<'s> {
             pos: 0,
             diagnostics: Vec::new(),
             highlights: Vec::new(),
+            loops: 0,
         };
 
         // Deal first with what doesn't depend on the grammar. Comments and literals are
@@ -486,6 +490,9 @@ impl<'s> Parser<'s> {
             Some("var") => self.local().map(Statement::Local),
             Some("const") => self.constant().map(Statement::Constant),
             Some("if") => self.if_statement().map(Statement::If),
+            Some("while") => self.while_loop().map(Statement::Loop),
+            Some("loop") => self.loop_while().map(Statement::Loop),
+            Some(word @ ("break" | "continue")) => self.jump(word),
             Some(word) if UNSUPPORTED_STATEMENTS.contains(&word) => {
                 let span = self.here();
                 self.unsupported(span, &format!("`{word}` statements"));
@@ -585,6 +592,66 @@ impl<'s> Parser<'s> {
             branches,
             otherwise,
             span: start..end,
+        })
+    }
+
+    /// `while condition loop [ ... ];`
+    fn while_loop(&mut self) -> Option<Loop> {
+        let start = self.keyword().start;
+        let condition = self.expression()?;
+        self.expect_keyword("loop")?;
+        let body = self.loop_body()?;
+        let end = self.expect_symbol(";")?.end;
+
+        Some(Loop {
+            condition,
+            body,
+            tests_first: true,
+            span: start..end,
+        })
+    }
+
+    /// `loop [ ... ] while condition;`. The condition is outside the block, so the body's
+    /// locals aren't in scope in it.
+    fn loop_while(&mut self) -> Option<Loop> {
+        let start = self.keyword().start;
+        let body = self.loop_body()?;
+        self.expect_keyword("while")?;
+        let condition = self.expression()?;
+        let end = self.expect_symbol(";")?.end;
+
+        Some(Loop {
+            condition,
+            body,
+            tests_first: false,
+            span: start..end,
+        })
+    }
+
+    /// A loop's block, inside which `break` and `continue` can be used.
+    fn loop_body(&mut self) -> Option<Block> {
+        self.loops += 1;
+        let body = self.block();
+        self.loops -= 1;
+
+        body
+    }
+
+    /// `break;` or `continue;`, which `word` is, and which only a loop can hold.
+    fn jump(&mut self, word: &str) -> Option<Statement> {
+        let span = self.keyword();
+        if self.loops == 0 {
+            self.error(
+                span.clone(),
+                format!("`{word}` can only be used inside a loop"),
+            );
+        }
+        let end = self.expect_symbol(";")?.end;
+
+        let span = span.start..end;
+        Some(match word {
+            "break" => Statement::Break(span),
+            _ => Statement::Continue(span),
         })
     }
 
@@ -1498,6 +1565,43 @@ mod tests {
         assert_eq!(
             problems("procedure p{} [ if a then [ ] else call q{}; ];"),
             [problem("expected `[`, found `call`", "call")]
+        );
+    }
+
+    #[test]
+    fn loops() {
+        let src = "procedure p{} [
+            while a loop [ call q{}; if b then [ break; ]; continue; ];
+            loop [ call r{}; ] while c;
+            while a loop [ loop [ break; ] while b; continue; ];
+        ];";
+        assert_eq!(problems(src), []);
+
+        let file = parse(src).file;
+        let tests: Vec<bool> = operators(&file)[0]
+            .body
+            .as_ref()
+            .unwrap()
+            .statements
+            .iter()
+            .map(|statement| match statement {
+                Statement::Loop(l) => l.tests_first,
+                _ => panic!("expected only loops"),
+            })
+            .collect();
+        assert_eq!(tests, [true, false, true]);
+
+        // `break` and `continue` belong in loops; an `if` doesn't count.
+        assert_eq!(
+            problems("procedure p{} [ if a then [ break; ]; continue; ];"),
+            [
+                problem("`break` can only be used inside a loop", "break"),
+                problem("`continue` can only be used inside a loop", "continue"),
+            ]
+        );
+        assert_eq!(
+            problems("procedure p{} [ loop [ ] until c; ];"),
+            [problem("expected `while`, found `until`", "until")]
         );
     }
 

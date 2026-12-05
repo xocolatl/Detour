@@ -102,6 +102,22 @@ pub enum Statement {
     Local(Local),
     Constant(Constant),
     If(IfStatement),
+    Loop(Loop),
+    /// `break;`, which leaves the innermost loop.
+    Break(Span),
+    /// `continue;`, which goes on to the innermost loop's test.
+    Continue(Span),
+}
+
+/// `while condition loop [ ... ];`, which tests its condition before each pass, or
+/// `loop [ ... ] while condition;`, which tests it after each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loop {
+    pub condition: Expression,
+    pub body: Block,
+    /// Whether the condition is tested before each pass rather than after.
+    pub tests_first: bool,
+    pub span: Span,
 }
 
 /// `if c then [ ... ] else if d then [ ... ] else [ ... ];`, where any number of `else if`

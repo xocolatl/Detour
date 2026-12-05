@@ -1041,7 +1041,7 @@ fn an_if_expression_needs_a_boolean_condition_and_branches_of_one_type() {
     assert_eq!(
         problems(&in_program("var a := if 1 then 2 else 3;")),
         [problem(
-            "the condition of `if` must be a `Boolean`, but this is `Integer`",
+            "a condition must be a `Boolean`, but this is `Integer`",
             "1"
         )]
     );
@@ -1085,14 +1085,14 @@ fn an_if_statement_needs_boolean_conditions() {
     assert_eq!(
         problems(&in_program("if 1 then [ ];")),
         [problem(
-            "the condition of `if` must be a `Boolean`, but this is `Integer`",
+            "a condition must be a `Boolean`, but this is `Integer`",
             "1"
         )]
     );
     assert_eq!(
         problems(&in_program("if true then [ ] else if 2 then [ ];")),
         [problem(
-            "the condition of `if` must be a `Boolean`, but this is `Integer`",
+            "a condition must be a `Boolean`, but this is `Integer`",
             "2"
         )]
     );
@@ -1173,6 +1173,76 @@ fn a_value_is_moved_only_where_no_path_needs_it_afterwards() {
     // The other branch's read isn't after the copy, so here it can.
     let src =
         in_program(r#"var a := "x"; if true then [ var b := a; ] else [ call writeln{a}; ];"#);
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    assert!(checked.moves(position(&src, "b := a", "b := ".len())));
+}
+
+#[test]
+fn a_loops_condition_must_be_a_boolean() {
+    assert_eq!(
+        problems(&in_program("while 1 loop [ ];")),
+        [problem(
+            "a condition must be a `Boolean`, but this is `Integer`",
+            "1"
+        )]
+    );
+}
+
+#[test]
+fn what_has_a_value_after_a_loop() {
+    let lacks = |body: &str| {
+        let src = in_program(body);
+        assert_eq!(
+            found(check(&src), &src),
+            [problem("`a` has no value yet here", "a")],
+            "{body}"
+        );
+    };
+
+    // A `while` loop's body may not run at all.
+    lacks(r#"var a: Text; while true loop [ a := "x"; ]; call writeln{a};"#);
+
+    // A `loop ... while` loop's body always runs once, unless something skips the rest of it.
+    assert_eq!(
+        problems(&in_program(
+            r#"var a: Text; loop [ a := "x"; ] while false; call writeln{a};"#
+        )),
+        []
+    );
+    lacks(
+        r#"var a: Text; loop [ if true then [ break; ]; a := "x"; ] while false; call writeln{a};"#,
+    );
+    lacks(
+        r#"var a: Text; loop [ if true then [ continue; ]; a := "x"; ] while false; call writeln{a};"#,
+    );
+}
+
+#[test]
+fn a_loops_body_is_fresh_each_pass() {
+    let src = in_program(r#"while true loop [ var x: Text; call writeln{x}; x := "a"; ];"#);
+    assert_eq!(
+        found(check(&src), &src),
+        [problem("`x` has no value yet here", "x")]
+    );
+
+    // The body's locals aren't in scope in a test after it.
+    let src = in_program(r#"loop [ var line := "quit"; ] while line <> "quit";"#);
+    assert_eq!(
+        found(check(&src), &src),
+        [problem("there is no `line` here", "line")]
+    );
+}
+
+#[test]
+fn a_value_the_next_pass_needs_isnt_moved() {
+    let src = in_program(r#"var a := "x"; while true loop [ var b := a; call writeln{b}; ];"#);
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    assert!(!checked.moves(position(&src, "b := a", "b := ".len())));
+
+    // Here each pass gives `a` a new value before the next reads it.
+    let src = in_program(r#"var a := "x"; while true loop [ var b := a; a := b || "y"; ];"#);
     let checked = check(&src);
     assert_eq!(checked.diagnostics, []);
     assert!(checked.moves(position(&src, "b := a", "b := ".len())));

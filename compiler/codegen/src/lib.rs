@@ -47,7 +47,13 @@
 //! new value, rather than a variable, is first stored in a temporary declared, without a value,
 //! just before the statement, so that the value outlives the branch: Rust drops a temporary
 //! made in a branch at the end of the branch. Temporaries are named `__t0`, `__t1`, and so on,
-//! in the `__` namespace, where no Detour name can be.
+//! in the `__` namespace, where no Detour name can be. A temporary is `mut`, since one needed by
+//! a loop's condition is given a new value on every pass.
+//!
+//! Loops. Every loop has a label, `'__loop0`, `'__loop1`, and so on, so that `break` and
+//! `continue` say which loop they mean. Rust has no loop that tests after its body, so
+//! `loop [ ... ] while c;` is a `loop` whose body is a block labelled `'__body0` and so on,
+//! followed by the test; `continue` breaks out of that block, so that the test still runs.
 //!
 //! The input must have passed the checker without problems, and everything the checker accepts
 //! can be translated. So anything missing from the checker's results, such as a call that
@@ -60,7 +66,7 @@ use std::fmt;
 use detour_check::{Checked, Source};
 use detour_syntax::ast::{
     Argument, Assignment, BinaryOperator, Block, Call, Constant, Expression, IfStatement, Item,
-    Local, Mode, Name, Operator, Parameter, Program, Statement, UnaryOperator,
+    Local, Loop, Mode, Name, Operator, Parameter, Program, Statement, UnaryOperator,
 };
 
 /// The runtime function behind each built-in operator the prelude declares, by its heading as
@@ -120,7 +126,8 @@ pub fn generate(checked: &Checked, source: &str) -> Result<String, InternalError
     // checker's business, so Rust's warnings about them would only be noise.
     out.push_str(
         "#![allow(dead_code, non_camel_case_types, non_snake_case, uncommon_codepoints)]\n\
-         #![allow(unused_assignments, unused_mut, unused_parens, unused_variables)]\n\n",
+         #![allow(unreachable_code, unused_assignments, unused_labels, unused_mut, unused_parens)]\n\
+         #![allow(unused_variables)]\n\n",
     );
 
     let program = checked.program.items.iter().find_map(|item| match item {
@@ -204,6 +211,11 @@ struct Generator<'c> {
     temporaries: Cell<usize>,
     /// The temporaries the current statement needs declared before it.
     pending: RefCell<Vec<String>>,
+    /// How many loops the current routine has so far.
+    labels: Cell<usize>,
+    /// The loops around the statement being generated, innermost last: each one's number, and
+    /// whether it tests its condition first.
+    loops: RefCell<Vec<(usize, bool)>>,
 }
 
 impl<'c> Generator<'c> {
@@ -245,6 +257,8 @@ impl<'c> Generator<'c> {
             procedures,
             temporaries: Cell::new(0),
             pending: RefCell::new(Vec::new()),
+            labels: Cell::new(0),
+            loops: RefCell::new(Vec::new()),
         }
     }
 
@@ -305,6 +319,7 @@ impl<'c> Generator<'c> {
             })
             .collect();
         self.temporaries.set(0);
+        self.labels.set(0);
         self.statements(&mut scope, &body.statements, 2, out)?;
         match &outs[..] {
             [] => {}
@@ -344,9 +359,19 @@ impl<'c> Generator<'c> {
                     rust
                 }
                 Statement::If(statement) => self.if_statement(scope, statement, depth)?,
+                Statement::Loop(looped) => self.looped(scope, looped, depth)?,
+                Statement::Break(_) => match self.loops.borrow().last() {
+                    Some((number, _)) => format!("break '__loop{number};"),
+                    None => return internal("`break` outside a loop"),
+                },
+                Statement::Continue(_) => match self.loops.borrow().last() {
+                    Some((number, true)) => format!("continue '__loop{number};"),
+                    Some((number, false)) => format!("break '__body{number};"),
+                    None => return internal("`continue` outside a loop"),
+                },
             };
             for temporary in self.pending.borrow_mut().drain(..) {
-                out.push_str(&format!("{indent}let {temporary};\n"));
+                out.push_str(&format!("{indent}let mut {temporary};\n"));
             }
             out.push_str(&format!("{indent}{rust}\n"));
         }
@@ -393,6 +418,47 @@ impl<'c> Generator<'c> {
         }
 
         Ok(rust)
+    }
+
+    /// A loop, where `scope` is in scope, as a labelled Rust loop whose first line is indented by
+    /// the caller and the rest `depth` levels. Its body has a scope of its own.
+    fn looped<'a>(
+        &self,
+        scope: &Scope<'a>,
+        looped: &'a Loop,
+        depth: usize,
+    ) -> Result<String, InternalError> {
+        let number = self.labels.get();
+        self.labels.set(number + 1);
+        let condition = self.argument(scope, &looped.condition, "Boolean")?;
+        let (indent, inner) = ("    ".repeat(depth), "    ".repeat(depth + 1));
+
+        self.loops.borrow_mut().push((number, looped.tests_first));
+        let mut body = String::new();
+        let body_depth = if looped.tests_first {
+            depth + 1
+        } else {
+            depth + 2
+        };
+        let generated = self.statements(
+            &mut scope.clone(),
+            &looped.body.statements,
+            body_depth,
+            &mut body,
+        );
+        self.loops.borrow_mut().pop();
+        generated?;
+
+        Ok(if looped.tests_first {
+            format!("'__loop{number}: while {condition} {{\n{body}{indent}}}")
+        } else {
+            format!(
+                "'__loop{number}: loop {{\n\
+                 {inner}'__body{number}: {{\n{body}{inner}}}\n\
+                 {inner}if !({condition}) {{\n{inner}    break '__loop{number};\n{inner}}}\n\
+                 {indent}}}"
+            )
+        })
     }
 
     /// A call statement, made where `scope` is in scope, as a Rust statement.
@@ -872,7 +938,8 @@ mod tests {
 // source instead.
 
 #![allow(dead_code, non_camel_case_types, non_snake_case, uncommon_codepoints)]
-#![allow(unused_assignments, unused_mut, unused_parens, unused_variables)]
+#![allow(unreachable_code, unused_assignments, unused_labels, unused_mut, unused_parens)]
+#![allow(unused_variables)]
 
 fn main() -> ::std::process::ExitCode {
     ::detour_runtime::run(|_| program::__program())
@@ -1041,7 +1108,7 @@ mod program {
              ::detour_runtime::Text::literal(\"b\") });"
         ));
         assert!(rust.contains(
-            "        let __t0;\n        let __t1;\n        ::detour_runtime::writeln(\
+            "        let mut __t0;\n        let mut __t1;\n        ::detour_runtime::writeln(\
              (if (*exit_code == 1_i64) { &u } else { (if true { __t0 = \
              ::detour_runtime::concatenate(&u, &::detour_runtime::Text::literal(\"!\")); &__t0 } \
              else { __t1 = ::detour_runtime::Text::literal(\"c\"); &__t1 }) }));"
@@ -1077,6 +1144,41 @@ mod program {
             }
         }
         ::detour_runtime::writeln(&t);"
+        ));
+    }
+
+    #[test]
+    fn loops() {
+        let rust = generated(
+            r#"program {var exit_code: Integer} [
+                   while exit_code < 3 loop [
+                       exit_code := exit_code + 1;
+                       if exit_code = 2 then [ continue; ];
+                       loop [
+                           if true then [ break; ];
+                           continue;
+                       ] while false;
+                   ];
+               ];"#,
+        );
+        assert!(rust.contains(
+            "        '__loop0: while (*exit_code < 3_i64) {
+            *exit_code = ::detour_runtime::add(*exit_code, 1_i64);
+            if (*exit_code == 2_i64) {
+                continue '__loop0;
+            }
+            '__loop1: loop {
+                '__body1: {
+                    if true {
+                        break '__loop1;
+                    }
+                    break '__body1;
+                }
+                if !(false) {
+                    break '__loop1;
+                }
+            }
+        }"
         ));
     }
 

@@ -124,11 +124,12 @@ call writeln{"hi"};  -- It can follow code.
 
     <p>A <term>keyword</term> is a name that has a special meaning where the grammar calls for
     it, and only there; anywhere else it is an ordinary name. In the grammar, keywords appear
-    as terminals. The keywords so far are <code>and</code>, <code>call</code>,
-    <code>const</code>, <code>div</code>, <code>else</code>, <code>function</code>,
-    <code>if</code>, <code>implies</code>, <code>mod</code>, <code>not</code>, <code>or</code>,
-    <code>out</code>, <code>procedure</code>, <code>program</code>, <code>then</code>,
-    <code>type</code>, and <code>var</code>.</p>
+    as terminals. The keywords so far are <code>and</code>, <code>break</code>,
+    <code>call</code>, <code>const</code>, <code>continue</code>, <code>div</code>,
+    <code>else</code>, <code>function</code>, <code>if</code>, <code>implies</code>,
+    <code>loop</code>, <code>mod</code>, <code>not</code>, <code>or</code>, <code>out</code>,
+    <code>procedure</code>, <code>program</code>, <code>then</code>, <code>type</code>,
+    <code>var</code>, and <code>while</code>.</p>
 
     <p>The only exceptions are <code>true</code> and <code>false</code>, the Boolean literals
     (see <ref to="boolean-literals"/>), which are reserved everywhere, so that neither can be

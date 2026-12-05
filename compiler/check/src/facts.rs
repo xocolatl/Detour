@@ -23,7 +23,10 @@
 //! the statement after whatever contains the block, and from an `if` statement to the start of
 //! each of its branches, and straight on when it has no `else`. An `else if` is an `if`
 //! statement of its own, in an `else` block that holds only it, so that each condition is
-//! evaluated only if the conditions before it fail. Rules that depend on what can happen
+//! evaluated only if the conditions before it fail. A loop's test leads into its body and past
+//! the loop, and the end of the body leads back to the test, as `continue` does, while `break`
+//! leads past the loop. A loop that tests after its body has a node of its own for the test,
+//! placed where the loop is, so that the body's locals aren't in scope in the condition. Rules that depend on what can happen
 //! before or after a statement, such as whether a variable has a value yet, follow the edges.
 //!
 //! Each statement also records its block and its position there, and which statements contain
@@ -37,17 +40,25 @@
 
 use detour_algebra::{Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{
-    Assignment, Block, Call, Constant, Expression, File, Item, Local, Mode, Name, OperatorKind,
-    Parameter, Span, Statement, UnaryOperator,
+    Assignment, Block, Call, Constant, Expression, File, Item, Local, Loop, Mode, Name,
+    OperatorKind, Parameter, Span, Statement, UnaryOperator,
 };
 
-/// Where the statements being gathered are: their routine, the file it's in, and the statements
-/// that contain them, innermost last.
+/// Where the statements being gathered are: their routine, the file it's in, the statements that
+/// contain them, and the loops that do, innermost last.
 #[derive(Clone)]
 struct Place<'w> {
     routine: i64,
     which: &'w str,
     enclosing: Vec<i64>,
+    loops: Vec<Jumps>,
+}
+
+/// Where `continue` and `break` lead in a loop: to its test, and past it.
+#[derive(Clone, Copy)]
+struct Jumps {
+    test: i64,
+    exit: i64,
 }
 
 /// Which file a declaration comes from, as the `file` attribute of `declarations`.
@@ -465,6 +476,7 @@ impl Rows {
                 routine: number,
                 which,
                 enclosing: Vec::new(),
+                loops: Vec::new(),
             };
             let start = self.block(&place, &body.statements, exit);
             self.edge(entry, start);
@@ -496,6 +508,21 @@ impl Rows {
                         &statement.otherwise,
                         after,
                     );
+                    continue;
+                }
+                Statement::Loop(looped) => {
+                    self.looped(place, node, block, position, looped, after);
+                    continue;
+                }
+                // Outside a loop, which the parser reports, they go straight on.
+                Statement::Break(_) => {
+                    let exit = place.loops.last().map_or(after, |jumps| jumps.exit);
+                    self.edge(node, exit);
+                    continue;
+                }
+                Statement::Continue(_) => {
+                    let test = place.loops.last().map_or(after, |jumps| jumps.test);
+                    self.edge(node, test);
                     continue;
                 }
             }
@@ -551,6 +578,41 @@ impl Rows {
             self.edge(node, start);
         } else {
             self.edge(node, next);
+        }
+    }
+
+    /// The loop numbered `node` at `place`, at `position` in the block numbered `block`, which
+    /// flows on to the node `next` when it ends.
+    fn looped(
+        &mut self,
+        place: &Place,
+        node: i64,
+        block: i64,
+        position: usize,
+        looped: &Loop,
+        next: i64,
+    ) {
+        // A loop that tests first tests at its own node. One that tests after its body tests at
+        // a node of its own, in the loop's place, and its own node only enters the body.
+        let test = if looped.tests_first {
+            node
+        } else {
+            let test = self.number();
+            self.place_statement(place, test, block, position);
+            test
+        };
+        let condition = self.expression(place.routine, test, &looped.condition);
+        self.conditions.push(vec![test.into(), condition.into()]);
+
+        let mut inside = place.clone();
+        inside.enclosing.push(node);
+        inside.loops.push(Jumps { test, exit: next });
+        let start = self.block(&inside, &looped.body.statements, test);
+
+        self.edge(test, start);
+        self.edge(test, next);
+        if !looped.tests_first {
+            self.edge(node, start);
         }
     }
 
