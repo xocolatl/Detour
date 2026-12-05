@@ -18,7 +18,7 @@
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
     <production name="product"><nt>factor</nt> ( ( <t>*</t> | <t>/</t> | <t>div</t> | <t>mod</t> ) <nt>factor</nt> )*</production>
     <production name="factor">( <t>+</t> | <t>-</t> ) <nt>factor</nt> | <nt>primary</nt></production>
-    <production name="primary"><nt>integer-literal</nt> | <nt>approximate-literal</nt> | <nt>text-literal</nt> | <nt>boolean-literal</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
+    <production name="primary"><nt>integer-literal</nt> | <nt>approximate-literal</nt> | <nt>text-literal</nt> | <nt>boolean-literal</nt> | <nt>function-call</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
   </grammar>
 
   <p>A name denotes the value of the variable or constant it names, which must be in scope
@@ -60,9 +60,9 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
   <section id="operator-functions">
     <title>Operators and functions</title>
 
-    <p>Each operator calls a function that the prelude declares (see <ref to="prelude"/>),
-    except <code>not</code>, <code>and</code>, <code>or</code>, and <code>implies</code>, which
-    are the language's own. Which function each operator calls is part of the language:</p>
+    <p>Each operator calls a function, except <code>not</code>, <code>and</code>,
+    <code>or</code>, and <code>implies</code>, which are the language's own. Which function each
+    operator calls is part of the language:</p>
 
     <table>
       <head>
@@ -91,7 +91,116 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
     operator's operand as <code>operand</code>. The types an operator takes are those of the
     function's overloads whose parameters are exactly these, and the operation's result is the
     result of the overload its operands fit. So <code>1 + 2</code> is the result of
-    <code>add</code> with <code>left</code> 1 and <code>right</code> 2, an Integer.</p>
+    <code>add</code> with <code>left</code> 1 and <code>right</code> 2, an Integer, and so is
+    the function call <code>add{left: 1, right: 2}</code>.</p>
+
+    <p>The prelude declares these functions for the built-in types (see <ref to="prelude"/>).
+    A program can declare more overloads of them, to give an operator a meaning for its own
+    types, but not for any other: an overload a program declares of a function that an
+    operator calls, with the operator's operands as its parameters, must take a type the
+    program declares, and it is an error if it doesn't. Programs can't declare types yet (see
+    <ref to="type-declarations"/>), so for now no program can. Every overload must also obey
+    its operator's laws (see <ref to="operator-laws"/>).</p>
+  </section>
+
+  <section id="operator-laws">
+    <title>Laws</title>
+
+    <p>Each operator has <term>laws</term>, which say that two operations are the same, whatever
+    their operands. Every overload of an operator's function must obey its laws, the prelude's
+    as much as a program's. An implementation may assume that they hold, for example to
+    evaluate an operation in another form, or its operands in another order, so it isn't
+    specified what a program does if one of its overloads breaks them. Two operations are the
+    same when they give equal results, or both end in a runtime error.</p>
+
+    <table>
+      <head>
+        <cell>Operators</cell>
+        <cell>Laws</cell>
+      </head>
+      <row>
+        <cell><code>=</code>, <code>&lt;></code></cell>
+        <cell><code>a = a</code> is true; <code>a = b</code> is <code>b = a</code>; if
+        <code>a = b</code> and <code>b = c</code>, then <code>a = c</code>; and
+        <code>a &lt;> b</code> is <code>not (a = b)</code></cell>
+      </row>
+      <row>
+        <cell><code>&lt;</code>, <code>&lt;=</code>, <code>></code>, <code>>=</code></cell>
+        <cell>exactly one of <code>a &lt; b</code>, <code>a = b</code>, and
+        <code>b &lt; a</code> is true; if <code>a &lt; b</code> and <code>b &lt; c</code>, then
+        <code>a &lt; c</code>; <code>a &lt;= b</code> is <code>a &lt; b or a = b</code>;
+        <code>a > b</code> is <code>b &lt; a</code>; and <code>a >= b</code> is
+        <code>b &lt;= a</code></cell>
+      </row>
+      <row>
+        <cell><code>+</code>, <code>*</code></cell>
+        <cell><code>a + b</code> is <code>b + a</code>, and <code>a * b</code> is
+        <code>b * a</code></cell>
+      </row>
+      <row>
+        <cell>unary <code>+</code></cell>
+        <cell><code>+a</code> is <code>a</code></cell>
+      </row>
+      <row>
+        <cell><code>div</code>, <code>mod</code></cell>
+        <cell>where <code>a div b</code> and <code>a mod b</code> have results,
+        <code>(a div b) * b + a mod b</code> is <code>a</code></cell>
+      </row>
+      <row>
+        <cell><code>||</code></cell>
+        <cell><code>(a || b) || c</code> is <code>a || (b || c)</code></cell>
+      </row>
+    </table>
+
+    <p>Addition and multiplication aren't associative: the Integer sum
+    <code>(9223372036854775807 + 1) + -1</code> ends in a runtime error where
+    <code>9223372036854775807 + (1 + -1)</code> doesn't, and Approximate sums are rounded at
+    each step.</p>
+
+    <example kind="expressions">
+2 + 3 = 3 + 2                               -- true
+("a" || "b") || "c" = "a" || ("b" || "c")   -- true
+-7 div 2 * 2 + -7 mod 2                     -- -7
+    </example>
+  </section>
+
+  <section id="function-calls">
+    <title>Function calls</title>
+
+    <grammar>
+      <production name="function-call"><nt>name</nt> <nt>arguments</nt></production>
+    </grammar>
+
+    <p>A function call computes the result of a function of the name it gives (see
+    <ref to="function-declarations"/>). Its arguments go to the function's parameters as a
+    call statement's go to a procedure's (see <ref to="calls"/>), and it calls the one function
+    of its name whose heading fits them, as a call statement chooses among procedures (see
+    <ref to="call-resolution"/>). It is an error if no function has the name, if no heading
+    fits, and if more than one does. A function's parameters are all <code>const</code>, so its
+    arguments are written without a mode, or with <code>const</code>.</p>
+
+    <p>A function call evaluates its arguments in the order they are written, then runs the
+    function's body, and its value is the body's result, of the function's result type. A
+    runtime error in the body is a runtime error of the call.</p>
+
+    <example kind="expressions">
+add{left: 2, right: 3}              -- 5
+less{left: "a", right: "b"}         -- true
+negate{operand: 7}                  -- -7
+    </example>
+
+    <example kind="program" exit="25">
+function square{n: Integer} -> Integer [
+    n * n
+];
+
+program {var exit_code: Integer} [
+    exit_code := square{n: 4} + square{3};
+];
+    </example>
+
+    <p>The second call's only argument goes to the only parameter, so the program ends with
+    exit status 16 + 9, which is 25.</p>
   </section>
 
   <section id="integer-operations">

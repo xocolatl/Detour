@@ -13,16 +13,20 @@
 //!   statement after its declaration, and no two variables or constants in a routine share a
 //!   name;
 //! - a local variable's value, if it is declared with one, has its declared type;
-//! - every call names a procedure, and its arguments fit exactly one of the procedures with that
-//!   name;
+//! - every call names an operator of its kind, a `call` statement a procedure and a call
+//!   expression a function, and its arguments fit exactly one of the operators of that kind
+//!   with that name;
+//! - a function's body ends with its result, a value of its result type, and calls no
+//!   procedure;
 //! - only a variable that may be changed is passed as `var` or `out`, and no variable is passed
 //!   that way twice in one call;
 //! - only a variable that may be changed is assigned, and only a value of its type, which rules
 //!   out constants and `const` parameters;
 //! - a variable has a value before it is read, and an `out` parameter has one before its
 //!   procedure returns or the program ends;
-//! - every operator calls a function that is declared, and every operand has a type its
-//!   operator takes;
+//! - every operator calls a function that is declared, a program's overloads of those
+//!   functions take a type the program declares, and every operand has a type its operator
+//!   takes;
 //! - every integer literal fits in an Integer.
 //!
 //! The same rules check the prelude when it is checked on its own, as the editor does when the
@@ -52,7 +56,7 @@ use detour_algebra::{Attribute, Error, Operator, Relation, Relconst, Tuple, Type
 use detour_syntax::ast::Span;
 use detour_syntax::parser::Diagnostic;
 
-use crate::facts::{Facts, PRELUDE};
+use crate::facts::{Facts, PRELUDE, PROGRAM};
 
 /// What applying the rules produces: the violations, and the calls that resolved.
 pub(crate) struct Outcome {
@@ -74,7 +78,8 @@ pub(crate) struct Outcome {
 pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     let mut found = Vec::new();
     let catalog = Catalog::new(f)?;
-    let v = Variables::work_out(f, &catalog)?;
+    let bindings = Bindings::gather(f)?;
+    let v = Variables::work_out(f, &catalog, &bindings)?;
     builtins(f, &mut found)?;
     types(f, &mut found)?;
     parameters(f, &mut found)?;
@@ -86,7 +91,8 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     locals(f, &v, &mut found)?;
     assignments(f, &v, &mut found)?;
     definite_assignment(f, &v, &mut found)?;
-    let (calls, arguments) = calls(f, &v, &mut found)?;
+    function_bodies(f, &v, &mut found)?;
+    let (calls, arguments) = calls(f, &v, &bindings, &mut found)?;
 
     // The stages after checking find local variables and expressions in the syntax trees by
     // where they start.
@@ -322,8 +328,8 @@ fn literals(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Operators that call functions nothing declares, and operands of types their operator doesn't
-/// take.
+/// Operators that call functions nothing declares, overloads of those functions on types the
+/// program doesn't own, and operands of types their operator doesn't take.
 ///
 /// For an operator with one signature, each operand of another type than its role's is wrong,
 /// whatever the other operands are. An operator with several signatures, such as `=`, takes its
@@ -372,6 +378,16 @@ fn operations(
             row.text("operator"),
             row.text("operand_type"),
             row.text("type")
+        )
+    });
+
+    // Overloads that would give an operator a meaning for types the program doesn't own.
+    let orphans = catalog.orphans.rename("signature", "declaration")?;
+    report(found, &in_checked(&orphans, f)?, |row| {
+        format!(
+            "`{}` calls `{}`, so an overload of it must take a type the program declares",
+            row.text("operator"),
+            row.text("function")
         )
     });
 
@@ -636,13 +652,14 @@ fn lacking(f: &Facts, starts: &Relation, given: &Relation) -> Result<Relation, E
 /// An `out` parameter's value is read when the routine returns. What happens after a read is
 /// what can happen on any path from its statement.
 fn moves(f: &Facts, v: &Variables) -> Result<Relation, Error> {
-    // The values of assignments and initial values are read by value, and so are the branches
-    // of an `if` expression that is, however deeply the `if` expressions nest. Only one branch
-    // runs, so reads in the two don't need each other's values.
+    // The values of assignments, initial values, and functions' results are read by value, and
+    // so are the branches of an `if` expression that is, however deeply the `if` expressions
+    // nest. Only one branch runs, so reads in the two don't need each other's values.
     let values = f
         .assignments
         .project(&["expression"])?
-        .or(&f.initializers.project(&["expression"])?)?;
+        .or(&f.initializers.project(&["expression"])?)?
+        .or(&f.returned.project(&["expression"])?)?;
     let branches = f
         .conditionals
         .project(&["expression", "then"])?
@@ -710,143 +727,138 @@ fn needed(f: &Facts, uses: &Relation, given: &Relation) -> Result<Relation, Erro
     }
 }
 
+/// A function's body ends with its result, a value of the function's result type, and calls no
+/// procedure, since a function changes nothing and a procedure can.
+fn function_bodies(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    let functions = f
+        .operators
+        .and(&constant("kind", "function"))?
+        .project(&["routine", "name"])?;
+
+    let resultless = functions
+        .and(&f.bodies)?
+        .and_not(&f.returned.project(&["routine"])?)?
+        .and(&f.results)?
+        .rename("routine", "declaration")?;
+    report(found, &in_checked(&resultless, f)?, |row| {
+        format!(
+            "`{}` must end with its result, a value of type `{}`",
+            row.text("name"),
+            row.text("type")
+        )
+    });
+
+    let mistyped = f
+        .returned
+        .and(&functions)?
+        .and(&f.results.rename("type", "result")?)?
+        .and(&v.expression_types)?
+        .and_relconst(&Relconst::not_equal("type", "result"))?
+        .and(&f.expression_spans)?;
+    report(found, &mistyped, |row| {
+        format!(
+            "`{}` gives `{}`, but this is `{}`",
+            row.text("name"),
+            row.text("result"),
+            row.text("type")
+        )
+    });
+
+    let procedures = f
+        .operators
+        .and(&constant("kind", "procedure"))?
+        .project(&["name"])?;
+    let calling = f
+        .calls
+        .and_not(&f.function_calls.project(&["call"])?)?
+        .and(&procedures)?
+        .project(&["call", "caller"])?
+        .rename("caller", "routine")?
+        .and(&functions.project(&["routine"])?)?
+        .and(&f.call_spans)?;
+    report(found, &calling, |_| {
+        "a function changes nothing, so it can't call a procedure".to_owned()
+    });
+
+    Ok(())
+}
+
 /// Calls: what they name, the variables their arguments use, and whether the arguments fit.
-/// Returns the calls that resolved to exactly one procedure, and the parameter each of their
+/// Returns the calls that resolved to exactly one operator, and the parameter each of their
 /// arguments goes to.
 fn calls(
     f: &Facts,
     v: &Variables,
+    b: &Bindings,
     found: &mut Vec<Diagnostic>,
 ) -> Result<(Relation, Relation), Error> {
-    let procedures = f.operators.and(&constant("kind", "procedure"))?;
-    let names = |kind: &str| -> Result<Relation, Error> {
-        f.operators
-            .and(&constant("kind", kind))?
-            .project(&["name"])?
-            .rename("name", "procedure")
+    // Calls to a name that no operator of their kind has: either it names an operator of the
+    // other kind, or nothing at all.
+    let named = |kind: &str| -> Result<Relation, Error> {
+        f.operators.and(&constant("kind", kind))?.project(&["name"])
     };
-    let procedure_names = names("procedure")?;
-    let function_names = names("function")?;
-    let call_names = f.calls.project(&["call", "procedure"])?;
-
-    // Calls to a name that no procedure has: either it names only functions, or nothing at all.
-    let not_procedures = f.calls.and_not(&procedure_names)?;
-    let to_functions = not_procedures.and(&function_names)?.and(&f.call_spans)?;
-    report(found, &to_functions, |row| {
-        format!(
-            "`{}` is a function; `call` only works with procedures",
-            row.text("procedure")
-        )
-    });
-    let to_nothing = not_procedures
-        .and_not(&function_names)?
+    let mismatched = b.calls.and_not(&f.operators.project(&["name", "kind"])?)?;
+    let statements = mismatched.and(&constant("kind", "procedure"))?;
+    let expressions = mismatched.and(&constant("kind", "function"))?;
+    report(
+        found,
+        &statements.and(&named("function")?)?.and(&f.call_spans)?,
+        |row| {
+            format!(
+                "`{}` is a function; `call` only works with procedures",
+                row.text("name")
+            )
+        },
+    );
+    report(
+        found,
+        &expressions.and(&named("procedure")?)?.and(&f.call_spans)?,
+        |row| {
+            format!(
+                "`{}` is a procedure, which only a `call` statement can run",
+                row.text("name")
+            )
+        },
+    );
+    let to_nothing = mismatched
+        .and_not(&f.operators.project(&["name"])?)?
         .and(&f.call_spans)?;
     report(found, &to_nothing, |row| {
-        format!("there is no procedure named `{}`", row.text("procedure"))
+        format!(
+            "there is no {} named `{}`",
+            row.text("kind"),
+            row.text("name")
+        )
     });
-
-    // The type of each argument whose type is known, and the variable of each argument that
-    // is one.
-    let argument_calls = f.arguments.project(&["argument", "call"])?;
-    let argument_expressions = f.arguments.project(&["argument", "expression"])?;
-    let argument_types = argument_expressions
-        .and(&v.expression_types)?
-        .project(&["argument", "type"])?;
-    let argument_variables = argument_expressions
-        .and(&f.references)?
-        .project(&["argument", "variable"])?;
 
     passing_to_be_changed(f, v, found)?;
 
-    // Every argument tried against every procedure its call could mean.
-    let pairs = call_names
-        .and(
-            &procedures
-                .project(&["routine", "name"])?
-                .rename_all(&[("routine", "candidate"), ("name", "procedure")])?,
-        )?
-        .project(&["call", "candidate"])?;
-    let candidate_parameters = f
-        .parameters
-        .project(&["routine", "parameter", "type", "mode"])?
-        .rename_all(&[
-            ("routine", "candidate"),
-            ("type", "parameter_type"),
-            ("mode", "parameter_mode"),
-        ])?;
-    let parameter_names = candidate_parameters.project(&["candidate", "parameter"])?;
-    let tried = argument_calls.and(&pairs)?;
-
-    // A named argument goes to the parameter it names, if there is one.
-    let named = tried.and(&f.named.rename("name", "parameter")?)?;
-    let named_bound = named.and(&parameter_names)?;
-    let named_unknown = named.and_not(&parameter_names)?;
-
-    // An unnamed variable goes to the parameter named like it. Any other unnamed argument goes
-    // to the only parameter of a one-parameter heading, if it is the call's only argument.
-    let unnamed = tried.and_not(&f.named.project(&["argument"])?)?;
-    let shorthand_bound = unnamed
-        .and(&argument_variables.rename("variable", "parameter")?)?
-        .and(&parameter_names)?;
-    let positional = unnamed.and_not(&shorthand_bound.project(&["argument", "candidate"])?)?;
-    let several_parameters = more_than_one(&parameter_names, "parameter", &["candidate"])?;
-    let only_parameter = parameter_names.and_not(&several_parameters)?;
-    let several_arguments = more_than_one(&argument_calls, "argument", &["call"])?;
-    let positional_bound = positional
-        .and(&only_parameter)?
-        .and_not(&several_arguments)?;
-    let unbound = positional.and_not(&positional_bound.project(&["argument", "candidate"])?)?;
-
-    let bindings = named_bound.or(&shorthand_bound.or(&positional_bound)?)?;
-
-    // What can stop a heading from fitting a call.
-    let missing = pairs.and(&parameter_names)?.and_not(&bindings.project(&[
-        "call",
-        "candidate",
-        "parameter",
-    ])?)?;
-    let doubled = more_than_one(
-        &bindings,
-        "argument",
-        &["argument", "call", "candidate", "parameter"],
-    )?;
-    let wrong_type = bindings
-        .and(&candidate_parameters)?
-        .and(&argument_types)?
-        .and_relconst(&Relconst::not_equal("type", "parameter_type"))?;
-    let wrong_mode = bindings
-        .and(&candidate_parameters)?
-        .and(&f.arguments.project(&["argument", "mode"])?)?
-        .and_relconst(&Relconst::not_equal("mode", "parameter_mode"))?;
-
-    let mut failed = named_unknown.project(&["call", "candidate"])?;
-    for reason in [&unbound, &missing, &doubled, &wrong_type, &wrong_mode] {
-        failed = failed.or(&reason.project(&["call", "candidate"])?)?;
-    }
-    let fits = pairs.and_not(&failed)?;
+    let wrong_type = b.wrong_type(f, &v.expression_types)?;
+    let fits = b.fits(f, &v.expression_types)?;
 
     // A call that nothing fits. With a single candidate, say exactly what is wrong; with
     // several, that none of them fit.
-    let several_candidates = more_than_one(&pairs, "candidate", &["call"])?;
-    let unfit = pairs
+    let several_candidates = more_than_one(&b.pairs, "candidate", &["call"])?;
+    let unfit = b
+        .pairs
         .project(&["call"])?
         .and_not(&fits.project(&["call"])?)?;
-    let explained = unfit.and_not(&several_candidates)?.and(&call_names)?;
+    let explained = unfit.and_not(&several_candidates)?.and(&b.calls)?;
 
     let at_argument = |reason: &Relation| -> Result<Relation, Error> {
         reason.and(&explained)?.and(&f.argument_spans)
     };
-    report(found, &at_argument(&named_unknown)?, |row| {
+    report(found, &at_argument(&b.named_unknown)?, |row| {
         format!(
             "`{}` has no parameter named `{}`",
-            row.text("procedure"),
+            row.text("name"),
             row.text("parameter")
         )
     });
-    report(found, &at_argument(&unbound)?, |_| {
+    report(found, &at_argument(&b.unbound)?, |_| {
         "say which parameter this argument is for, as in `name: value`".to_owned()
     });
-    report(found, &at_argument(&doubled)?, |row| {
+    report(found, &at_argument(&b.doubled)?, |row| {
         format!("`{}` is given more than once", row.text("parameter"))
     });
     report(found, &at_argument(&wrong_type)?, |row| {
@@ -857,12 +869,12 @@ fn calls(
             row.text("type")
         )
     });
-    report(found, &at_argument(&wrong_mode)?, |row| {
+    report(found, &at_argument(&b.wrong_mode)?, |row| {
         let (parameter, wanted) = (row.text("parameter"), row.text("parameter_mode"));
         if wanted == "const" {
             format!(
                 "`{}` doesn't change `{parameter}`, so pass it without `{}`",
-                row.text("procedure"),
+                row.text("name"),
                 row.text("mode")
             )
         } else {
@@ -871,36 +883,33 @@ fn calls(
     });
     report(
         found,
-        &missing.and(&explained)?.and(&f.call_spans)?,
+        &b.missing.and(&explained)?.and(&f.call_spans)?,
         |row| {
             format!(
                 "`{}` needs an argument for `{}`",
-                row.text("procedure"),
+                row.text("name"),
                 row.text("parameter")
             )
         },
     );
 
-    let at_call = |calls: &Relation| -> Result<Relation, Error> {
-        calls.and(&call_names)?.and(&f.call_spans)
-    };
+    let at_call =
+        |calls: &Relation| -> Result<Relation, Error> { calls.and(&b.calls)?.and(&f.call_spans) };
     report(found, &at_call(&unfit.and(&several_candidates)?)?, |row| {
         format!(
-            "none of the `{}` procedures take these arguments",
-            row.text("procedure")
+            "none of the `{}` {}s take these arguments",
+            row.text("name"),
+            row.text("kind")
         )
     });
     let ambiguous = more_than_one(&fits, "candidate", &["call"])?;
     report(found, &at_call(&ambiguous)?, |row| {
-        format!(
-            "this call could mean more than one `{}`",
-            row.text("procedure")
-        )
+        format!("this call could mean more than one `{}`", row.text("name"))
     });
 
-    // A call that exactly one procedure fits resolves to it. The stages after checking find
+    // A call that exactly one operator fits resolves to it. The stages after checking find
     // calls and operators in the syntax trees by position, so that is how they are given: a
-    // call by where its procedure name is, an operator by its file and where its name is.
+    // call by where its name is, an operator by its file and where its name is.
     let resolved = fits.and_not(&ambiguous)?;
     let located = resolved
         .and(&f.call_spans.project(&["call", "start"])?)?
@@ -913,13 +922,185 @@ fn calls(
         .rename("start", "call")?;
 
     // The parameter each argument of a resolved call goes to, by where the argument starts.
-    let parameters = bindings
+    let parameters = b
+        .bound
         .and(&resolved)?
         .and(&f.argument_spans.project(&["argument", "start"])?)?
         .project(&["start", "parameter"])?
         .rename("start", "argument")?;
 
     Ok((located, parameters))
+}
+
+/// How the arguments of every call go to the parameters of every operator it could mean, as far
+/// as that can be told without the arguments' types. Those depend on what the calls resolve to,
+/// since a call expression has the type of its function's result, so they are worked out in
+/// rounds (see [`Variables`]), and the arguments' types are held to the parameters' last (see
+/// [`Bindings::fits`]).
+///
+/// A call statement can mean any procedure with the name it calls, and a call expression any
+/// function. A named argument goes to the parameter it names. An unnamed variable goes to the
+/// parameter named like it, if there is one. Otherwise an unnamed argument goes to the only
+/// parameter of a heading that has one, provided it is the call's only argument.
+struct Bindings {
+    /// `{call, name, kind}`: every call, the name it calls, and the kind of operator it can
+    /// mean, `"procedure"` for a call statement and `"function"` for a call expression.
+    calls: Relation,
+    /// `{call, candidate}`: each call, and every operator it could mean.
+    pairs: Relation,
+    /// `{candidate, parameter, parameter_type, parameter_mode}`: the parameters of each operator.
+    parameters: Relation,
+    /// `{argument, call, candidate, parameter}`: the parameter each argument goes to, in each
+    /// operator its call could mean.
+    bound: Relation,
+    /// `{argument, call, candidate, parameter}`: the arguments that name a parameter the
+    /// candidate lacks, with the name.
+    named_unknown: Relation,
+    /// `{argument, call, candidate}`: the unnamed arguments that go to no parameter.
+    unbound: Relation,
+    /// `{call, candidate, parameter}`: the parameters no argument goes to.
+    missing: Relation,
+    /// `{argument, call, candidate, parameter}`: the arguments that go to a parameter another
+    /// argument goes to as well.
+    doubled: Relation,
+    /// `{argument, call, candidate, parameter, mode, parameter_mode}`: the arguments passed in
+    /// another mode than their parameter's.
+    wrong_mode: Relation,
+}
+
+impl Bindings {
+    fn gather(f: &Facts) -> Result<Bindings, Error> {
+        let expressions = f.function_calls.project(&["call"])?;
+        let names = f.calls.project(&["call", "name"])?;
+        let calls = names
+            .and(&expressions)?
+            .and(&constant("kind", "function"))?
+            .or(&names
+                .and_not(&expressions)?
+                .and(&constant("kind", "procedure"))?)?;
+
+        // Every argument tried against every operator its call could mean.
+        let pairs = calls
+            .and(
+                &f.operators
+                    .rename_all(&[("routine", "candidate")])?
+                    .project(&["candidate", "name", "kind"])?,
+            )?
+            .project(&["call", "candidate"])?;
+        let parameters = f
+            .parameters
+            .project(&["routine", "parameter", "type", "mode"])?
+            .rename_all(&[
+                ("routine", "candidate"),
+                ("type", "parameter_type"),
+                ("mode", "parameter_mode"),
+            ])?;
+        let parameter_names = parameters.project(&["candidate", "parameter"])?;
+        let argument_calls = f.arguments.project(&["argument", "call"])?;
+        let argument_variables = f
+            .arguments
+            .project(&["argument", "expression"])?
+            .and(&f.references)?
+            .project(&["argument", "variable"])?;
+        let tried = argument_calls.and(&pairs)?;
+
+        // A named argument goes to the parameter it names, if there is one.
+        let named = tried.and(&f.named.rename("name", "parameter")?)?;
+        let named_bound = named.and(&parameter_names)?;
+        let named_unknown = named.and_not(&parameter_names)?;
+
+        // An unnamed variable goes to the parameter named like it. Any other unnamed argument
+        // goes to the only parameter of a one-parameter heading, if it is the call's only
+        // argument.
+        let unnamed = tried.and_not(&f.named.project(&["argument"])?)?;
+        let shorthand_bound = unnamed
+            .and(&argument_variables.rename("variable", "parameter")?)?
+            .and(&parameter_names)?;
+        let positional = unnamed.and_not(&shorthand_bound.project(&["argument", "candidate"])?)?;
+        let several_parameters = more_than_one(&parameter_names, "parameter", &["candidate"])?;
+        let only_parameter = parameter_names.and_not(&several_parameters)?;
+        let several_arguments = more_than_one(&argument_calls, "argument", &["call"])?;
+        let positional_bound = positional
+            .and(&only_parameter)?
+            .and_not(&several_arguments)?;
+        let unbound = positional.and_not(&positional_bound.project(&["argument", "candidate"])?)?;
+
+        let bound = named_bound.or(&shorthand_bound.or(&positional_bound)?)?;
+
+        // What can stop a heading from fitting a call, besides the arguments' types.
+        let missing = pairs.and(&parameter_names)?.and_not(&bound.project(&[
+            "call",
+            "candidate",
+            "parameter",
+        ])?)?;
+        let doubled = more_than_one(
+            &bound,
+            "argument",
+            &["argument", "call", "candidate", "parameter"],
+        )?;
+        let wrong_mode = bound
+            .and(&parameters)?
+            .and(&f.arguments.project(&["argument", "mode"])?)?
+            .and_relconst(&Relconst::not_equal("mode", "parameter_mode"))?
+            .project(&[
+                "argument",
+                "call",
+                "candidate",
+                "parameter",
+                "mode",
+                "parameter_mode",
+            ])?;
+
+        Ok(Bindings {
+            calls,
+            pairs,
+            parameters,
+            bound,
+            named_unknown,
+            unbound,
+            missing,
+            doubled,
+            wrong_mode,
+        })
+    }
+
+    /// `{argument, call, candidate, parameter, type, parameter_type}`: the arguments whose type,
+    /// as `types` (`{expression, type}`) has it, isn't their parameter's.
+    fn wrong_type(&self, f: &Facts, types: &Relation) -> Result<Relation, Error> {
+        let argument_types = f
+            .arguments
+            .project(&["argument", "expression"])?
+            .and(types)?
+            .project(&["argument", "type"])?;
+        self.bound
+            .and(&self.parameters)?
+            .and(&argument_types)?
+            .and_relconst(&Relconst::not_equal("type", "parameter_type"))?
+            .project(&[
+                "argument",
+                "call",
+                "candidate",
+                "parameter",
+                "type",
+                "parameter_type",
+            ])
+    }
+
+    /// `{call, candidate}`: the operators whose headings each call's arguments fit, with the
+    /// arguments' types as `types` (`{expression, type}`) has them.
+    fn fits(&self, f: &Facts, types: &Relation) -> Result<Relation, Error> {
+        let mut failed = self.named_unknown.project(&["call", "candidate"])?;
+        for reason in [
+            &self.unbound,
+            &self.missing,
+            &self.doubled,
+            &self.wrong_mode,
+            &self.wrong_type(f, types)?,
+        ] {
+            failed = failed.or(&reason.project(&["call", "candidate"])?)?;
+        }
+        self.pairs.and_not(&failed)
+    }
 }
 
 /// Arguments passed as `var` or `out`: they must be variables that may be changed, and no
@@ -997,7 +1178,7 @@ struct Variables {
 }
 
 impl Variables {
-    fn work_out(f: &Facts, catalog: &Catalog) -> Result<Variables, Error> {
+    fn work_out(f: &Facts, catalog: &Catalog, bindings: &Bindings) -> Result<Variables, Error> {
         let owned = f
             .parameters
             .and(&constant("mode", "out"))?
@@ -1048,13 +1229,14 @@ impl Variables {
         // result of the signature its operands fit, which depends on their types.
         let mut values = f.literals.clone();
 
-        // A local variable declared without a type has its value's: the type of a literal or
-        // an operation, or the type of the variable it is a copy of. That variable may be a
+        // A local variable declared without a type has its value's: the type of a literal, an
+        // operation, or a call, or the type of the variable it is a copy of. That variable may be a
         // copy in turn, so the closure of the copies leads from each such variable to one whose
-        // type is known. An `if` expression has its branches' type when they agree, and an
-        // operation the result type of the signature its operands fit; both depend on the types
-        // of other expressions, which may be variables typed that way, so types are worked out
-        // in rounds, until a round finds no more.
+        // type is known. An `if` expression has its branches' type when they agree, an operation
+        // the result type of the signature its operands fit, and a call the result type of the
+        // function its arguments fit; all depend on the types of other expressions, which may
+        // be variables typed that way, so types are worked out in rounds, until a round finds
+        // no more.
         let untyped = f
             .locals
             .project(&["declaration"])?
@@ -1100,11 +1282,10 @@ impl Variables {
                 .and_relconst(&Relconst::equal("then_type", "otherwise_type"))?
                 .project(&["expression", "then_type"])?
                 .rename("then_type", "type")?;
-            let more = values.or(&conditional_types)?.or(&operation_types(
-                f,
-                catalog,
-                &expression_types,
-            )?)?;
+            let more = values
+                .or(&conditional_types)?
+                .or(&operation_types(f, catalog, &expression_types)?)?
+                .or(&call_types(f, bindings, &expression_types)?)?;
 
             if more == values {
                 return Ok(Variables {
@@ -1160,9 +1341,11 @@ impl Variables {
 /// An operator that the table of symbols names is the function it calls, and each overload of
 /// that function whose parameters are the operator's operands, `left` and `right` or
 /// `operand`, is one of the operator's signatures, numbered as its routine is. The prelude
-/// declares these functions. The operators the language has of its own, `not`, `and`, `or`,
-/// and `implies`, come from the engine (see `detour_algebra::operators`), with their signatures
-/// numbered from 0.
+/// declares these functions for the built-in types. A program can give an operator a meaning
+/// only for its own types, so an overload it declares counts only if it takes a type the program
+/// declares; any other is one of the `orphans`. The operators the language has of its own,
+/// `not`, `and`, `or`, and `implies`, come from the engine (see `detour_algebra::operators`),
+/// with their signatures numbered from 0.
 struct Catalog {
     /// `{operator, arity, signature, role, type}`: the type of each operand role in each of
     /// each operator's signatures.
@@ -1173,6 +1356,10 @@ struct Catalog {
     /// `{operator, arity}`: the operators with more than one signature, whose operands pick one
     /// by their types.
     overloaded: Relation,
+    /// `{operator, arity, function, signature}`: the overloads the program declares of a
+    /// function an operator calls that take no type the program declares, which aren't
+    /// signatures.
+    orphans: Relation,
 }
 
 impl Catalog {
@@ -1197,9 +1384,21 @@ impl Catalog {
         let missing = candidates
             .and(&operands)?
             .and_not(&parameters.project(&["signature", "role"])?)?;
-        let signatures = candidates
+        let overloads = candidates
             .and_not(&stray.project(&["signature"])?)?
             .and_not(&missing.project(&["signature"])?)?;
+
+        // One the program declares must take a type the program declares.
+        let in_program = f
+            .declarations
+            .and(&constant("file", PROGRAM))?
+            .project(&["declaration"])?;
+        let program_types = f.types.and(&in_program)?.project(&["type"])?;
+        let owning = parameters.and(&program_types)?.project(&["signature"])?;
+        let orphans = overloads
+            .and(&in_program.rename("declaration", "signature")?)?
+            .and_not(&owning)?;
+        let signatures = overloads.and_not(&orphans.project(&["signature"])?)?;
 
         let (own_roles, own_results) = own_operators(&f.symbols)?;
         let roles = signatures
@@ -1220,6 +1419,7 @@ impl Catalog {
             roles,
             results,
             overloaded,
+            orphans,
         })
     }
 }
@@ -1326,6 +1526,23 @@ fn fitting(f: &Facts, catalog: &Catalog, types: &Relation) -> Result<Relation, E
         .project(&["expression", "signature"])?;
 
     sole.or(&matched.and_not(&ruled_out)?)
+}
+
+/// `{expression, type}`: the type of each call expression whose function is known: the only
+/// function with its name, or the only one whose heading the arguments fit, with `types` as
+/// the types of the expressions known so far. Like an operator with one signature, a function
+/// that is the only one of its name gives its result's type even when an argument is wrong, so
+/// that the mistake is reported once.
+fn call_types(f: &Facts, bindings: &Bindings, types: &Relation) -> Result<Relation, Error> {
+    let pairs = &bindings.pairs;
+    let sole = pairs.and_not(&more_than_one(pairs, "candidate", &["call"])?)?;
+    let fits = bindings.fits(f, types)?;
+    let only_fit = fits.and_not(&more_than_one(&fits, "candidate", &["call"])?)?;
+
+    sole.or(&only_fit)?
+        .and(&f.function_calls)?
+        .and(&f.results.rename("routine", "candidate")?)?
+        .project(&["expression", "type"])
 }
 
 /// `{expression, type}`: the type of each operation whose signature is known: that signature's

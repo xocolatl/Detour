@@ -33,10 +33,12 @@
 //! it, which is what scope depends on: a local variable is in scope in the statements after its
 //! declaration in its block, and in everything those statements contain.
 //!
-//! Values are expressions, whether they are a call's arguments or what an assignment assigns.
-//! Each expression is numbered too, and records the routine it is in and the statement that
-//! evaluates it. What an expression is, a literal, a variable, or an operation, is in relations
-//! of its own. An operation's operands are expressions too, evaluated by the same statement.
+//! Values are expressions, whether they are a call's arguments, what an assignment assigns, or
+//! the value a function's body ends with, which is evaluated at a node of its own, after the
+//! body's statements, as if it were one more. Each expression is numbered too, and records the
+//! routine it is in and the statement that evaluates it. What an expression is, a literal, a
+//! variable, an operation, or a call of a function, is in relations of its own. An operation's
+//! operands and a call's arguments are expressions too, evaluated by the same statement.
 
 use detour_algebra::{Approximate, Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{
@@ -97,6 +99,9 @@ pub(crate) struct Facts {
     pub parameters: Relation,
     /// `{routine, type}`: the type of every function's result.
     pub results: Relation,
+    /// `{routine, expression}`: the value each routine's body in the program ends with, which
+    /// is its result.
+    pub returned: Relation,
     /// `{operator, arity, function}`: the language's table of symbols, which says what function
     /// each operator calls, by the operator as it is written and its number of operands. It
     /// passes the operands as the parameters `left` and `right`, or `operand`. The operators
@@ -137,9 +142,12 @@ pub(crate) struct Facts {
     /// `{statement, expression}`: each `if` statement, and the expression that is its
     /// condition.
     pub conditions: Relation,
-    /// `{call, caller, procedure}`: every call in the program, the routine it is in, and the
-    /// name it calls.
+    /// `{call, caller, name}`: every call in the program, a `call` statement or a call
+    /// expression, the routine it is in, and the name it calls.
     pub calls: Relation,
+    /// `{call, expression}`: the calls that are expressions, which call functions, and the
+    /// expression each is. The other calls are `call` statements, which call procedures.
+    pub function_calls: Relation,
     /// `{call, start, end}`: the span of each call's procedure name.
     pub call_spans: Relation,
     /// `{argument, call, mode, expression}`: every argument, and the expression that is its
@@ -221,6 +229,10 @@ impl Facts {
                 rows.parameters,
             )?,
             results: relation(&[("routine", Integer), ("type", Text)], rows.results)?,
+            returned: relation(
+                &[("routine", Integer), ("expression", Integer)],
+                rows.returned,
+            )?,
             symbols: relation(
                 &[("operator", Text), ("arity", Integer), ("function", Text)],
                 symbols(),
@@ -276,8 +288,12 @@ impl Facts {
                 rows.conditions,
             )?,
             calls: relation(
-                &[("call", Integer), ("caller", Integer), ("procedure", Text)],
+                &[("call", Integer), ("caller", Integer), ("name", Text)],
                 rows.calls,
+            )?,
+            function_calls: relation(
+                &[("call", Integer), ("expression", Integer)],
+                rows.function_calls,
             )?,
             call_spans: relation(&spans("call"), rows.call_spans)?,
             arguments: relation(
@@ -407,6 +423,7 @@ struct Rows {
     programs: Vec<Vec<Value>>,
     parameters: Vec<Vec<Value>>,
     results: Vec<Vec<Value>>,
+    returned: Vec<Vec<Value>>,
     declarations: Vec<Vec<Value>>,
     locals: Vec<Vec<Value>>,
     constants: Vec<Vec<Value>>,
@@ -422,6 +439,7 @@ struct Rows {
     exits: Vec<Vec<Value>>,
     conditions: Vec<Vec<Value>>,
     calls: Vec<Vec<Value>>,
+    function_calls: Vec<Vec<Value>>,
     call_spans: Vec<Vec<Value>>,
     arguments: Vec<Vec<Value>>,
     argument_spans: Vec<Vec<Value>>,
@@ -548,23 +566,29 @@ impl Rows {
                 enclosing: Vec::new(),
                 loops: Vec::new(),
             };
-            let start = self.block(&place, &body.statements, exit);
+            let start = self.block(&place, body, exit);
             self.edge(entry, start);
         }
     }
 
-    /// The statements of a block at `place`, which flows on to the node `next` when it ends.
-    /// Returns the node control enters the block at: its first statement, or `next` if it has
-    /// none.
-    fn block(&mut self, place: &Place, statements: &[Statement], next: i64) -> i64 {
+    /// The statements of a block at `place`, and the value it ends with, if it has one, which is
+    /// evaluated at a node of its own after the statements. The block flows on to the node `next`
+    /// when it ends. Returns the node control enters the block at: its first statement, its
+    /// value, or `next` if it has neither. The value of a routine's body is its result.
+    fn block(&mut self, place: &Place, contents: &Block, next: i64) -> i64 {
+        let statements = &contents.statements;
         let block = self.number();
         let nodes: Vec<i64> = statements.iter().map(|_| self.number()).collect();
+        let value = contents.value.as_ref().map(|value| (self.number(), value));
+        let end = value.map_or(next, |(node, _)| node);
 
         for (position, (statement, &node)) in statements.iter().zip(&nodes).enumerate() {
-            let after = nodes.get(position + 1).copied().unwrap_or(next);
+            let after = nodes.get(position + 1).copied().unwrap_or(end);
             self.place_statement(place, node, block, position);
             match statement {
-                Statement::Call(call) => self.call(place.routine, node, call),
+                Statement::Call(call) => {
+                    self.call(place.routine, node, call);
+                }
                 Statement::Assignment(assignment) => {
                     self.assignment(place.routine, node, assignment);
                 }
@@ -600,7 +624,17 @@ impl Rows {
             self.edge(node, after);
         }
 
-        nodes.first().copied().unwrap_or(next)
+        if let Some((node, value)) = value {
+            self.place_statement(place, node, block, statements.len());
+            let expression = self.expression(place.routine, node, value);
+            if place.enclosing.is_empty() {
+                self.returned
+                    .push(vec![place.routine.into(), expression.into()]);
+            }
+            self.edge(node, next);
+        }
+
+        nodes.first().copied().unwrap_or(end)
     }
 
     /// Records the statement numbered `node` at `place`, at `position` in the block numbered
@@ -634,7 +668,7 @@ impl Rows {
 
         let mut inside = place.clone();
         inside.enclosing.push(node);
-        let start = self.block(&inside, &then.statements, next);
+        let start = self.block(&inside, then, next);
         self.edge(node, start);
 
         // When the condition fails: the next `else if`, which is an `if` statement alone in an
@@ -645,7 +679,7 @@ impl Rows {
             self.edge(node, chained);
             self.if_statement(&inside, chained, rest, otherwise, next);
         } else if let Some(otherwise) = otherwise {
-            let start = self.block(&inside, &otherwise.statements, next);
+            let start = self.block(&inside, otherwise, next);
             self.edge(node, start);
         } else {
             self.edge(node, next);
@@ -682,7 +716,7 @@ impl Rows {
             test,
             exit: next,
         });
-        let start = self.block(&inside, &looped.body.statements, test);
+        let start = self.block(&inside, &looped.body, test);
 
         self.edge(test, start);
         self.edge(test, next);
@@ -744,11 +778,13 @@ impl Rows {
     }
 
     /// A call made by the routine numbered `caller`, as the statement numbered `statement`.
-    fn call(&mut self, caller: i64, statement: i64, call: &Call) {
+    /// The call statement or call expression `call` in the routine `caller`, evaluated by
+    /// `statement`, with its arguments. Returns its number.
+    fn call(&mut self, caller: i64, statement: i64, call: &Call) -> i64 {
         let number = self.number();
         self.calls
-            .push(vec![number.into(), caller.into(), text(&call.procedure)]);
-        let [start, end] = span(&call.procedure.span);
+            .push(vec![number.into(), caller.into(), text(&call.name)]);
+        let [start, end] = span(&call.name.span);
         self.call_spans.push(vec![number.into(), start, end]);
 
         for argument in &call.arguments {
@@ -767,6 +803,8 @@ impl Rows {
                 self.named.push(vec![id.into(), text(name)]);
             }
         }
+
+        number
     }
 
     /// An assignment in the routine numbered `routine`, as the statement numbered `statement`.
@@ -823,6 +861,10 @@ impl Rows {
             Expression::Text { .. } => self.literals.push(vec![id.into(), "Text".into()]),
             Expression::Boolean { .. } => self.literals.push(vec![id.into(), "Boolean".into()]),
             Expression::Name(variable) => self.references.push(vec![id.into(), text(variable)]),
+            Expression::Call(call) => {
+                let number = self.call(routine, statement, call);
+                self.function_calls.push(vec![number.into(), id.into()]);
+            }
             Expression::Unary {
                 operator, operand, ..
             } => {

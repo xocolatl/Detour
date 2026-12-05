@@ -291,6 +291,188 @@ fn calls_must_name_a_procedure() {
 }
 
 #[test]
+fn functions_are_called_in_expressions() {
+    let area = "function area{width: Integer, height: Integer} -> Integer [ width * height ];\n";
+
+    // A call is an expression whose type is its function's result, and it resolves to the
+    // function, as a `call` statement resolves to a procedure. The same rules give arguments
+    // to parameters, by name, by shorthand, or to the only parameter.
+    let src = format!(
+        "{area}program {{}} [
+             var a := area{{width: 3, height: 4}};
+             const width = 3;
+             const height = 4;
+             var b := area{{width, height}};
+             var c := add{{left: 1, right: 2}};
+             var d := twice{{2}} + twice{{n: 3}};
+             var e := twice{{\"x\"}};
+         ];
+         function twice{{n: Integer}} -> Integer [ n * 2 ];
+         function twice{{t: Text}} -> Text [ t || t ];"
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        ("a :=", "Integer"),
+        ("b :=", "Integer"),
+        ("c :=", "Integer"),
+        ("d :=", "Integer"),
+        ("e :=", "Text"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+    assert_eq!(
+        checked.resolution(position(&src, "area{width: 3", 0)),
+        Some(Declaration {
+            source: Source::Program,
+            position: position(&src, "area{width: Integer", 0),
+        })
+    );
+    assert_eq!(
+        checked.resolution(position(&src, "add{left", 0)),
+        Some(Declaration {
+            source: Source::Prelude,
+            position: position(PRELUDE, "add{left: Integer", 0),
+        })
+    );
+
+    // A function can call itself.
+    let src = format!(
+        "{PROGRAM}function factorial{{n: Integer}} -> Integer [
+             if n <= 1 then 1 else n * factorial{{n - 1}}
+         ];"
+    );
+    assert_eq!(problems(&src), []);
+
+    // A call expression calls a function, and a `call` statement a procedure.
+    let src = format!("{area}{}", in_program(r#"var x := writeln{line: "x"};"#));
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`writeln` is a procedure, which only a `call` statement can run",
+            "writeln"
+        )]
+    );
+    assert_eq!(
+        problems(&in_program("var x := nothing{};")),
+        [problem("there is no function named `nothing`", "nothing")]
+    );
+    let src = format!("{area}{}", in_program("call area{width: 1, height: 2};"));
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`area` is a function; `call` only works with procedures",
+            "area"
+        )]
+    );
+
+    // Its arguments must fit, and a function's parameters are all `const`.
+    let src = format!(
+        "{area}{}",
+        in_program(
+            r#"var w := 1; var x := area{width: "x", height: 2}; var y := area{width: 1}; var z := area{var width: w, height: 2};"#
+        )
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "`width` takes `Integer`, but this argument is `Text`",
+                "width: \"x\""
+            ),
+            problem("`area` needs an argument for `height`", "area"),
+            problem(
+                "`area` doesn't change `width`, so pass it without `var`",
+                "var width: w"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_functions_body_ends_with_its_result() {
+    let src = format!("{PROGRAM}function f{{}} -> Integer [ var x := 1; ];");
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`f` must end with its result, a value of type `Integer`",
+            "f"
+        )]
+    );
+    let src = format!("{PROGRAM}function f{{}} -> Integer [ \"x\" ];");
+    assert_eq!(
+        problems(&src),
+        [problem("`f` gives `Integer`, but this is `Text`", "\"x\"")]
+    );
+
+    // The result is read after the statements, so a variable must have a value by then, and
+    // the locals declared before it are in scope.
+    let src = format!("{PROGRAM}function f{{}} -> Integer [ var x: Integer; x ];");
+    assert_eq!(problems(&src), [problem("`x` has no value yet here", "x")]);
+
+    // Nothing needs a local after the result reads it, so its value can be moved.
+    let src = format!("{PROGRAM}function f{{}} -> Text [ var t := \"x\"; t ];");
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    assert!(checked.moves(position(&src, "t ]", 0)));
+
+    // A function changes nothing, so it calls no procedures.
+    let src = format!("{PROGRAM}function f{{}} -> Integer [ call writeln{{\"x\"}}; 1 ];");
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "a function changes nothing, so it can't call a procedure",
+            "writeln"
+        )]
+    );
+
+    // A `call` of a function is wrong for another reason, which is the only one reported.
+    let src = format!(
+        "{PROGRAM}function f{{}} -> Integer [ call g{{}}; 1 ];\nfunction g{{}} -> Integer [ 1 ];"
+    );
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`g` is a function; `call` only works with procedures",
+            "g"
+        )]
+    );
+}
+
+#[test]
+fn a_program_overloads_an_operators_function_only_for_its_own_types() {
+    // `+` calls `add`, so an overload of it that a program declares must take a type the program
+    // declares, which none can yet. One that doesn't is left out, so `+` still doesn't take
+    // Texts, and still means the prelude's `add` on Integers.
+    let src = format!(
+        "{}function add{{left: Text, right: Text}} -> Text [ left || right ];
+         function add{{left: Integer, right: Integer}} -> Integer [ left ];",
+        in_program(r#"var s := "a" + "b"; var n := 1 + 2;"#)
+    );
+    let message = "`+` calls `add`, so an overload of it must take a type the program declares";
+    assert_eq!(
+        problems(&src),
+        [
+            problem("`+` doesn't take `Text` and `Text`", "\"a\" + \"b\""),
+            problem(message, "add"),
+            problem(message, "add"),
+        ]
+    );
+
+    // A function of that name whose parameters aren't the operator's operands is no overload
+    // of the operator's, just a function.
+    let src = format!(
+        "{}function add{{x: Text, y: Text}} -> Text [ x || y ];",
+        in_program(r#"var s := add{x: "a", y: "b"};"#)
+    );
+    assert_eq!(problems(&src), []);
+}
+
+#[test]
 fn variables_must_be_in_scope() {
     assert_eq!(
         problems(&in_program("call writeln{x};")),

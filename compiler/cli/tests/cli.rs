@@ -451,3 +451,69 @@ fn misuse_is_reported() {
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).starts_with("detour: couldn't read no-such-file.detour"));
 }
+
+#[test]
+fn functions_compute_results() {
+    // Recursion, overloads by type, a Text result, a call of a prelude function by name, and
+    // arguments written out of order.
+    let file = program(
+        "functions.detour",
+        r#"function factorial{n: Integer} -> Integer [
+    if n <= 1 then 1 else n * factorial{n - 1}
+];
+function twice{n: Integer} -> Integer [ n * 2 ];
+function twice{t: Text} -> Text [ t || t ];
+function shout{line: Text, times: Integer} -> Text [
+    var loud := line || "!";
+    if times > 1 then shout{line: loud, times: times - 1} else loud
+];
+function minus{big: Integer, small: Integer} -> Integer [ big - small ];
+program {var exit_code: Integer} [
+    call writeln{twice{"ab"}};
+    call writeln{shout{times: 3, line: "hey"}};
+    exit_code := factorial{5} - twice{n: 10} + add{left: 1, right: 2} + minus{small: 1, big: 4};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(106), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "abab\nhey!!!\n");
+}
+
+#[test]
+fn a_runtime_error_in_a_function_ends_the_program() {
+    let file = program(
+        "function-error.detour",
+        r#"function share{total: Integer, people: Integer} -> Integer [ total div people ];
+program {} [
+    call writeln{"before"};
+    var each := share{total: 10, people: 0};
+    call writeln{"after"};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "before\n");
+    assert_eq!(stderr(&output), "error: division by zero\n");
+}
+
+#[test]
+fn a_routine_can_share_its_name_with_a_variable() {
+    // Functions and procedures have names of their own kind, apart from variables'.
+    let file = program(
+        "shared-names.detour",
+        r#"function size{size: Integer} -> Integer [ size + 1 ];
+procedure show{show: Text} [ call writeln{show}; ];
+program {var exit_code: Integer} [
+    var show := "x";
+    var size := 2;
+    call show{show};
+    exit_code := size{size};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "x\n");
+}

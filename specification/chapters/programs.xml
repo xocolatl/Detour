@@ -136,7 +136,8 @@ procedure increment{var count: Integer} [
     <title>Function declarations</title>
 
     <grammar>
-      <production name="function-declaration"><t>function</t> <nt>name</nt> <nt>heading</nt> <t>-></t> <nt>type-name</nt> <t>;</t></production>
+      <production name="function-declaration"><t>function</t> <nt>name</nt> <nt>heading</nt> <t>-></t> <nt>type-name</nt> <nt>function-body</nt>? <t>;</t></production>
+      <production name="function-body"><t>[</t> <nt>statement</nt>* <nt>expression</nt> <t>]</t></production>
     </grammar>
 
     <p>A <term>function</term> computes a value, its <term>result</term>, from the values of its
@@ -145,19 +146,48 @@ procedure increment{var count: Integer} [
     mode is an error. Only a function has a result, so a function declared without
     <code>-></code> and a type is an error, and so is a procedure declared with them.</p>
 
+    <p>A function's body is a block (see <ref to="blocks"/>) that ends with an expression, with
+    no <code>;</code> after it. That expression is the function's result, and it must have the
+    result's type. The statements before it run first, and can declare, assign, and test local
+    variables and constants, but a function can't call a procedure, since a procedure can
+    change things: a call statement in a function's body is an error. A function can call
+    itself, and is called by a function call (see <ref to="function-calls"/>).</p>
+
+    <p>Several functions can have the same name, and a function call chooses among them by its
+    arguments, as a call statement chooses among procedures. An overload of a function that an
+    operator calls must take a type the program declares, and obey the operator's laws (see
+    <ref to="operator-functions"/> and <ref to="operator-laws"/>). A function declaration
+    without a body declares a built-in function, which only the prelude can do.</p>
+
+    <example kind="declarations">
+-- The area of a rectangle.
+function area{width: Integer, height: Integer} -> Integer [
+    width * height
+];
+
+-- The product of the whole numbers from 1 to `n`.
+function factorial{n: Integer} -> Integer [
+    if n &lt;= 1 then 1 else n * factorial{n - 1}
+];
+
+-- `line` with an exclamation mark after it for each time.
+function shout{line: Text, times: Integer} -> Text [
+    var loud := line;
+    var left := times;
+    while left > 0 loop [
+        loud := loud || "!";
+        left := left - 1;
+    ];
+    loud
+];
+    </example>
+
     <example kind="declarations" valid="no">
 function area{width: Integer, height: Integer} -> Integer;
     </example>
 
-    <p>This declares a function named <code>area</code>, whose result is an Integer. Without a
-    body, it would be a built-in, so outside the prelude it is an error.</p>
-
-    <note>
-      <p>Function bodies, and calling functions by name, aren't specified yet, so only the
-      prelude can declare a function, as a built-in. The functions it declares are the ones the
-      operators call (see <ref to="operator-functions"/>). A call statement can't run a
-      function, since a call statement runs procedures.</p>
-    </note>
+    <p>Without a body, this would declare a built-in function, so outside the prelude it is an
+    error.</p>
   </section>
 
   <section id="program-declarations">

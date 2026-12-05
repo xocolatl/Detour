@@ -88,10 +88,13 @@ pub struct Parameter {
     pub span: Span,
 }
 
-/// `[ statement; ... ]`
+/// `[ statement; ... ]`, or `[ statement; ... value ]` for a function's body, which ends with
+/// its result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
     pub statements: Vec<Statement>,
+    /// The expression after the last statement, with no `;` after it.
+    pub value: Option<Expression>,
     pub span: Span,
 }
 
@@ -171,10 +174,12 @@ pub struct Assignment {
     pub span: Span,
 }
 
-/// `call name{arguments};`
+/// `name{arguments}`: a call of a function, as an expression, or after `call`, of a procedure,
+/// as a statement, whose span includes the `call` and the `;`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
-    pub procedure: Name,
+    /// The name of the function or procedure it calls.
+    pub name: Name,
     pub arguments: Vec<Argument>,
     pub span: Span,
 }
@@ -215,6 +220,8 @@ pub enum Expression {
         span: Span,
     },
     Name(Name),
+    /// `name{arguments}`, a call of a function.
+    Call(Call),
     /// `+operand`, `-operand`, or `not operand`.
     Unary {
         operator: UnaryOperator,
@@ -368,7 +375,8 @@ impl Expression {
             | Expression::Boolean { span, .. }
             | Expression::Unary { span, .. }
             | Expression::Binary { span, .. }
-            | Expression::If { span, .. } => span.clone(),
+            | Expression::If { span, .. }
+            | Expression::Call(Call { span, .. }) => span.clone(),
             Expression::Name(name) => name.span.clone(),
         }
     }

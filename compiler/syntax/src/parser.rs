@@ -2,10 +2,11 @@
 //!
 //! The parser is hand-written recursive descent over the lexer's tokens, with one function per
 //! construct. It covers only part of the language so far: type declarations without a
-//! definition, functions without a body, procedures, the `program` declaration, and blocks of
-//! `call` statements, assignments, local variables, local constants, `if` statements, and
-//! loops. Valid Detour that it doesn't handle yet is reported as not supported yet, rather than
-//! as a mistake, so the diagnostics double as a list of what is still to do.
+//! definition, functions, procedures, the `program` declaration, blocks of `call` statements,
+//! assignments, local variables, local constants, `if` statements, and loops, with the value a
+//! function's body ends with, and expressions, function calls among them. Valid Detour that it
+//! doesn't handle yet is reported as not supported yet, rather than as a mistake, so the
+//! diagnostics double as a list of what is still to do.
 //!
 //! Keywords are contextual: a word is a keyword only where the grammar expects that keyword,
 //! and anywhere else it is an ordinary name. Where a keyword is optional and a name could
@@ -36,6 +37,12 @@ use crate::ast::{
     Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter, Program, Span,
     Statement, TypeDeclaration, UnaryOperator,
 };
+
+/// What a block holds: a statement, or the value it ends with.
+enum Element {
+    Statement(Statement),
+    Value(Expression),
+}
 use crate::highlight::Highlight;
 use crate::lexer::{Token, TokenKind, lex};
 
@@ -353,15 +360,8 @@ impl<'s> Parser<'s> {
             _ => {}
         }
 
-        // A function's body has to produce its result, through a final expression or `return`,
-        // and neither is handled yet.
-        let body = if kind == OperatorKind::Function && self.at_symbol("[") {
-            let span = self.here();
-            self.unsupported(span, "function bodies");
-            return None;
-        } else {
-            self.body()?
-        };
+        // A function's body ends with its result.
+        let body = self.body(kind == OperatorKind::Function)?;
         let end = self.expect_symbol(";")?.end;
 
         Some(Item::Operator(Operator {
@@ -378,7 +378,7 @@ impl<'s> Parser<'s> {
     fn program(&mut self) -> Option<Item> {
         let keyword = self.keyword();
         let parameters = self.heading()?;
-        let body = self.body()?;
+        let body = self.body(false)?;
         let end = self.expect_symbol(";")?.end;
 
         Some(Item::Program(Program {
@@ -390,10 +390,11 @@ impl<'s> Parser<'s> {
     }
 
     /// What follows a heading: a block, or nothing when the declaration ends there. Returns
-    /// `None` when neither follows, and `Some(None)` when there is no block.
-    fn body(&mut self) -> Option<Option<Block>> {
+    /// `None` when neither follows, and `Some(None)` when there is no block. A function's block
+    /// is `valued`: it ends with the function's result.
+    fn body(&mut self, valued: bool) -> Option<Option<Block>> {
         if self.at_symbol("[") {
-            Some(Some(self.block()?))
+            Some(Some(self.block(valued)?))
         } else if self.at_symbol(";") {
             Some(None)
         } else {
@@ -459,15 +460,38 @@ impl<'s> Parser<'s> {
         mode
     }
 
-    /// `[ statement ... ]`
-    fn block(&mut self) -> Option<Block> {
+    /// `[ statement ... ]`, or where `valued`, as for a function's body, `[ statement ... value ]`,
+    /// whose value is an expression with no `;` after it. A value at the end of any other block is
+    /// reported, but kept, so that it is still checked.
+    fn block(&mut self, valued: bool) -> Option<Block> {
         let start = self.expect_symbol("[")?.start;
 
         let mut statements = Vec::new();
+        let mut value = None;
         while self.peek().is_some() && !self.at_symbol("]") {
             let first = self.pos;
-            match self.statement() {
-                Some(statement) => statements.push(statement),
+            match self.element() {
+                Some(Element::Statement(statement)) => statements.push(statement),
+                Some(Element::Value(expression)) if self.at_symbol("]") => {
+                    if !valued {
+                        self.error(
+                            expression.span(),
+                            "only a function's body ends with a value".to_owned(),
+                        );
+                    }
+                    value = Some(expression);
+                }
+                Some(Element::Value(expression)) if self.at_symbol(";") => {
+                    self.error(
+                        expression.span(),
+                        "an expression on its own isn't a statement".to_owned(),
+                    );
+                    self.bump();
+                }
+                Some(Element::Value(_)) => {
+                    self.expected("`]`");
+                    self.recover_statement(first);
+                }
                 None => self.recover_statement(first),
             }
         }
@@ -475,22 +499,28 @@ impl<'s> Parser<'s> {
 
         Some(Block {
             statements,
+            value,
             span: start..end,
         })
     }
 
-    fn statement(&mut self) -> Option<Statement> {
+    /// The next statement of a block, or the value it ends with, which is an expression where no
+    /// statement starts. An `if` starts either, which only what follows its `then` tells apart.
+    fn element(&mut self) -> Option<Element> {
         // Any word followed by `:=` is an assignment, even one spelled like a keyword.
         let word = self.word_at(0);
         if word.is_some() && self.symbol_at(1, ":=") {
-            return self.assignment().map(Statement::Assignment);
+            return self
+                .assignment()
+                .map(|assignment| Element::Statement(Statement::Assignment(assignment)));
         }
 
-        match word {
+        let statement = match word {
             Some("call") => self.call().map(Statement::Call),
+            // Kept in step with `statement_follows`.
             Some("var") => self.local().map(Statement::Local),
             Some("const") => self.constant().map(Statement::Constant),
-            Some("if") => self.if_statement().map(Statement::If),
+            Some("if") if self.operand_follows() => return self.if_element(),
             Some("while") => self.while_loop().map(Statement::Loop),
             Some("loop") => self.loop_while().map(Statement::Loop),
             Some(word @ ("break" | "continue")) => self.jump(word),
@@ -499,11 +529,9 @@ impl<'s> Parser<'s> {
                 self.unsupported(span, &format!("`{word}` statements"));
                 None
             }
-            _ => {
-                self.expected("a statement");
-                None
-            }
-        }
+            _ => return self.expression().map(Element::Value),
+        };
+        statement.map(Element::Statement)
     }
 
     /// `target := value;`
@@ -568,24 +596,52 @@ impl<'s> Parser<'s> {
 
     /// `if c then [ ... ] else if d then [ ... ] else [ ... ];`. Each branch is a block, so an
     /// `else` always belongs to the `if` it follows, and only `else if` chains another branch.
-    fn if_statement(&mut self) -> Option<IfStatement> {
+    /// An `if` statement, or the `if` expression a block ends with: after the first `then`, a `[`
+    /// starts a statement's branch, and so does a statement without its brackets, which is then
+    /// reported; anything else starts an expression's.
+    fn if_element(&mut self) -> Option<Element> {
         let start = self.keyword().start;
+        let condition = self.expression()?;
+        self.expect_keyword("then")?;
+        if self.at_symbol("[") || self.statement_follows() {
+            self.if_statement(start, condition)
+                .map(|statement| Element::Statement(Statement::If(statement)))
+        } else {
+            self.conditional_rest(start, condition).map(Element::Value)
+        }
+    }
 
-        let mut branches = Vec::new();
+    /// Whether a statement other than `if` starts here, by its first word, as [`Parser::element`]
+    /// tells them apart.
+    fn statement_follows(&self) -> bool {
+        match self.word_at(0) {
+            Some(_) if self.symbol_at(1, ":=") => true,
+            Some(word) => {
+                matches!(
+                    word,
+                    "call" | "var" | "const" | "while" | "loop" | "break" | "continue"
+                ) || UNSUPPORTED_STATEMENTS.contains(&word)
+            }
+            None => false,
+        }
+    }
+
+    /// The rest of an `if` statement that starts at `start`, from the block after the `then` of
+    /// its first `condition`.
+    fn if_statement(&mut self, start: usize, condition: Expression) -> Option<IfStatement> {
+        let mut branches = vec![(condition, self.block(false)?)];
         let otherwise = loop {
-            let condition = self.expression()?;
-            self.expect_keyword("then")?;
-            branches.push((condition, self.block()?));
-
             if self.word_at(0) != Some("else") {
                 break None;
             }
             self.keyword();
-            if self.word_at(0) == Some("if") {
-                self.keyword();
-                continue;
+            if self.word_at(0) != Some("if") {
+                break Some(self.block(false)?);
             }
-            break Some(self.block()?);
+            self.keyword();
+            let condition = self.expression()?;
+            self.expect_keyword("then")?;
+            branches.push((condition, self.block(false)?));
         };
         let end = self.expect_symbol(";")?.end;
 
@@ -661,7 +717,7 @@ impl<'s> Parser<'s> {
     fn loop_body(&mut self, label: &Option<Name>) -> Option<Block> {
         self.loops
             .push(label.as_ref().map(|label| label.text.clone()));
-        let body = self.block();
+        let body = self.block(false);
         self.loops.pop();
 
         body
@@ -709,20 +765,20 @@ impl<'s> Parser<'s> {
     /// `call name{arguments};`
     fn call(&mut self) -> Option<Call> {
         let start = self.keyword().start;
-        let procedure = self.name("a procedure name", Highlight::Function)?;
-        let arguments = self.arguments()?;
+        let name = self.name("a procedure name", Highlight::Function)?;
+        let (arguments, _) = self.arguments()?;
         let end = self.expect_symbol(";")?.end;
 
         Some(Call {
-            procedure,
+            name,
             arguments,
             span: start..end,
         })
     }
 
     /// `{mode name: value, ...}`, where each name can be left out and a trailing comma is
-    /// allowed.
-    fn arguments(&mut self) -> Option<Vec<Argument>> {
+    /// allowed, and where the closing `}` ends.
+    fn arguments(&mut self) -> Option<(Vec<Argument>, usize)> {
         self.expect_symbol("{")?;
 
         let mut arguments = Vec::new();
@@ -749,9 +805,9 @@ impl<'s> Parser<'s> {
                 break;
             }
         }
-        self.expect_symbol("}")?;
+        let end = self.expect_symbol("}")?.end;
 
-        Some(arguments)
+        Some((arguments, end))
     }
 
     /// An expression, with its operators applied by precedence, from tightest to loosest:
@@ -808,6 +864,12 @@ impl<'s> Parser<'s> {
         let start = self.keyword().start;
         let condition = self.expression()?;
         self.expect_keyword("then")?;
+        self.conditional_rest(start, condition)
+    }
+
+    /// The rest of an `if` expression that starts at `start`, after the `then` of its
+    /// `condition`: `value else otherwise`.
+    fn conditional_rest(&mut self, start: usize, condition: Expression) -> Option<Expression> {
         let then = self.expression()?;
         self.expect_keyword("else")?;
         let otherwise = self.expression()?;
@@ -1029,11 +1091,15 @@ impl<'s> Parser<'s> {
                 self.unsupported(span, "rational numbers");
                 None
             }
-            // A name followed by `{` is a function call or a selector, such as `to_text{r}` or
-            // `Port{8080}`, which are valid Detour that isn't handled yet.
+            // A name followed by `{` is a call of a function, such as `area{width: 3, height: 4}`.
             TokenKind::Word if self.symbol_at(1, "{") => {
-                self.unsupported(span, "function calls and selectors");
-                None
+                let name = self.name("a function name", Highlight::Function)?;
+                let (arguments, end) = self.arguments()?;
+                Some(Expression::Call(Call {
+                    span: name.span.start..end,
+                    name,
+                    arguments,
+                }))
             }
             // An `if` expression's branches extend as far as they can, so as an operand it
             // has to be closed off with parentheses.
@@ -1294,7 +1360,7 @@ mod tests {
         let [Statement::Call(call)] = statements.as_slice() else {
             panic!("expected one call, got {statements:?}");
         };
-        assert_eq!(call.procedure.text, "writeln");
+        assert_eq!(call.name.text, "writeln");
         let [argument] = call.arguments.as_slice() else {
             panic!("expected one argument, got {:?}", call.arguments);
         };
@@ -1461,6 +1527,17 @@ mod tests {
                 Expression::Text { value, .. } => format!("{value:?}"),
                 Expression::Boolean { value, .. } => value.to_string(),
                 Expression::Name(name) => name.text.clone(),
+                Expression::Call(call) => {
+                    let arguments: Vec<String> = call
+                        .arguments
+                        .iter()
+                        .map(|argument| match &argument.name {
+                            Some(name) => format!("{}: {}", name.text, show(&argument.value)),
+                            None => show(&argument.value),
+                        })
+                        .collect();
+                    format!("{}{{{}}}", call.name.text, arguments.join(", "))
+                }
                 Expression::Unary {
                     operator: UnaryOperator::Not,
                     operand,
@@ -1984,19 +2061,8 @@ mod tests {
             [problem("`var` declarations aren't supported yet", "var")]
         );
         assert_eq!(
-            problems("function f{} -> Integer [ ];"),
-            [problem("function bodies aren't supported yet", "[")]
-        );
-        assert_eq!(
             problems("procedure p{} [ call q{3.0}; ];"),
             [problem("rational numbers aren't supported yet", "3.0")]
-        );
-        assert_eq!(
-            problems("procedure p{} [ call writeln{to_text{r}}; ];"),
-            [problem(
-                "function calls and selectors aren't supported yet",
-                "to_text"
-            )]
         );
 
         // The statements around an unsupported one still parse.
@@ -2013,11 +2079,85 @@ mod tests {
         let called: Vec<&str> = statements
             .iter()
             .map(|statement| match statement {
-                Statement::Call(call) => call.procedure.text.as_str(),
+                Statement::Call(call) => call.name.text.as_str(),
                 _ => "something else",
             })
             .collect();
         assert_eq!(called, ["q", "t"]);
+    }
+
+    #[test]
+    fn functions_end_with_their_result() {
+        let body = |src: &str| -> Block {
+            let file = parse(src).file;
+            operators(&file)[0].body.clone().unwrap()
+        };
+
+        // The result is an expression after the statements, with no `;` after it.
+        let area = body(
+            "function area{width: Integer, height: Integer} -> Integer [
+                 var a := width;
+                 a * height
+             ];",
+        );
+        assert_eq!(area.statements.len(), 1);
+        assert!(matches!(area.value, Some(Expression::Binary { .. })));
+
+        // After `then`, a block starts an `if` statement, and anything else an `if` expression.
+        let chosen = body("function f{c: Boolean} -> Integer [ if c then 1 else 2 ];");
+        assert!(chosen.statements.is_empty());
+        assert!(matches!(chosen.value, Some(Expression::If { .. })));
+        let both =
+            body("function f{c: Boolean} -> Integer [ var n := 1; if c then [ n := 2; ]; n ];");
+        assert!(matches!(both.statements[1], Statement::If(_)));
+        assert!(matches!(both.value, Some(Expression::Name(_))));
+        assert_eq!(
+            problems("function f{c: Boolean} -> Integer [ if c then [ 1 ] else [ 2 ]; 3 ];"),
+            [
+                problem("only a function's body ends with a value", "1"),
+                problem("only a function's body ends with a value", "2"),
+            ]
+        );
+
+        // Only a function's body ends with a value, and an expression isn't a statement.
+        assert_eq!(
+            problems("procedure p{} [ 1 + 2 ];"),
+            [problem("only a function's body ends with a value", "1 + 2")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ 1 + 2; call q{}; ];"),
+            [problem(
+                "an expression on its own isn't a statement",
+                "1 + 2"
+            )]
+        );
+        assert_eq!(
+            problems("function f{} -> Integer [ 1 call q{}; ];"),
+            [problem("expected `]`, found `call`", "call")]
+        );
+    }
+
+    #[test]
+    fn function_calls_are_expressions() {
+        assert_eq!(grouped("f{1} + g{x: 2, y}"), "(f{1} + g{x: 2, y})");
+        assert_eq!(grouped("f{g{h{}}}"), "f{g{h{}}}");
+        assert_eq!(grouped("-f{1} * 2"), "((-f{1}) * 2)");
+
+        let file = parse("procedure p{} [ x := area{width: 3, height: 4}; ];").file;
+        let Statement::Assignment(assignment) =
+            &operators(&file)[0].body.as_ref().unwrap().statements[0]
+        else {
+            panic!("an assignment");
+        };
+        let Expression::Call(call) = &assignment.value else {
+            panic!("a call");
+        };
+        assert_eq!(call.name.text, "area");
+        assert_eq!(call.arguments.len(), 2);
+        assert_eq!(
+            &"procedure p{} [ x := area{width: 3, height: 4}; ];"[call.span.clone()],
+            "area{width: 3, height: 4}"
+        );
     }
 
     #[test]

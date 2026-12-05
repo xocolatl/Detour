@@ -2,9 +2,10 @@
 <chapter id="statements">
   <title>Statements</title>
 
-  <p>A procedure's body, and the <code>program</code> declaration's, is a block of statements,
-  which run in order. Every statement ends with <code>;</code>, including one that ends in a
-  block of its own.</p>
+  <p>The body of a procedure, of a function, and of the <code>program</code> declaration is a
+  block of statements, which run in order, and a function's ends with its result (see
+  <ref to="function-declarations"/>). Every statement ends with <code>;</code>, including one
+  that ends in a block of its own.</p>
 
   <section id="blocks">
     <title>Blocks and scope</title>
@@ -25,6 +26,10 @@
     statement that reads it where it might not have one is an error: it must have a value
     however the statements before the read ran. In the same way, an <code>out</code> parameter
     must have a value however its procedure's statements run to the end.</p>
+
+    <p>The result a function's body ends with is evaluated after its last statement, and
+    follows the same rules as a statement there would: the local variables and constants the
+    body declares are in scope in it, and a variable it reads must have a value by then.</p>
   </section>
 
   <section id="calls">
@@ -38,7 +43,8 @@
 
     <p>A call statement runs a procedure of the name it gives, with its arguments, which are
     matched to the procedure's parameters. A comma may follow the last argument. Each argument
-    goes to one parameter:</p>
+    goes to one parameter, by the same rules for a function call (see
+    <ref to="function-calls"/>):</p>
 
     <list>
       <item>An argument written with a name, as in <code>line: "hi"</code>, goes to the
@@ -103,8 +109,8 @@ program {var exit_code: Integer} [
       each argument goes to one of its parameters, as described above, each parameter gets
       exactly one argument, and each argument has its parameter's type and is written with its
       parameter's mode. The call runs the one procedure of its name whose heading fits it. It is
-      an error if no procedure has that name, if no heading fits, and if more than one
-      does.</p>
+      an error if no procedure has that name, if no heading fits, and if more than one does. A
+      function call chooses among functions in the same way.</p>
 
       <example kind="declarations">
 procedure show{line: Text} [

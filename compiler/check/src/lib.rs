@@ -42,9 +42,10 @@ pub const PRELUDE: &str = include_str!(concat!(
 pub struct Checked {
     /// Every problem, from the parser and the checker, in source order.
     pub diagnostics: Vec<Diagnostic>,
-    /// `{call, file, operator}`: each call that resolved to exactly one operator. `call` is
-    /// the byte position of the call's procedure name in the program, `file` is `"prelude"` or
-    /// `"program"`, and `operator` is the byte position of the operator's name in that file.
+    /// `{call, file, operator}`: each call, statement or expression, that resolved to exactly
+    /// one operator. `call` is the byte position of the name the call calls in the program,
+    /// `file` is `"prelude"` or `"program"`, and `operator` is the byte position of the
+    /// operator's name in that file.
     pub calls: Relation,
     /// `{argument, parameter}`: the parameter each argument of a resolved call goes to.
     /// `argument` is the byte position where the argument starts in the program.
@@ -86,7 +87,7 @@ pub struct Declaration {
 }
 
 impl Checked {
-    /// The operator that the call whose procedure name starts at `position` resolved to, if it
+    /// The operator that the call whose name starts at `position` resolved to, if it
     /// resolved to exactly one.
     pub fn resolution(&self, position: usize) -> Option<Declaration> {
         declaration(&self.calls.and(&at("call", position)).ok()?, "operator")

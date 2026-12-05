@@ -12,8 +12,10 @@
 //! absolute paths, such as `::detour_runtime::Text` and `::core::primitive::i64`, so no Detour
 //! name can hide them.
 //!
-//! Names. A procedure keeps its Detour name, unless the program has several procedures of that
-//! name: overloads become `__show_1`, `__show_2`, and so on, in the order they are declared. The
+//! Names. A function or procedure keeps its Detour name, unless the program has several of that
+//! name: overloads become `__show_1`, `__show_2`, and so on, in the order they are declared.
+//! Calls name them through `self::`, since a Detour variable can have the same name, and the
+//! Rust local would hide the function. The
 //! `program` declaration has no name, and becomes `__program`. Detour names can't start with
 //! `__`, so made-up names never clash with real ones. A Detour name that is a Rust keyword
 //! becomes a raw identifier, such as `r#type`, except for the keywords that can't be raw
@@ -65,7 +67,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 
-use detour_check::{Checked, Source};
+use detour_check::{Checked, Declaration, Source};
 use detour_syntax::ast::{
     Argument, Assignment, BinaryOperator, Block, Call, Constant, Expression, IfStatement, Item,
     Jump, Local, Loop, Mode, Name, Operator, Parameter, Program, Statement, UnaryOperator,
@@ -162,6 +164,14 @@ const BUILTINS: &[(&str, Builtin)] = {
     ]
 };
 
+/// How a call of an operator is written in Rust.
+enum Written {
+    /// As a built-in is.
+    Builtin(Builtin),
+    /// As a call of the program's own Rust function of this name.
+    Program(String),
+}
+
 /// How a built-in operator is written in Rust.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Builtin {
@@ -245,12 +255,17 @@ pub fn generate(checked: &Checked, source: &str) -> Result<String, InternalError
     out.push_str("/// The program's routines.\nmod program {\n");
     let mut first = true;
     for item in &checked.program.items {
-        let (name, parameters, body) = match item {
+        let (name, parameters, result, body) = match item {
             Item::Operator(operator) => match generator.procedures.get(&operator.name.span.start) {
-                Some((_, name)) => (name.as_str(), &operator.parameters, &operator.body),
+                Some((_, name)) => (
+                    name.as_str(),
+                    &operator.parameters,
+                    operator.result.as_ref(),
+                    &operator.body,
+                ),
                 None => return internal(format!("`{}` has no Rust name", operator.name.text)),
             },
-            Item::Program(program) => (PROGRAM, &program.parameters, &program.body),
+            Item::Program(program) => (PROGRAM, &program.parameters, None, &program.body),
             Item::Type(_) => continue,
         };
         let Some(body) = body else {
@@ -260,7 +275,7 @@ pub fn generate(checked: &Checked, source: &str) -> Result<String, InternalError
             out.push('\n');
         }
         first = false;
-        generator.routine(name, parameters, body, &mut out)?;
+        generator.routine(name, parameters, result, body, &mut out)?;
     }
     out.push_str("}\n");
 
@@ -362,11 +377,13 @@ impl<'c> Generator<'c> {
         }
     }
 
-    /// One routine, a procedure or the program, as a Rust function called `name`.
+    /// One routine, a function, a procedure, or the program, as a Rust function called `name`.
+    /// A function's `result` is the type it returns.
     fn routine(
         &self,
         name: &str,
         heading: &[Parameter],
+        result: Option<&Name>,
         body: &Block,
         out: &mut String,
     ) -> Result<(), InternalError> {
@@ -385,10 +402,11 @@ impl<'c> Generator<'c> {
                 Mode::Out => outs.push((variable, ty)),
             }
         }
-        let returns = match &outs[..] {
-            [] => String::new(),
-            [(_, ty)] => format!(" -> {ty}"),
-            _ => {
+        let returns = match (result, &outs[..]) {
+            (Some(ty), _) => format!(" -> {}", rust_type(&ty.text)?),
+            (None, []) => String::new(),
+            (None, [(_, ty)]) => format!(" -> {ty}"),
+            (None, _) => {
                 let types: Vec<&str> = outs.iter().map(|(_, ty)| ty.as_str()).collect();
                 format!(" -> ({})", types.join(", "))
             }
@@ -399,8 +417,8 @@ impl<'c> Generator<'c> {
         ));
 
         // The body: `out` parameters start without a value, the statements run in order, each
-        // local variable coming into scope after its declaration, and the `out` parameters are
-        // returned at the end.
+        // local variable coming into scope after its declaration, and at the end, a function
+        // returns its result, and a procedure its `out` parameters.
         for (variable, ty) in &outs {
             out.push_str(&format!("        let mut {variable}: {ty};\n"));
         }
@@ -421,6 +439,13 @@ impl<'c> Generator<'c> {
         self.temporaries.set(0);
         self.labels.set(0);
         self.statements(&mut scope, &body.statements, 2, out)?;
+        if let (Some(ty), Some(value)) = (result, &body.value) {
+            let rust = self.value(&scope, value, &ty.text)?;
+            for temporary in self.pending.borrow_mut().drain(..) {
+                out.push_str(&format!("        let mut {temporary};\n"));
+            }
+            out.push_str(&format!("        {rust}\n"));
+        }
         match &outs[..] {
             [] => {}
             [(variable, _)] => out.push_str(&format!("        {variable}\n")),
@@ -582,24 +607,14 @@ impl<'c> Generator<'c> {
 
     /// A call statement, made where `scope` is in scope, as a Rust statement.
     fn call(&self, scope: &Scope, call: &Call) -> Result<String, InternalError> {
-        let Some(declaration) = self.checked.resolution(call.procedure.span.start) else {
-            return internal(format!("`{}` didn't resolve", call.procedure.text));
+        let Some(declaration) = self.checked.resolution(call.name.span.start) else {
+            return internal(format!("`{}` didn't resolve", call.name.text));
         };
-        let (callee, path) = match declaration.source {
-            Source::Prelude => {
-                let Some(&callee) = self.builtins.get(&declaration.position) else {
-                    return internal(format!("no built-in at {}", declaration.position));
-                };
-                let Builtin::Function(path) = builtin(callee)? else {
-                    return internal(format!("`{}` isn't a runtime function", heading(callee)));
-                };
-                (callee, path.to_owned())
-            }
-            Source::Program => {
-                let Some((callee, name)) = self.procedures.get(&declaration.position) else {
-                    return internal(format!("no procedure at {}", declaration.position));
-                };
-                (*callee, name.clone())
+        let (callee, path) = match self.callee(&declaration)? {
+            (callee, Written::Builtin(Builtin::Function(path))) => (callee, path.to_owned()),
+            (callee, Written::Program(name)) => (callee, format!("self::{name}")),
+            (callee, Written::Builtin(_)) => {
+                return internal(format!("`{}` isn't a runtime function", heading(callee)));
             }
         };
 
@@ -747,7 +762,7 @@ impl<'c> Generator<'c> {
             | Expression::Boolean { .. } => {
                 return literal(value);
             }
-            Expression::Unary { .. } | Expression::Binary { .. } => {
+            Expression::Unary { .. } | Expression::Binary { .. } | Expression::Call(_) => {
                 return self.operation(scope, value);
             }
             Expression::If {
@@ -808,10 +823,12 @@ impl<'c> Generator<'c> {
             | Expression::Approximate { .. }
             | Expression::Text { .. }
             | Expression::Boolean { .. } => Ok(format!("&{}", literal(value)?)),
-            Expression::Unary { .. } | Expression::Binary { .. } if is_copy(ty) => {
+            Expression::Unary { .. } | Expression::Binary { .. } | Expression::Call(_)
+                if is_copy(ty) =>
+            {
                 self.operation(scope, value)
             }
-            Expression::Unary { .. } | Expression::Binary { .. } => {
+            Expression::Unary { .. } | Expression::Binary { .. } | Expression::Call(_) => {
                 Ok(format!("&{}", self.operation(scope, value)?))
             }
             Expression::If { .. } if is_copy(ty) => self.value(scope, value, ty),
@@ -853,9 +870,22 @@ impl<'c> Generator<'c> {
         ))
     }
 
-    /// An operation, as a Rust expression whose value is its result. Its operands are passed
-    /// the way `const` arguments are.
+    /// An operation or a call of a function, as a Rust expression whose value is its result.
     fn operation(&self, scope: &Scope, operation: &Expression) -> Result<String, InternalError> {
+        if let Expression::Call(call) = operation {
+            let Some(declaration) = self.checked.resolution(call.name.span.start) else {
+                return internal(format!("`{}` didn't resolve", call.name.text));
+            };
+            let mut arguments = Vec::new();
+            for (written, argument) in call.arguments.iter().enumerate() {
+                let Some(parameter) = self.checked.parameter(argument.span.start) else {
+                    return internal("an argument with no parameter");
+                };
+                arguments.push((written, parameter, &argument.value));
+            }
+            return self.invoke(scope, &declaration, &arguments);
+        }
+
         let operands: Vec<(&str, &Expression)> = match operation {
             // A negative integer literal, which is how the smallest Integer is written, since
             // its digits alone are too large for one.
@@ -916,36 +946,91 @@ impl<'c> Generator<'c> {
             _ => return internal("not an operation"),
         };
 
-        // Every other operator calls the function the checker resolved it to, which is a
-        // built-in. Its operands are passed as the parameters they go to, in the order its
-        // heading declares them.
+        // Every other operator calls the function the checker resolved it to, with its operands
+        // as the parameters they go to, written from left to right.
         let Some(declaration) = self.checked.function(&operation.span()) else {
             return internal("an operation that calls no function");
         };
-        let function = match declaration.source {
-            Source::Prelude => self.builtins.get(&declaration.position).copied(),
-            Source::Program => None,
-        };
-        let Some(function) = function else {
-            return internal(format!("no built-in function at {}", declaration.position));
-        };
-        let mut arguments = Vec::new();
+        let arguments: Vec<(usize, String, &Expression)> = operands
+            .into_iter()
+            .enumerate()
+            .map(|(written, (role, operand))| (written, role.to_owned(), operand))
+            .collect();
+        self.invoke(scope, &declaration, &arguments)
+    }
+
+    /// The operator declared at `declaration`, and how a call of it is written.
+    fn callee(&self, declaration: &Declaration) -> Result<(&'c Operator, Written), InternalError> {
+        match declaration.source {
+            Source::Prelude => match self.builtins.get(&declaration.position) {
+                Some(&callee) => Ok((callee, Written::Builtin(builtin(callee)?))),
+                None => internal(format!("no built-in at {}", declaration.position)),
+            },
+            Source::Program => match self.procedures.get(&declaration.position) {
+                Some((callee, name)) => Ok((*callee, Written::Program(name.clone()))),
+                None => internal(format!("no operator at {}", declaration.position)),
+            },
+        }
+    }
+
+    /// A call of the function declared at `declaration`, as a Rust expression whose value is its
+    /// result. Each argument is given with its position as written, the parameter it goes to,
+    /// and its value. The arguments are passed in the order the function's heading declares its
+    /// parameters, the way `const` arguments are, but evaluated in the order they are written:
+    /// where that order is different, they are evaluated first, in a block, into locals of
+    /// their own, as a call statement's are.
+    fn invoke(
+        &self,
+        scope: &Scope,
+        declaration: &Declaration,
+        arguments: &[(usize, String, &Expression)],
+    ) -> Result<String, InternalError> {
+        let (function, written) = self.callee(declaration)?;
+
+        let mut evaluated: Vec<(usize, String)> = Vec::new();
         for parameter in &function.parameters {
-            let Some((_, operand)) = operands
+            let Some(&(position, _, value)) = arguments
                 .iter()
-                .find(|(role, _)| *role == parameter.name.text)
+                .find(|(_, name, _)| *name == parameter.name.text)
             else {
-                return internal(format!("no operand for `{}`", parameter.name.text));
+                return internal(format!("no argument for `{}`", parameter.name.text));
             };
-            arguments.push(self.argument(scope, operand, &parameter.ty.text)?);
+            evaluated.push((position, self.argument(scope, value, &parameter.ty.text)?));
         }
 
-        match (builtin(function)?, arguments.as_slice()) {
-            (Builtin::Function(path), _) => Ok(format!("{path}({})", arguments.join(", "))),
-            (Builtin::Infix(rust), [left, right]) => Ok(format!("({left} {rust} {right})")),
-            (Builtin::Operand, [operand]) => Ok(operand.clone()),
-            _ => internal(format!("`{}` can't be written as it is", heading(function))),
+        let in_order = evaluated.is_sorted_by_key(|(position, _)| *position);
+        let local = |position: usize| format!("__argument{position}");
+        let passed: Vec<String> = evaluated
+            .iter()
+            .map(|(position, input)| {
+                if in_order {
+                    input.clone()
+                } else {
+                    local(*position)
+                }
+            })
+            .collect();
+        let invocation = match (written, passed.as_slice()) {
+            (Written::Program(name), _) => format!("self::{name}({})", passed.join(", ")),
+            (Written::Builtin(Builtin::Function(path)), _) => {
+                format!("{path}({})", passed.join(", "))
+            }
+            (Written::Builtin(Builtin::Infix(rust)), [left, right]) => {
+                format!("({left} {rust} {right})")
+            }
+            (Written::Builtin(Builtin::Operand), [operand]) => operand.clone(),
+            _ => return internal(format!("`{}` can't be written as it is", heading(function))),
+        };
+        if in_order {
+            return Ok(invocation);
         }
+
+        evaluated.sort_by_key(|(position, _)| *position);
+        let lets: Vec<String> = evaluated
+            .iter()
+            .map(|(position, input)| format!("let {} = {input};", local(*position)))
+            .collect();
+        Ok(format!("{{ {} {invocation} }}", lets.join(" ")))
     }
 
     /// The place an argument for a `var` or `out` parameter refers to, which the checker
@@ -1142,7 +1227,7 @@ mod program {
         ));
         assert!(rust.contains(
             "fn __program(exit_code: &mut ::core::primitive::i64) {\n        \
-             keep(&mut *exit_code);"
+             self::keep(&mut *exit_code);"
         ));
     }
 
@@ -1364,7 +1449,7 @@ mod program {
         let rust = generated(
             "procedure p{a: Integer, b: Text} []; program {} [ call p{a: 1, b: \"x\"}; ];",
         );
-        assert!(rust.contains("p(1_i64, &::detour_runtime::Text::literal(\"x\"));"));
+        assert!(rust.contains("self::p(1_i64, &::detour_runtime::Text::literal(\"x\"));"));
 
         // Written in another order, so evaluated first, in that order.
         let rust = generated(
@@ -1372,7 +1457,7 @@ mod program {
         );
         assert!(rust.contains(
             "{ let __argument0 = &::detour_runtime::Text::literal(\"x\"); \
-             let __argument1 = 1_i64; p(__argument1, __argument0); }"
+             let __argument1 = 1_i64; self::p(__argument1, __argument0); }"
         ));
     }
 
@@ -1467,6 +1552,47 @@ mod program {
     }
 
     #[test]
+    fn functions() {
+        // A function returns the value its body ends with, and a call of it is an expression,
+        // whose arguments are passed as `const` arguments are, in the order written.
+        let rust = generated(
+            "program {} [ call writeln{shout{line: \"hi\", times: 2}}; ];
+             function shout{line: Text, times: Integer} -> Text [
+                 var loud := line || \"!\";
+                 if times > 1 then shout{line: loud, times: times - 1} else loud
+             ];
+             function twice{n: Integer} -> Integer [ n * 2 ];",
+        );
+        assert!(rust.contains(
+            "fn shout(line: &::detour_runtime::Text, times: ::core::primitive::i64) -> \
+             ::detour_runtime::Text {"
+        ));
+        assert!(rust.contains(
+            "(if (times > 1_i64) { self::shout(&loud, \
+             ::detour_runtime::subtract(times, 1_i64)) } else { loud })\n    }"
+        ));
+        assert!(rust.contains(
+            "::detour_runtime::writeln(&self::shout(&::detour_runtime::Text::literal(\"hi\"), \
+             2_i64));"
+        ));
+        assert!(rust.contains(
+            "fn twice(n: ::core::primitive::i64) -> ::core::primitive::i64 {\n        \
+             ::detour_runtime::multiply(n, 2_i64)\n    }"
+        ));
+
+        // Written out of the heading's order, the arguments are evaluated first.
+        let rust = generated(
+            "program {} [ var t := pair{b: \"x\", a: 1} || \"y\"; ];
+             function pair{a: Integer, b: Text} -> Text [ b ];",
+        );
+        assert!(rust.contains(
+            "let mut t: ::detour_runtime::Text = ::detour_runtime::concatenate(&{ let __argument0 = &::detour_runtime::Text::literal(\"x\"); \
+             let __argument1 = 1_i64; self::pair(__argument1, __argument0) }, \
+             &::detour_runtime::Text::literal(\"y\"));"
+        ));
+    }
+
+    #[test]
     fn parameters_by_mode() {
         let rust = generated(
             "program {} [ ];
@@ -1480,12 +1606,12 @@ mod program {
         ));
         assert!(rust.contains(
             "fn keep(v: &mut ::detour_runtime::Text) {\n        \
-             ::detour_runtime::writeln(&*v);\n        keep(&mut *v);"
+             ::detour_runtime::writeln(&*v);\n        self::keep(&mut *v);"
         ));
         assert!(rust.contains(
             "fn give() -> ::detour_runtime::Text {\n        \
              let mut y: ::detour_runtime::Text;\n        \
-             y = give();\n        \
+             y = self::give();\n        \
              ::detour_runtime::writeln(&y);\n        \
              y\n    }"
         ));
