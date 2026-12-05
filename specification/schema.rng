@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The vocabulary of the Detour specification, as a RELAX NG schema.
+
+  A specification is a title, an introduction, and chapters, which hold sections, which may
+  nest. Both hold blocks: paragraphs, lists, grammar productions, examples, notes, and tables.
+  Notes and examples are informative; everything else is normative.
+
+  Inline markup:
+    code    Detour text quoted in prose
+    em      emphasis
+    term    the defining use of a term
+    nt      a nonterminal, which must have a production somewhere in the specification
+    ref     a cross-reference to the chapter or section with the given id
+    link    a link to an outside document
+    t       a terminal: characters exactly as written
+    prose   characters described in words, such as "any character but a line break"
+    var     a placeholder that stands for something, as in "A | B"
+
+  A production is mixed content: terminals, nonterminals, and prose, combined with the
+  operators described in the notation chapter, written as plain text.
+-->
+<grammar xmlns="http://relaxng.org/ns/structure/1.0"
+         datatypeLibrary="http://www.w3.org/2001/XMLSchema-datatypes">
+
+  <start>
+    <element name="specification">
+      <element name="title"><text/></element>
+      <zeroOrMore><ref name="block"/></zeroOrMore>
+      <oneOrMore><ref name="chapter"/></oneOrMore>
+    </element>
+  </start>
+
+  <define name="chapter">
+    <element name="chapter">
+      <ref name="division"/>
+    </element>
+  </define>
+
+  <define name="section">
+    <element name="section">
+      <ref name="division"/>
+    </element>
+  </define>
+
+  <!-- What chapters and sections have in common. -->
+  <define name="division">
+    <attribute name="id"><data type="NCName"/></attribute>
+    <element name="title"><ref name="inline"/></element>
+    <zeroOrMore><ref name="block"/></zeroOrMore>
+    <zeroOrMore><ref name="section"/></zeroOrMore>
+  </define>
+
+  <define name="block">
+    <choice>
+      <ref name="paragraph"/>
+      <ref name="list"/>
+      <ref name="grammar"/>
+      <ref name="example"/>
+      <ref name="table"/>
+      <element name="note">
+        <oneOrMore>
+          <choice>
+            <ref name="paragraph"/>
+            <ref name="list"/>
+            <ref name="example"/>
+          </choice>
+        </oneOrMore>
+      </element>
+    </choice>
+  </define>
+
+  <define name="paragraph">
+    <element name="p"><ref name="inline"/></element>
+  </define>
+
+  <define name="list">
+    <element name="list">
+      <oneOrMore>
+        <element name="item"><ref name="inline"/></element>
+      </oneOrMore>
+    </element>
+  </define>
+
+  <define name="grammar">
+    <element name="grammar">
+      <oneOrMore>
+        <element name="production">
+          <attribute name="name"><data type="NCName"/></attribute>
+          <mixed>
+            <zeroOrMore>
+              <choice>
+                <ref name="terminal"/>
+                <ref name="nonterminal"/>
+                <ref name="prose"/>
+              </choice>
+            </zeroOrMore>
+          </mixed>
+        </element>
+      </oneOrMore>
+    </element>
+  </define>
+
+  <!-- Detour text, taken exactly as written. One that isn't valid Detour says so. -->
+  <define name="example">
+    <element name="example">
+      <optional>
+        <attribute name="valid"><value>no</value></attribute>
+      </optional>
+      <text/>
+    </element>
+  </define>
+
+  <define name="table">
+    <element name="table">
+      <element name="head">
+        <oneOrMore><ref name="cell"/></oneOrMore>
+      </element>
+      <oneOrMore>
+        <element name="row">
+          <oneOrMore><ref name="cell"/></oneOrMore>
+        </element>
+      </oneOrMore>
+    </element>
+  </define>
+
+  <define name="cell">
+    <element name="cell"><ref name="inline"/></element>
+  </define>
+
+  <define name="inline">
+    <mixed>
+      <zeroOrMore>
+        <choice>
+          <element name="code"><text/></element>
+          <element name="em"><ref name="inline"/></element>
+          <element name="term"><ref name="inline"/></element>
+          <ref name="nonterminal"/>
+          <element name="ref">
+            <attribute name="to"><data type="NCName"/></attribute>
+            <empty/>
+          </element>
+          <element name="link">
+            <attribute name="href"><data type="anyURI"/></attribute>
+            <ref name="inline"/>
+          </element>
+          <ref name="terminal"/>
+          <ref name="prose"/>
+          <element name="var"><text/></element>
+        </choice>
+      </zeroOrMore>
+    </mixed>
+  </define>
+
+  <define name="terminal">
+    <element name="t"><text/></element>
+  </define>
+
+  <define name="nonterminal">
+    <element name="nt"><data type="NCName"/></element>
+  </define>
+
+  <define name="prose">
+    <element name="prose"><ref name="inline"/></element>
+  </define>
+
+</grammar>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The Detour specification. Each chapter is a file of its own in chapters/. -->
+<specification xmlns:xi="http://www.w3.org/2001/XInclude">
+  <title>The Detour Programming Language</title>
+
+  <p>This specification defines Detour: which texts are Detour programs, and what they mean.
+  It describes only what a program does that can be observed, and nothing about how a program
+  is translated or run.</p>
+
+  <p>Detour takes its concepts from <em>The Third Manifesto</em> by C. J. Date and Hugh Darwen,
+  and has syntax of its own. The language is still being designed, and this specification
+  covers the parts that are decided.</p>
+
+  <p>Everything here is normative, except notes and examples, which explain. A text that breaks
+  any rule in this specification is not a valid Detour program, and isn't run.</p>
+
+  <xi:include href="chapters/notation.xml"/>
+  <xi:include href="chapters/lexical.xml"/>
+</specification>

@@ -1,0 +1,14 @@
+#!/bin/sh
+#
+# Builds the specification: checks detour.xml and its chapters against schema.rng, then turns
+# them into html/detour.html. The stylesheet stops the build if a nonterminal has no
+# production, a cross-reference has no target, or a name is defined twice.
+
+set -eu
+cd "$(dirname "$0")"
+
+mkdir -p html
+xmllint --noout --xinclude --nofixup-base-uris --relaxng schema.rng detour.xml
+xsltproc --xinclude --output html/detour.html html.xsl detour.xml
+
+echo "specification: built $(pwd)/html/detour.html" >&2

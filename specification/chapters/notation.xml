@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<chapter id="notation">
+  <title>Notation</title>
+
+  <p>The grammar is given as <term>productions</term>. Each one defines a
+  <term>nonterminal</term>, which is a name for a pattern built from the following parts:</p>
+
+  <table>
+    <head>
+      <cell>Written</cell>
+      <cell>Stands for</cell>
+    </head>
+    <row>
+      <cell><t>{</t></cell>
+      <cell>A <term>terminal</term>: these characters, exactly as written.</cell>
+    </row>
+    <row>
+      <cell><var>name</var></cell>
+      <cell>The nonterminal of that name, which links to its production.</cell>
+    </row>
+    <row>
+      <cell><prose>a description</prose></cell>
+      <cell>Characters described in words.</cell>
+    </row>
+    <row>
+      <cell><var>A</var> <var>B</var></cell>
+      <cell><var>A</var> followed by <var>B</var>.</cell>
+    </row>
+    <row>
+      <cell><var>A</var> | <var>B</var></cell>
+      <cell>Either <var>A</var> or <var>B</var>.</cell>
+    </row>
+    <row>
+      <cell><var>A</var>?</cell>
+      <cell><var>A</var> or nothing.</cell>
+    </row>
+    <row>
+      <cell><var>A</var>*</cell>
+      <cell>Any number of <var>A</var>, including none.</cell>
+    </row>
+    <row>
+      <cell><var>A</var>+</cell>
+      <cell>One or more of <var>A</var>.</cell>
+    </row>
+    <row>
+      <cell>( <var>A</var> )</cell>
+      <cell><var>A</var>, grouped.</cell>
+    </row>
+  </table>
+
+  <p>Juxtaposition binds more tightly than <code>|</code>, and <code>?</code>, <code>*</code>,
+  and <code>+</code> more tightly than juxtaposition.</p>
+
+  <p>The productions of <ref to="lexical"/> are made of characters. All the others are made of
+  tokens, and whitespace and comments may appear between any two tokens.</p>
+
+  <p>The grammar alone doesn't decide whether a text is valid Detour. The prose around it states
+  further rules, and a text must keep all of them.</p>
+</chapter>

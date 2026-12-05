@@ -1,0 +1,221 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<chapter id="lexical">
+  <title>Lexical structure</title>
+
+  <p>This chapter describes how the characters of a program form tokens: the names, literals,
+  and symbols that the rest of the grammar is built from.</p>
+
+  <section id="source-text">
+    <title>Source text</title>
+
+    <p>A program is written as <term>source text</term>: a sequence of Unicode characters,
+    encoded in UTF-8. Source text isn't normalized as a whole, so two texts that look alike can
+    have different meanings. Only names are compared in a normalized form (see
+    <ref to="names"/>).</p>
+
+    <p>Some constructs end at the end of a line. A <term>line break</term> is a line feed, a
+    carriage return, or a carriage return followed by a line feed, which together count as one
+    line break:</p>
+
+    <grammar>
+      <production name="line-break"><prose>line feed, U+000A</prose> | <prose>carriage return, U+000D</prose> <prose>line feed, U+000A</prose>?</production>
+    </grammar>
+  </section>
+
+  <section id="tokens">
+    <title>Tokens</title>
+
+    <p>Source text is divided into tokens from beginning to end. At each point, after any
+    whitespace and comments, the next token is the longest one that can begin there:</p>
+
+    <grammar>
+      <production name="token"><nt>name</nt> | <nt>integer-literal</nt> | <nt>text-literal</nt> | <nt>symbol</nt></production>
+    </grammar>
+
+    <p><term>Whitespace</term> is any character with Unicode's White_Space property, such as a
+    space, a tab, or a line break. Whitespace and comments separate tokens and have no other
+    meaning. A character that can't begin a token, a comment, or whitespace is an error.</p>
+
+    <note>
+      <p>Because the longest token wins, <code>x:=1</code> is the three tokens <code>x</code>,
+      <code>:=</code>, and <code>1</code>, and <code>abc123</code> is the single name
+      <code>abc123</code>.</p>
+    </note>
+  </section>
+
+  <section id="comments">
+    <title>Comments</title>
+
+    <p>A <term>line comment</term> starts with <code>--</code> and runs to the end of its line.
+    A <term>block comment</term> starts with <code>/*</code> and ends with the <code>*/</code>
+    that matches it:</p>
+
+    <grammar>
+      <production name="comment"><nt>line-comment</nt> | <nt>block-comment</nt></production>
+      <production name="line-comment"><t>--</t> <prose>any character but a line break</prose>*</production>
+      <production name="block-comment"><t>/*</t> ( <nt>block-comment</nt> | <prose>any character that doesn't begin <code>/*</code> or <code>*/</code></prose> )* <t>*/</t></production>
+    </grammar>
+
+    <p>Block comments nest: each <code>/*</code> inside a block comment begins another block
+    comment, which needs a <code>*/</code> of its own. A block comment may span lines. One that
+    isn't closed by the end of the source text is an error, and so is a <code>*/</code>
+    outside any comment.</p>
+
+    <p>Inside a comment, nothing but the comment's own end has a meaning. A <code>--</code>
+    inside a block comment and a <code>/*</code> inside a line comment are ordinary characters,
+    and so are quotation marks.</p>
+
+    <example>
+-- A line comment runs to the end of its line.
+call writeln{"hi"};  -- It can follow code.
+
+/* A block comment can span lines,
+   /* and hold other block comments, */
+   so code with comments of its own can be commented out whole. */
+    </example>
+
+    <note>
+      <p>Since quotation marks mean nothing inside a comment, this comment ends at its first
+      <code>*/</code>, and what follows is a text literal that has no closing quotation
+      mark:</p>
+      <example valid="no">
+/* "*/" */
+      </example>
+    </note>
+  </section>
+
+  <section id="names">
+    <title>Names</title>
+
+    <p>Names follow the default identifier syntax of
+    <link href="https://www.unicode.org/reports/tr31/">Unicode Standard Annex #31</link>: a
+    character with the property XID_Start, or an underscore, followed by any number of
+    characters with the property XID_Continue.</p>
+
+    <grammar>
+      <production name="name"><nt>name-start</nt> <nt>name-continue</nt>*</production>
+      <production name="name-start"><prose>a character with the property XID_Start</prose> | <t>_</t></production>
+      <production name="name-continue"><prose>a character with the property XID_Continue</prose></production>
+    </grammar>
+
+    <p>Two names are the same name when they are the same sequence of characters after
+    normalization to Unicode Normalization Form C, as defined by
+    <link href="https://www.unicode.org/reports/tr15/">Unicode Standard Annex #15</link>.
+    Case matters: <code>text</code> and <code>Text</code> are different names.</p>
+
+    <p>A name made of an underscore alone, and a name that starts with two underscores, are
+    reserved, and using either is an error. A name that starts with a single underscore is an
+    ordinary name.</p>
+
+    <note>
+      <p>Normalization makes a name the same however it was typed. <code>café</code> written
+      with <code>é</code> as one character, and written as <code>e</code> followed by a
+      combining acute accent, is one name.</p>
+      <p>By convention, a name that starts with a single underscore is for something
+      deliberately left unused.</p>
+    </note>
+  </section>
+
+  <section id="keywords">
+    <title>Keywords</title>
+
+    <p>Detour has no reserved words. A <term>keyword</term> is a name that has a special
+    meaning where the grammar calls for it, and only there; anywhere else it is an ordinary
+    name. In the grammar, keywords appear as terminals. The keywords so far are
+    <code>call</code>, <code>const</code>, <code>function</code>, <code>out</code>,
+    <code>procedure</code>, <code>program</code>, <code>type</code>, and
+    <code>var</code>.</p>
+
+    <example>
+procedure type{out: Text} [
+    call writeln{out};
+];
+    </example>
+
+    <p>This declares a procedure named <code>type</code>, whose parameter is named
+    <code>out</code>.</p>
+  </section>
+
+  <section id="literals">
+    <title>Literals</title>
+
+    <p>A <term>literal</term> denotes a value written directly in the source text.</p>
+
+    <section id="integer-literals">
+      <title>Integer literals</title>
+
+      <grammar>
+        <production name="integer-literal"><nt>digit</nt>+</production>
+        <production name="digit"><prose>a decimal digit, from <code>0</code> to <code>9</code></prose></production>
+      </grammar>
+
+      <p>An integer literal denotes the Integer it writes in decimal. It has no sign, and it
+      may have leading zeros. It must be no greater than 9223372036854775807, the largest
+      Integer; a larger one is an error.</p>
+    </section>
+
+    <section id="text-literals">
+      <title>Text literals</title>
+
+      <grammar>
+        <production name="text-literal"><t>"</t> ( <nt>text-character</nt> | <nt>escape</nt> )* <t>"</t></production>
+        <production name="text-character"><prose>any character but <code>"</code>, <code>\</code>, or a line break</prose></production>
+        <production name="escape"><t>\</t> <nt>simple-escape</nt> | <t>\x</t> <nt>hex-digit</nt> <nt>hex-digit</nt> | <t>\u{</t> <nt>hex-digit</nt>+ <t>}</t></production>
+        <production name="simple-escape"><t>n</t> | <t>r</t> | <t>t</t> | <t>0</t> | <t>\</t> | <t>"</t> | <t>'</t> | <t>a</t> | <t>b</t> | <t>f</t> | <t>v</t></production>
+        <production name="hex-digit"><nt>digit</nt> | <prose>a letter from <code>a</code> to <code>f</code>, or from <code>A</code> to <code>F</code></prose></production>
+      </grammar>
+
+      <p>A text literal denotes a Text: the characters between its quotation marks, with each
+      escape replaced by the character it stands for. The characters are taken exactly as
+      written; unlike names, they aren't normalized. A text literal must end on the line it
+      starts on, so one without its closing quotation mark is an error.</p>
+
+      <p>An escape stands for one character:</p>
+
+      <table>
+        <head>
+          <cell>Escape</cell>
+          <cell>Stands for</cell>
+        </head>
+        <row><cell><code>\n</code></cell><cell>line feed, U+000A</cell></row>
+        <row><cell><code>\r</code></cell><cell>carriage return, U+000D</cell></row>
+        <row><cell><code>\t</code></cell><cell>tab, U+0009</cell></row>
+        <row><cell><code>\0</code></cell><cell>null, U+0000</cell></row>
+        <row><cell><code>\\</code></cell><cell>backslash, <code>\</code></cell></row>
+        <row><cell><code>\"</code></cell><cell>quotation mark, <code>"</code></cell></row>
+        <row><cell><code>\'</code></cell><cell>apostrophe, <code>'</code></cell></row>
+        <row><cell><code>\a</code></cell><cell>bell, U+0007</cell></row>
+        <row><cell><code>\b</code></cell><cell>backspace, U+0008</cell></row>
+        <row><cell><code>\f</code></cell><cell>form feed, U+000C</cell></row>
+        <row><cell><code>\v</code></cell><cell>vertical tab, U+000B</cell></row>
+        <row><cell><code>\x</code><var>HH</var></cell><cell>the character whose code point is the hexadecimal number <var>HH</var>, which must be no greater than <code>7F</code></cell></row>
+        <row><cell><code>\u{</code><var>H…</var><code>}</code></cell><cell>the character whose code point is the hexadecimal number <var>H…</var>, written with one to six digits, which must be a Unicode scalar value: no greater than <code>10FFFF</code>, and not from <code>D800</code> to <code>DFFF</code></cell></row>
+      </table>
+
+      <p>A backslash that doesn't begin one of these escapes is an error.</p>
+
+      <example>
+"Hello, world!"
+"a \"quoted\" word"
+"caf\u{e9}"
+"one\ttwo"
+      </example>
+
+      <note>
+        <p><code>\x</code> covers only ASCII, so that an escape such as <code>\xE9</code>
+        can't be mistaken for a byte of some encoding. Characters beyond ASCII are written with
+        <code>\u{…}</code>, or as themselves.</p>
+      </note>
+    </section>
+  </section>
+
+  <section id="symbols">
+    <title>Symbols</title>
+
+    <p>The remaining tokens are punctuation:</p>
+
+    <grammar>
+      <production name="symbol"><t>{</t> | <t>}</t> | <t>[</t> | <t>]</t> | <t>,</t> | <t>;</t> | <t>:</t> | <t>:=</t> | <t>=</t> | <t>-></t></production>
+    </grammar>
+  </section>
+</chapter>
