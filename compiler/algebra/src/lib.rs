@@ -11,12 +11,15 @@
 //! The operators follow Algebra A from *The Third Manifesto*, Appendix A: [`and`], [`or`],
 //! [`not`], [`rename`], [`remove`], [`compose`], and [`tclose`], plus [`and_not`], the finite
 //! form of `a ◄AND► (◄NOT► b)`. Restriction and extension are ◄AND► with a [`Relconst`], a
-//! relation that stands for an operator: see [`and_relconst`] and [`and_not_relconst`]. Each
+//! relation that stands for an operator: see [`and_relconst`] and [`and_not_relconst`]. The
+//! operators themselves, comparisons and arithmetic alike, are defined once, as relations, in
+//! [`operators`], which also evaluates them on single values. Each
 //! operator but ◄NOT► is also a method of [`Relation`], so that expressions can be written in
 //! the order they are worked out: `a.and(&b)?.project(&["x"])?`.
 
 mod error;
 mod methods;
+pub mod operators;
 mod ops;
 mod relation;
 mod relconst;
@@ -25,9 +28,10 @@ mod value;
 use std::sync::Arc;
 
 pub use error::Error;
+pub use operators::{Operator, Undefined};
 pub use ops::{and, and_not, compose, not, or, remove, rename, tclose};
 pub use relation::{Attribute, Relation, Tuple};
-pub use relconst::{Comparison, Relconst, and_not_relconst, and_relconst};
+pub use relconst::{Relconst, and_not_relconst, and_relconst};
 pub use value::{Text, Type, Value};
 
 /// An attribute name.

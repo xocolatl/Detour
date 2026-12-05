@@ -197,6 +197,8 @@ pub enum BinaryOperator {
 }
 
 impl UnaryOperator {
+    pub const ALL: [UnaryOperator; 2] = [UnaryOperator::Plus, UnaryOperator::Minus];
+
     /// The operator as it is written.
     pub fn symbol(self) -> &'static str {
         match self {
@@ -207,6 +209,15 @@ impl UnaryOperator {
 }
 
 impl BinaryOperator {
+    pub const ALL: [BinaryOperator; 6] = [
+        BinaryOperator::Add,
+        BinaryOperator::Subtract,
+        BinaryOperator::Multiply,
+        BinaryOperator::Divide,
+        BinaryOperator::Modulo,
+        BinaryOperator::Concatenate,
+    ];
+
     /// The operator as it is written.
     pub fn symbol(self) -> &'static str {
         match self {

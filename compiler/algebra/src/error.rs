@@ -32,6 +32,11 @@ pub enum Error {
     },
     /// ◄TCLOSE► needs exactly two attributes of the same type.
     TCloseHeading,
+    /// No signature of a relconst's operator takes the types the relation gives its attributes.
+    Signature {
+        operator: &'static str,
+        types: Vec<(Name, Type)>,
+    },
 }
 
 impl fmt::Display for Error {
@@ -71,6 +76,13 @@ impl fmt::Display for Error {
             ),
             Error::TCloseHeading => {
                 f.write_str("◄TCLOSE► needs exactly two attributes of the same type")
+            }
+            Error::Signature { operator, types } => {
+                let types: Vec<String> = types
+                    .iter()
+                    .map(|(name, ty)| format!("{name}: {ty}"))
+                    .collect();
+                write!(f, "`{operator}` doesn't take {{{}}}", types.join(", "))
             }
         }
     }

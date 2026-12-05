@@ -1,0 +1,468 @@
+//! The built-in operators, each defined once, as a relation.
+//!
+//! *The Third Manifesto* treats an operator as a relation: `+` on integers is the relation of
+//! every `{left, right, result}` for which `left + right = result`, and `<` is the relation of
+//! every `{left, right}` for which `left < right`. Such a relation is a relconst (see the
+//! relconst module), and it can be used in any direction: given `left` and `right`, it yields
+//! `result`, but given `left` and `result`, it yields `right` just as well.
+//!
+//! So each [`Operator`] here is described as a relation:
+//!
+//! - its *roles*, the names of its attributes, such as `left`, `right`, and `result`;
+//! - its *signatures*, the combinations of types its roles can have;
+//! - its *keys*, the sets of roles whose values determine the values of all the others. Any
+//!   two of `+`'s roles determine the third, so it has three keys. `*` has only `{left, right}`,
+//!   since `0 * x` is `0` for every `x`.
+//!
+//! An operator is evaluated from a key: given the values of the key's roles, it works out those
+//! of the others, or finds that there are none, as for a sum that doesn't fit in an Integer.
+//! The same definitions serve both the relational engine and the evaluation of single values,
+//! through the typed functions at the end of this module, such as [`plus`].
+//!
+//! Comparisons have no `result` role: their value as a condition is whether a pair of values is
+//! in the relation at all.
+
+use crate::{Text, Type, Value};
+
+/// The operators built into the language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Operator {
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+    /// Unary `+`, which is the identity on Integers.
+    Identity,
+    /// Unary `-`.
+    Negate,
+    Plus,
+    Minus,
+    Times,
+    /// `div`, which rounds down.
+    Divide,
+    /// `mod`, the remainder of `div`.
+    Modulo,
+    /// `||`.
+    Concatenate,
+}
+
+impl Operator {
+    pub const ALL: [Operator; 14] = [
+        Operator::Equal,
+        Operator::NotEqual,
+        Operator::Less,
+        Operator::LessOrEqual,
+        Operator::Greater,
+        Operator::GreaterOrEqual,
+        Operator::Identity,
+        Operator::Negate,
+        Operator::Plus,
+        Operator::Minus,
+        Operator::Times,
+        Operator::Divide,
+        Operator::Modulo,
+        Operator::Concatenate,
+    ];
+
+    /// How the operator is written in Detour. A unary and a binary operator can share a symbol;
+    /// their number of operands tells them apart.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Operator::Equal => "=",
+            Operator::NotEqual => "<>",
+            Operator::Less => "<",
+            Operator::LessOrEqual => "<=",
+            Operator::Greater => ">",
+            Operator::GreaterOrEqual => ">=",
+            Operator::Identity | Operator::Plus => "+",
+            Operator::Negate | Operator::Minus => "-",
+            Operator::Times => "*",
+            Operator::Divide => "div",
+            Operator::Modulo => "mod",
+            Operator::Concatenate => "||",
+        }
+    }
+
+    /// The names of the operator's roles, in order. Every role but `result` is an operand.
+    pub fn roles(self) -> &'static [&'static str] {
+        match self {
+            Operator::Equal
+            | Operator::NotEqual
+            | Operator::Less
+            | Operator::LessOrEqual
+            | Operator::Greater
+            | Operator::GreaterOrEqual => &["left", "right"],
+            Operator::Identity | Operator::Negate => &["operand", "result"],
+            Operator::Plus
+            | Operator::Minus
+            | Operator::Times
+            | Operator::Divide
+            | Operator::Modulo
+            | Operator::Concatenate => &["left", "right", "result"],
+        }
+    }
+
+    /// The types the roles can have together: one list per signature, in role order. In every
+    /// signature, the type of any one role determines the others'.
+    pub fn signatures(self) -> &'static [&'static [Type]] {
+        use Type::{Boolean, Integer, Text};
+        match self {
+            Operator::Equal | Operator::NotEqual => {
+                &[&[Boolean, Boolean], &[Integer, Integer], &[Text, Text]]
+            }
+            Operator::Less
+            | Operator::LessOrEqual
+            | Operator::Greater
+            | Operator::GreaterOrEqual => &[&[Integer, Integer], &[Text, Text]],
+            Operator::Identity | Operator::Negate => &[&[Integer, Integer]],
+            Operator::Plus
+            | Operator::Minus
+            | Operator::Times
+            | Operator::Divide
+            | Operator::Modulo => &[&[Integer, Integer, Integer]],
+            Operator::Concatenate => &[&[Text, Text, Text]],
+        }
+    }
+
+    /// The operator's keys: the sets of roles, as positions in [`Operator::roles`], whose
+    /// values determine the values of all the other roles.
+    pub fn keys(self) -> &'static [&'static [usize]] {
+        match self {
+            // Equal values determine each other, and so do an Integer and its negation.
+            Operator::Equal | Operator::Identity | Operator::Negate => &[&[0], &[1]],
+            Operator::NotEqual
+            | Operator::Less
+            | Operator::LessOrEqual
+            | Operator::Greater
+            | Operator::GreaterOrEqual => &[&[0, 1]],
+            // A sum, a difference, or a concatenation and either of its operands determine the
+            // other operand.
+            Operator::Plus | Operator::Minus | Operator::Concatenate => {
+                &[&[0, 1], &[0, 2], &[1, 2]]
+            }
+            // `0 * x`, `x div 2`, and `x mod 2` give the same result for many `x`.
+            Operator::Times | Operator::Divide | Operator::Modulo => &[&[0, 1]],
+        }
+    }
+
+    /// The comparison that holds exactly when this one doesn't, for a comparison.
+    pub fn complement(self) -> Option<Operator> {
+        match self {
+            Operator::Equal => Some(Operator::NotEqual),
+            Operator::NotEqual => Some(Operator::Equal),
+            Operator::Less => Some(Operator::GreaterOrEqual),
+            Operator::LessOrEqual => Some(Operator::Greater),
+            Operator::Greater => Some(Operator::LessOrEqual),
+            Operator::GreaterOrEqual => Some(Operator::Less),
+            _ => None,
+        }
+    }
+
+    /// Works out the values of the roles that aren't in `key`, given the values of those that
+    /// are, in role order, and appends them to `out`, also in role order. Returns false if the
+    /// relation has no tuple with those values.
+    ///
+    /// `key` must be one of [`Operator::keys`], and the values must have the types of one of
+    /// the operator's signatures.
+    pub fn evaluate(self, key: &[usize], known: &[&Value], out: &mut Vec<Value>) -> bool {
+        use Value::{Integer as I, Text as T};
+
+        let found = match (self, key, known) {
+            // Comparisons with both values known add nothing; the pair is in the relation or
+            // it isn't.
+            (_, [0, 1], [x, y]) if self.complement().is_some() => {
+                return self.compares(x, y);
+            }
+            (Operator::Equal | Operator::Identity, [_], [x]) => Some((*x).clone()),
+            (Operator::Negate, [_], [I(x)]) => negate(*x).ok().map(I),
+
+            (Operator::Plus, [0, 1], [I(l), I(r)]) => plus(*l, *r).ok().map(I),
+            (Operator::Plus, [0, 2], [I(l), I(sum)]) => minus(*sum, *l).ok().map(I),
+            (Operator::Plus, [1, 2], [I(r), I(sum)]) => minus(*sum, *r).ok().map(I),
+            (Operator::Minus, [0, 1], [I(l), I(r)]) => minus(*l, *r).ok().map(I),
+            (Operator::Minus, [0, 2], [I(l), I(difference)]) => minus(*l, *difference).ok().map(I),
+            (Operator::Minus, [1, 2], [I(r), I(difference)]) => plus(*difference, *r).ok().map(I),
+            (Operator::Times, [0, 1], [I(l), I(r)]) => times(*l, *r).ok().map(I),
+            (Operator::Divide, [0, 1], [I(l), I(r)]) => divide(*l, *r).ok().map(I),
+            (Operator::Modulo, [0, 1], [I(l), I(r)]) => modulo(*l, *r).ok().map(I),
+
+            (Operator::Concatenate, [0, 1], [T(l), T(r)]) => Some(T(concatenate(l, r))),
+            (Operator::Concatenate, [0, 2], [T(l), T(whole)]) => {
+                whole.strip_prefix(l.as_str()).map(|rest| T(rest.into()))
+            }
+            (Operator::Concatenate, [1, 2], [T(r), T(whole)]) => {
+                whole.strip_suffix(r.as_str()).map(|rest| T(rest.into()))
+            }
+
+            _ => unreachable!("{self:?} evaluated from {key:?} with {known:?}"),
+        };
+
+        match found {
+            Some(value) => {
+                out.push(value);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether the relation has the tuple with these values, one for each role, in role order.
+    /// The values must have the types of one of the operator's signatures.
+    pub fn contains(self, values: &[&Value]) -> bool {
+        use Value::{Integer as I, Text as T};
+
+        match (self, values) {
+            (_, [x, y]) if self.complement().is_some() => self.compares(x, y),
+            (Operator::Identity, [x, y]) => x == y,
+            (Operator::Negate, [I(x), I(y)]) => negate(*x) == Ok(*y),
+            (Operator::Plus, [I(l), I(r), I(sum)]) => plus(*l, *r) == Ok(*sum),
+            (Operator::Minus, [I(l), I(r), I(difference)]) => minus(*l, *r) == Ok(*difference),
+            (Operator::Times, [I(l), I(r), I(product)]) => times(*l, *r) == Ok(*product),
+            (Operator::Divide, [I(l), I(r), I(quotient)]) => divide(*l, *r) == Ok(*quotient),
+            (Operator::Modulo, [I(l), I(r), I(remainder)]) => modulo(*l, *r) == Ok(*remainder),
+            // Checking a concatenation needs no new text.
+            (Operator::Concatenate, [T(l), T(r), T(whole)]) => {
+                whole.len() == l.len() + r.len()
+                    && whole.starts_with(l.as_str())
+                    && whole.ends_with(r.as_str())
+            }
+            _ => unreachable!("{self:?} tested with {values:?}"),
+        }
+    }
+
+    /// Whether a comparison holds between two values of the same type. Integers compare by
+    /// number, and texts character by character.
+    fn compares(self, x: &Value, y: &Value) -> bool {
+        match self {
+            Operator::Equal => x == y,
+            Operator::NotEqual => x != y,
+            Operator::Less => x < y,
+            Operator::LessOrEqual => x <= y,
+            Operator::Greater => x > y,
+            Operator::GreaterOrEqual => x >= y,
+            _ => unreachable!("{self:?} isn't a comparison"),
+        }
+    }
+}
+
+// The operators on single values, which both the engine and the runtime evaluate. Integer
+// arithmetic is exact: a result that doesn't fit in an Integer isn't wrapped around or rounded,
+// but has no value at all.
+
+/// Why an operation on single values has no result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undefined {
+    /// The exact result is outside the range of Integer.
+    TooLarge,
+    /// The right operand of `div` or `mod` is zero.
+    DivisionByZero,
+}
+
+/// `left + right`.
+#[inline]
+pub fn plus(left: i64, right: i64) -> Result<i64, Undefined> {
+    left.checked_add(right).ok_or(Undefined::TooLarge)
+}
+
+/// `left - right`.
+#[inline]
+pub fn minus(left: i64, right: i64) -> Result<i64, Undefined> {
+    left.checked_sub(right).ok_or(Undefined::TooLarge)
+}
+
+/// `-operand`.
+#[inline]
+pub fn negate(operand: i64) -> Result<i64, Undefined> {
+    operand.checked_neg().ok_or(Undefined::TooLarge)
+}
+
+/// `left * right`.
+#[inline]
+pub fn times(left: i64, right: i64) -> Result<i64, Undefined> {
+    left.checked_mul(right).ok_or(Undefined::TooLarge)
+}
+
+/// `left div right`: the quotient, rounded down, so that `(a div b) * b + a mod b` is `a`.
+#[inline]
+pub fn divide(left: i64, right: i64) -> Result<i64, Undefined> {
+    if right == 0 {
+        return Err(Undefined::DivisionByZero);
+    }
+
+    // Rust's division rounds toward zero, which is one too high when the exact quotient is
+    // negative and not whole.
+    let quotient = left.checked_div(right).ok_or(Undefined::TooLarge)?;
+    if left % right != 0 && (left < 0) != (right < 0) {
+        Ok(quotient - 1)
+    } else {
+        Ok(quotient)
+    }
+}
+
+/// `left mod right`: the remainder of `div`, which has the sign of `right` when it isn't zero.
+#[inline]
+pub fn modulo(left: i64, right: i64) -> Result<i64, Undefined> {
+    if right == 0 {
+        return Err(Undefined::DivisionByZero);
+    }
+
+    // The remainder always fits, though Rust's `%` overflows on `i64::MIN % -1`, whose
+    // remainder is 0.
+    let remainder = left.wrapping_rem(right);
+    if remainder != 0 && (remainder < 0) != (right < 0) {
+        Ok(remainder + right)
+    } else {
+        Ok(remainder)
+    }
+}
+
+/// `left || right`: the characters of `left` followed by those of `right`.
+pub fn concatenate(left: &Text, right: &Text) -> Text {
+    let mut joined = String::with_capacity(left.len() + right.len());
+    joined.push_str(left);
+    joined.push_str(right);
+
+    Text::from(joined)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_signature_has_one_type_per_role() {
+        for operator in Operator::ALL {
+            for signature in operator.signatures() {
+                assert_eq!(signature.len(), operator.roles().len(), "{operator:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_type_of_any_role_determines_the_signature() {
+        for operator in Operator::ALL {
+            for role in 0..operator.roles().len() {
+                let types: Vec<Type> = operator.signatures().iter().map(|s| s[role]).collect();
+                for (i, ty) in types.iter().enumerate() {
+                    assert!(!types[..i].contains(ty), "{operator:?} role {role}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_symbol_and_a_number_of_operands_name_one_operator() {
+        let operands = |operator: Operator| {
+            operator
+                .roles()
+                .iter()
+                .filter(|role| **role != "result")
+                .count()
+        };
+        for a in Operator::ALL {
+            for b in Operator::ALL {
+                if a != b {
+                    assert!(
+                        (a.symbol(), operands(a)) != (b.symbol(), operands(b)),
+                        "{a:?} and {b:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every way of evaluating each operator agrees with every other: whatever key the values
+    /// come from, the tuple they complete is one the relation contains.
+    #[test]
+    fn every_key_completes_tuples_the_relation_contains() {
+        let integers = [-7, -2, -1, 0, 1, 2, 3, 7, i64::MAX, i64::MIN];
+        let texts = ["", "a", "ab", "b"];
+
+        for operator in Operator::ALL {
+            for signature in operator.signatures() {
+                let samples = |ty: Type| -> Vec<Value> {
+                    match ty {
+                        Type::Boolean => vec![Value::Boolean(false), Value::Boolean(true)],
+                        Type::Integer => integers.iter().map(|&i| Value::Integer(i)).collect(),
+                        Type::Text => texts.iter().map(|&t| Value::from(t)).collect(),
+                    }
+                };
+
+                // Every tuple of sample values, one value per role.
+                let mut tuples: Vec<Vec<Value>> = vec![Vec::new()];
+                for &ty in *signature {
+                    tuples = tuples
+                        .into_iter()
+                        .flat_map(|tuple| {
+                            samples(ty).into_iter().map(move |value| {
+                                let mut longer = tuple.clone();
+                                longer.push(value);
+                                longer
+                            })
+                        })
+                        .collect();
+                }
+
+                for tuple in tuples
+                    .iter()
+                    .filter(|t| operator.contains(&t.iter().collect::<Vec<_>>()))
+                {
+                    for key in operator.keys() {
+                        let known: Vec<&Value> = key.iter().map(|&role| &tuple[role]).collect();
+                        let mut out = Vec::new();
+                        assert!(
+                            operator.evaluate(key, &known, &mut out),
+                            "{operator:?} from {key:?} with {tuple:?}"
+                        );
+                        let rest: Vec<&Value> = (0..tuple.len())
+                            .filter(|role| !key.contains(role))
+                            .map(|role| &tuple[role])
+                            .collect();
+                        assert_eq!(out.iter().collect::<Vec<_>>(), rest, "{operator:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn division_rounds_down() {
+        let cases = [
+            (7, 2, 3, 1),
+            (-7, 2, -4, 1),
+            (7, -2, -4, -1),
+            (-7, -2, 3, -1),
+            (6, 3, 2, 0),
+            (-6, 3, -2, 0),
+            (i64::MIN, -2, 1 << 62, 0),
+            (i64::MIN, 1, i64::MIN, 0),
+        ];
+        for (left, right, quotient, remainder) in cases {
+            assert_eq!(divide(left, right), Ok(quotient), "{left} div {right}");
+            assert_eq!(modulo(left, right), Ok(remainder), "{left} mod {right}");
+            assert_eq!(quotient * right + remainder, left);
+        }
+    }
+
+    #[test]
+    fn results_that_dont_exist() {
+        assert_eq!(plus(i64::MAX, 1), Err(Undefined::TooLarge));
+        assert_eq!(minus(i64::MIN, 1), Err(Undefined::TooLarge));
+        assert_eq!(negate(i64::MIN), Err(Undefined::TooLarge));
+        assert_eq!(times(i64::MAX, 2), Err(Undefined::TooLarge));
+        assert_eq!(divide(i64::MIN, -1), Err(Undefined::TooLarge));
+        assert_eq!(divide(1, 0), Err(Undefined::DivisionByZero));
+        assert_eq!(modulo(1, 0), Err(Undefined::DivisionByZero));
+
+        // The remainder of the one division that overflows is still defined.
+        assert_eq!(modulo(i64::MIN, -1), Ok(0));
+    }
+
+    #[test]
+    fn concatenation_joins_texts() {
+        let joined = concatenate(&Text::literal("Hello, "), &Text::from("world!"));
+        assert_eq!(joined.as_str(), "Hello, world!");
+    }
+}

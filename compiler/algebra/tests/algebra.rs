@@ -370,10 +370,9 @@ fn relconsts_need_an_attribute_of_one_type_from_the_relation() {
     );
     assert_eq!(
         and_relconst(&r, &Relconst::equal("a", "b")).unwrap_err(),
-        Error::ConflictingTypes {
-            attribute: "b".into(),
-            left: Type::Integer,
-            right: Type::Text
+        Error::Signature {
+            operator: "=",
+            types: vec![("a".into(), Type::Integer), ("b".into(), Type::Text)]
         }
     );
     assert_eq!(
@@ -425,15 +424,17 @@ fn ordering_relconsts_restrict() {
 }
 
 #[test]
-fn ordering_relconsts_extend_only_over_finite_types() {
-    // false comes before true, so only false has something greater.
+fn orderings_are_for_integers_and_texts() {
     assert_eq!(
         and_relconst(
-            &rel!({p: Boolean} [false] [true]),
+            &rel!({p: Boolean, q: Boolean} [false, true]),
             &Relconst::less("p", "q")
         )
-        .unwrap(),
-        rel!({p: Boolean, q: Boolean} [false, true])
+        .unwrap_err(),
+        Error::Signature {
+            operator: "<",
+            types: vec![("p".into(), Type::Boolean), ("q".into(), Type::Boolean)]
+        }
     );
     assert_eq!(
         and_relconst(&rel!({a: Integer} [1]), &Relconst::less("a", "b")).unwrap_err(),
@@ -494,5 +495,132 @@ fn projecting_onto_an_unknown_attribute_is_an_error() {
     assert_eq!(
         r.project(&["s", "z"]).unwrap_err(),
         Error::UnknownAttribute("z".into())
+    );
+}
+
+#[test]
+fn arithmetic_relconsts_extend_with_their_result() {
+    let r = rel!({a: Integer, b: Integer} [7, 2] [-7, 2]);
+    assert_eq!(
+        and_relconst(&r, &Relconst::plus("a", "b", "c")).unwrap(),
+        rel!({a: Integer, b: Integer, c: Integer} [7, 2, 9] [-7, 2, -5])
+    );
+    assert_eq!(
+        and_relconst(&r, &Relconst::divide("a", "b", "q")).unwrap(),
+        rel!({a: Integer, b: Integer, q: Integer} [7, 2, 3] [-7, 2, -4])
+    );
+    assert_eq!(
+        and_relconst(&rel!({a: Integer} [3]), &Relconst::negate("a", "n")).unwrap(),
+        rel!({a: Integer, n: Integer} [3, -3])
+    );
+    assert_eq!(
+        and_relconst(
+            &rel!({x: Text, y: Text} ["ab", "c"]),
+            &Relconst::concatenate("x", "y", "z")
+        )
+        .unwrap(),
+        rel!({x: Text, y: Text, z: Text} ["ab", "c", "abc"])
+    );
+}
+
+#[test]
+fn arithmetic_relconsts_run_backwards_from_any_key() {
+    // a - 1 = v, with v known, determines a.
+    let v = rel!({one: Integer, v: Integer} [1, 10]);
+    assert_eq!(
+        and_relconst(&v, &Relconst::minus("a", "one", "v")).unwrap(),
+        rel!({one: Integer, v: Integer, a: Integer} [1, 10, 11])
+    );
+
+    // The sum and one operand determine the other operand.
+    assert_eq!(
+        and_relconst(
+            &rel!({b: Integer, c: Integer} [2, 9]),
+            &Relconst::plus("a", "b", "c")
+        )
+        .unwrap(),
+        rel!({b: Integer, c: Integer, a: Integer} [2, 9, 7])
+    );
+
+    // A concatenation has a prefix only if it starts with it.
+    assert_eq!(
+        and_relconst(
+            &rel!({x: Text, z: Text} ["ab", "abc"] ["b", "abc"]),
+            &Relconst::concatenate("x", "y", "z")
+        )
+        .unwrap(),
+        rel!({x: Text, z: Text, y: Text} ["ab", "abc", "c"])
+    );
+
+    // A product doesn't determine its operands, since 0 * x is 0 for every x.
+    assert_eq!(
+        and_relconst(
+            &rel!({a: Integer, c: Integer} [0, 0]),
+            &Relconst::times("a", "b", "c")
+        )
+        .unwrap_err(),
+        Error::Infinite {
+            operator: "◄AND►",
+            attribute: "b".into()
+        }
+    );
+}
+
+#[test]
+fn arithmetic_relconsts_restrict_when_every_attribute_is_supplied() {
+    let r = rel!({a: Integer, b: Integer, c: Integer} [1, 2, 3] [1, 2, 4] [7, 2, 1]);
+    assert_eq!(
+        and_relconst(&r, &Relconst::plus("a", "b", "c")).unwrap(),
+        rel!({a: Integer, b: Integer, c: Integer} [1, 2, 3])
+    );
+    assert_eq!(
+        and_relconst(&r, &Relconst::modulo("a", "b", "c")).unwrap(),
+        rel!({a: Integer, b: Integer, c: Integer} [7, 2, 1])
+    );
+    assert_eq!(
+        and_not_relconst(&r, &Relconst::plus("a", "b", "c")).unwrap(),
+        rel!({a: Integer, b: Integer, c: Integer} [1, 2, 4] [7, 2, 1])
+    );
+
+    // Without every attribute, the complement would be infinite.
+    assert_eq!(
+        and_not_relconst(
+            &rel!({a: Integer, b: Integer} [1, 2]),
+            &Relconst::plus("a", "b", "c")
+        )
+        .unwrap_err(),
+        Error::Infinite {
+            operator: "◄NOT►",
+            attribute: "c".into()
+        }
+    );
+}
+
+#[test]
+fn a_result_that_doesnt_exist_is_no_match() {
+    // A sum too large for an Integer, and a division by zero, have no tuple in their relconsts.
+    let r = rel!({a: Integer, b: Integer} [9223372036854775807, 1] [1, 1] [1, 0]);
+    assert_eq!(
+        and_relconst(&r, &Relconst::plus("a", "b", "c")).unwrap(),
+        rel!({a: Integer, b: Integer, c: Integer} [1, 0, 1] [1, 1, 2])
+    );
+    assert_eq!(
+        and_relconst(&r, &Relconst::divide("a", "b", "c")).unwrap(),
+        rel!({a: Integer, b: Integer, c: Integer} [1, 1, 1] [9223372036854775807, 1, 9223372036854775807])
+    );
+}
+
+#[test]
+fn arithmetic_relconsts_take_their_types() {
+    assert_eq!(
+        and_relconst(
+            &rel!({a: Text, b: Text} ["x", "y"]),
+            &Relconst::plus("a", "b", "c")
+        )
+        .unwrap_err(),
+        Error::Signature {
+            operator: "+",
+            types: vec![("a".into(), Type::Text), ("b".into(), Type::Text)]
+        }
     );
 }

@@ -43,7 +43,7 @@
 //! The expressions are written with the operators as methods (see `detour_algebra`), so that
 //! each reads in the order it is worked out: `f.parameters.project(&["routine"])?.and(...)?`.
 
-use detour_algebra::{Attribute, Error, Relation, Relconst, Tuple, Type, Value};
+use detour_algebra::{Attribute, Error, Operator, Relation, Relconst, Tuple, Type, Value};
 use detour_syntax::ast::Span;
 use detour_syntax::parser::Diagnostic;
 
@@ -64,13 +64,14 @@ pub(crate) struct Outcome {
 
 pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     let mut found = Vec::new();
-    let v = Variables::work_out(f)?;
+    let catalog = Catalog::new()?;
+    let v = Variables::work_out(f, &catalog)?;
     builtins(f, &mut found)?;
     types(f, &mut found)?;
     parameters(f, &mut found)?;
     program(f, &mut found)?;
     literals(f, &mut found)?;
-    operations(f, &v, &mut found)?;
+    operations(f, &v, &catalog, &mut found)?;
     scope(f, &v, &mut found)?;
     locals(f, &v, &mut found)?;
     assignments(f, &v, &mut found)?;
@@ -275,11 +276,26 @@ fn literals(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 }
 
 /// Operands of a type their operator doesn't take.
-fn operations(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+///
+/// The operators the language has so far each have one signature, so an operand of another
+/// type than its role's is wrong whatever the other operands are. The comparisons, which have
+/// several, aren't in the language yet.
+fn operations(
+    f: &Facts,
+    v: &Variables,
+    catalog: &Catalog,
+    found: &mut Vec<Diagnostic>,
+) -> Result<(), Error> {
+    let roles = &catalog.roles;
+    let overloaded = more_than_one(
+        &roles.project(&["operator", "arity", "signature"])?,
+        "signature",
+        &["operator", "arity"],
+    )?;
     let wrong_type = f
         .operands
         .and(&f.operations)?
-        .and(&operator_signatures().project(&["operator", "operand_type"])?)?
+        .and(&roles.and_not(&overloaded)?.rename("type", "operand_type")?)?
         .and(&v.expression_types.rename("expression", "operand")?)?
         .and_relconst(&Relconst::not_equal("type", "operand_type"))?
         .project(&["operand", "operator", "operand_type", "type"])?
@@ -777,7 +793,7 @@ struct Variables {
 }
 
 impl Variables {
-    fn work_out(f: &Facts) -> Result<Variables, Error> {
+    fn work_out(f: &Facts, catalog: &Catalog) -> Result<Variables, Error> {
         let parameters = f
             .parameters
             .project(&["routine", "parameter", "declaration"])?
@@ -811,9 +827,8 @@ impl Variables {
         // A literal's type is known, and so is an operation's, which is its operator's result.
         let direct_types = f.literals.or(&f
             .operations
-            .and(&operator_signatures().project(&["operator", "result_type"])?)?
-            .project(&["expression", "result_type"])?
-            .rename("result_type", "type")?)?;
+            .and(&catalog.results)?
+            .project(&["expression", "type"])?)?;
 
         // A local variable declared without a type has its value's: the type of a literal or
         // an operation, or the type of the variable it is a copy of. That variable may be a
@@ -894,33 +909,76 @@ impl Variables {
     }
 }
 
-/// `{operator, operand_type, result_type}`: the operators of the language, with the type each
-/// of their operands must have and the type of their result. Each operator has one signature,
-/// so an operation's type is its operator's result type, whatever its operands are.
-fn operator_signatures() -> Relation {
-    let signatures = [
-        ("+", "Integer", "Integer"),
-        ("-", "Integer", "Integer"),
-        ("*", "Integer", "Integer"),
-        ("div", "Integer", "Integer"),
-        ("mod", "Integer", "Integer"),
-        ("||", "Text", "Text"),
-    ];
-    let layout = ["operator", "operand_type", "result_type"]
-        .map(|name| Attribute::new(name, Type::Text))
-        .to_vec();
+/// The engine's operators, as the rules need them: each one's operand roles and result, with
+/// their types (see `detour_algebra::operators`). An operator is identified by its symbol and
+/// its number of operands, as the facts identify an operation's.
+struct Catalog {
+    /// `{operator, arity, signature, role, type}`: the type of each operand role in each of
+    /// each operator's signatures, which are numbered from 0.
+    roles: Relation,
+    /// `{operator, arity, type}`: the type of each operator's result. A comparison's result is
+    /// whether its operands are in its relation, a Boolean. The others' is the type of their
+    /// `result` role, which is the same in every signature.
+    results: Relation,
+}
 
-    Relation::new(
-        layout,
-        signatures.map(|(operator, operand, result)| {
-            vec![
-                Value::from(operator),
-                Value::from(operand),
-                Value::from(result),
-            ]
-        }),
-    )
-    .expect("three texts per signature")
+impl Catalog {
+    fn new() -> Result<Catalog, Error> {
+        let mut roles: Vec<Vec<Value>> = Vec::new();
+        let mut results: Vec<Vec<Value>> = Vec::new();
+        for operator in Operator::ALL {
+            let names = operator.roles();
+            let arity = names.iter().filter(|name| **name != "result").count() as i64;
+            let symbol = Value::from(operator.symbol());
+
+            for (number, signature) in operator.signatures().iter().enumerate() {
+                for (name, ty) in names.iter().zip(*signature) {
+                    let ty = Value::from(ty.to_string());
+                    if *name == "result" {
+                        results.push(vec![symbol.clone(), arity.into(), ty]);
+                    } else {
+                        roles.push(vec![
+                            symbol.clone(),
+                            arity.into(),
+                            (number as i64).into(),
+                            Value::from(*name),
+                            ty,
+                        ]);
+                    }
+                }
+            }
+            if !names.contains(&"result") {
+                results.push(vec![symbol, arity.into(), Value::from("Boolean")]);
+            }
+        }
+
+        let attributes = |heading: &[(&str, Type)]| -> Vec<Attribute> {
+            heading
+                .iter()
+                .map(|&(name, ty)| Attribute::new(name, ty))
+                .collect()
+        };
+        Ok(Catalog {
+            roles: Relation::new(
+                attributes(&[
+                    ("operator", Type::Text),
+                    ("arity", Type::Integer),
+                    ("signature", Type::Integer),
+                    ("role", Type::Text),
+                    ("type", Type::Text),
+                ]),
+                roles,
+            )?,
+            results: Relation::new(
+                attributes(&[
+                    ("operator", Type::Text),
+                    ("arity", Type::Integer),
+                    ("type", Type::Text),
+                ]),
+                results,
+            )?,
+        })
+    }
 }
 
 /// `{expression}`: the values of the arguments passed as `out`.
@@ -1002,5 +1060,69 @@ impl Row<'_> {
 
     fn span(&self) -> Span {
         self.integer("start") as usize..self.integer("end") as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use detour_syntax::ast::{BinaryOperator, UnaryOperator};
+
+    use super::*;
+
+    /// The (operator, arity) pairs of `relation`, as text and number.
+    fn operators(relation: &Relation) -> Vec<(String, i64)> {
+        let (op, arity) = (
+            relation.position("operator").unwrap(),
+            relation.position("arity").unwrap(),
+        );
+        relation
+            .tuples()
+            .iter()
+            .map(|t| match (&t[op], &t[arity]) {
+                (Value::Text(o), Value::Integer(a)) => (o.to_string(), *a),
+                _ => unreachable!(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_operator_has_one_result_type() {
+        let results = Catalog::new().unwrap().results;
+        let mut seen = operators(&results);
+        let all = seen.len();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(
+            seen.len(),
+            all,
+            "an operator with more than one result type"
+        );
+    }
+
+    /// The facts give operands the roles `left` and `right`, or `operand`, which must be the
+    /// roles the engine's operator has.
+    #[test]
+    fn the_parsers_operators_are_the_engines() {
+        let roles = |symbol: &str, arity: usize| -> Vec<&'static str> {
+            let operator = Operator::ALL
+                .into_iter()
+                .find(|o| {
+                    o.symbol() == symbol
+                        && o.roles().iter().filter(|r| **r != "result").count() == arity
+                })
+                .unwrap_or_else(|| panic!("no `{symbol}` with {arity} operands"));
+            operator
+                .roles()
+                .iter()
+                .copied()
+                .filter(|r| *r != "result")
+                .collect()
+        };
+        for operator in BinaryOperator::ALL {
+            assert_eq!(roles(operator.symbol(), 2), ["left", "right"]);
+        }
+        for operator in UnaryOperator::ALL {
+            assert_eq!(roles(operator.symbol(), 1), ["operand"]);
+        }
     }
 }

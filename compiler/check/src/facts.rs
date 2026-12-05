@@ -102,11 +102,13 @@ pub(crate) struct Facts {
     pub integer_values: Relation,
     /// `{expression, variable}`: the expressions that are variables.
     pub references: Relation,
-    /// `{expression, operator}`: the expressions that are operations, with the operator as it
-    /// is written, such as `"+"` or `"div"`. Unary and binary operators are told apart by
-    /// their number of operands.
+    /// `{expression, operator, arity}`: the expressions that are operations, with the operator
+    /// as it is written, such as `"+"` or `"div"`, and its number of operands, which tells
+    /// unary and binary operators apart.
     pub operations: Relation,
-    /// `{expression, operand}`: each operand of each operation.
+    /// `{expression, operand, role}`: each operand of each operation, and the role it has in
+    /// the operator's relation: `"left"` or `"right"` for a binary operator, `"operand"` for a
+    /// unary one.
     pub operands: Relation,
 }
 
@@ -219,11 +221,19 @@ impl Facts {
                 rows.references,
             )?,
             operations: relation(
-                &[("expression", Integer), ("operator", Text)],
+                &[
+                    ("expression", Integer),
+                    ("operator", Text),
+                    ("arity", Integer),
+                ],
                 rows.operations,
             )?,
             operands: relation(
-                &[("expression", Integer), ("operand", Integer)],
+                &[
+                    ("expression", Integer),
+                    ("operand", Integer),
+                    ("role", Text),
+                ],
                 rows.operands,
             )?,
         })
@@ -501,8 +511,8 @@ impl Rows {
                 operator, operand, ..
             } => {
                 self.operations
-                    .push(vec![id.into(), operator.symbol().into()]);
-                let operand_id = self.operand(id, routine, step, operand);
+                    .push(vec![id.into(), operator.symbol().into(), 1.into()]);
+                let operand_id = self.operand(id, routine, step, operand, "operand");
 
                 // `-9223372036854775808` is the smallest Integer, though its literal on its own
                 // is too large for one.
@@ -522,19 +532,28 @@ impl Rows {
                 ..
             } => {
                 self.operations
-                    .push(vec![id.into(), operator.symbol().into()]);
-                self.operand(id, routine, step, left);
-                self.operand(id, routine, step, right);
+                    .push(vec![id.into(), operator.symbol().into(), 2.into()]);
+                self.operand(id, routine, step, left, "left");
+                self.operand(id, routine, step, right, "right");
             }
         }
 
         id
     }
 
-    /// An operand of the operation numbered `operation`, returning its number.
-    fn operand(&mut self, operation: i64, routine: i64, step: usize, operand: &Expression) -> i64 {
+    /// An operand of the operation numbered `operation`, in the role `role`, returning its
+    /// number.
+    fn operand(
+        &mut self,
+        operation: i64,
+        routine: i64,
+        step: usize,
+        operand: &Expression,
+        role: &str,
+    ) -> i64 {
         let id = self.expression(routine, step, operand);
-        self.operands.push(vec![operation.into(), id.into()]);
+        self.operands
+            .push(vec![operation.into(), id.into(), role.into()]);
 
         id
     }
