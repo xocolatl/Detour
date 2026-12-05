@@ -38,7 +38,7 @@
 //! evaluates it. What an expression is, a literal, a variable, or an operation, is in relations
 //! of its own. An operation's operands are expressions too, evaluated by the same statement.
 
-use detour_algebra::{Attribute, Error, Relation, Type, Value};
+use detour_algebra::{Approximate, Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{
     Assignment, Block, Call, Constant, Expression, File, Item, Jump, Local, Loop, Mode, Name,
     OperatorKind, Parameter, Span, Statement, UnaryOperator,
@@ -161,6 +161,14 @@ pub(crate) struct Facts {
     /// literal that is the operand of a unary minus fits if its negation does, so that the
     /// smallest Integer can be written; its value here is the negation.
     pub integer_values: Relation,
+    /// `{expression, digits}`: the digits of each approximate literal, as written.
+    pub approximate_literals: Relation,
+    /// `{expression, value}`: the value of each approximate literal that is in range: the
+    /// Approximate nearest to it, which is finite, and isn't zero unless the literal is.
+    pub approximate_values: Relation,
+    /// `{expression}`: the approximate literals that aren't zero, but whose nearest Approximate
+    /// is, because they are too close to zero.
+    pub approximate_underflows: Relation,
     /// `{expression, variable}`: the expressions that are variables.
     pub references: Relation,
     /// `{expression, operator, arity}`: the expressions that are operations, with the operator
@@ -300,6 +308,18 @@ impl Facts {
                 &[("expression", Integer), ("value", Integer)],
                 rows.integer_values,
             )?,
+            approximate_literals: relation(
+                &[("expression", Integer), ("digits", Text)],
+                rows.approximate_literals,
+            )?,
+            approximate_values: relation(
+                &[("expression", Integer), ("value", Type::Approximate)],
+                rows.approximate_values,
+            )?,
+            approximate_underflows: relation(
+                &[("expression", Integer)],
+                rows.approximate_underflows,
+            )?,
             references: relation(
                 &[("expression", Integer), ("variable", Text)],
                 rows.references,
@@ -385,6 +405,9 @@ struct Rows {
     literals: Vec<Vec<Value>>,
     integer_literals: Vec<Vec<Value>>,
     integer_values: Vec<Vec<Value>>,
+    approximate_literals: Vec<Vec<Value>>,
+    approximate_values: Vec<Vec<Value>>,
+    approximate_underflows: Vec<Vec<Value>>,
     references: Vec<Vec<Value>>,
     operations: Vec<Vec<Value>>,
     operands: Vec<Vec<Value>>,
@@ -748,6 +771,22 @@ impl Rows {
                 // type; the rule that reports literals that don't fit reads it from here.
                 if let Ok(value) = digits.parse::<i64>() {
                     self.integer_values.push(vec![id.into(), value.into()]);
+                }
+            }
+            Expression::Approximate { digits, .. } => {
+                self.literals.push(vec![id.into(), "Approximate".into()]);
+                self.approximate_literals
+                    .push(vec![id.into(), digits.as_str().into()]);
+
+                // The lexer only makes literals that Rust reads as numbers. One too large reads
+                // as an infinity, and one too close to zero as zero.
+                let nearest = digits.parse::<f64>().unwrap_or(f64::INFINITY);
+                let mantissa = digits.split(['e', 'E']).next().unwrap_or_default();
+                let nonzero = mantissa.chars().any(|c| matches!(c, '1'..='9'));
+                if nearest == 0.0 && nonzero {
+                    self.approximate_underflows.push(vec![id.into()]);
+                } else if let Some(value) = Approximate::new(nearest) {
+                    self.approximate_values.push(vec![id.into(), value.into()]);
                 }
             }
             Expression::Text { .. } => self.literals.push(vec![id.into(), "Text".into()]),

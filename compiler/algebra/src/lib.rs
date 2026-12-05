@@ -32,7 +32,7 @@ pub use operators::{Operator, Undefined};
 pub use ops::{and, and_not, compose, not, or, remove, rename, tclose};
 pub use relation::{Attribute, Relation, Tuple};
 pub use relconst::{Relconst, and_not_relconst, and_relconst};
-pub use value::{Text, Type, Value};
+pub use value::{Approximate, Text, Type, Value};
 
 /// An attribute name.
 pub type Name = Arc<str>;

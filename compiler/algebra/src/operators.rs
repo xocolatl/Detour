@@ -16,6 +16,9 @@
 //!
 //! An operator is evaluated from a key: given the values of the key's roles, it works out those
 //! of the others, or finds that there are none, as for a sum that doesn't fit in an Integer.
+//! Keys can depend on the signature: Integer `+` runs backwards exactly, but Approximate `+`
+//! rounds, so several values of an operand can give the same sum, and only the operands together
+//! are a key.
 //! The same definitions serve both the relational engine and the evaluation of single values,
 //! through the typed functions at the end of this module, such as [`plus`].
 //!
@@ -45,6 +48,8 @@ pub enum Operator {
     Divide,
     /// `mod`, the remainder of `div`.
     Modulo,
+    /// `/`, the division of Approximates.
+    Quotient,
     /// `||`.
     Concatenate,
     Not,
@@ -55,7 +60,7 @@ pub enum Operator {
 }
 
 impl Operator {
-    pub const ALL: [Operator; 18] = [
+    pub const ALL: [Operator; 19] = [
         Operator::Equal,
         Operator::NotEqual,
         Operator::Less,
@@ -69,6 +74,7 @@ impl Operator {
         Operator::Times,
         Operator::Divide,
         Operator::Modulo,
+        Operator::Quotient,
         Operator::Concatenate,
         Operator::Not,
         Operator::And,
@@ -91,6 +97,7 @@ impl Operator {
             Operator::Times => "*",
             Operator::Divide => "div",
             Operator::Modulo => "mod",
+            Operator::Quotient => "/",
             Operator::Concatenate => "||",
             Operator::Not => "not",
             Operator::And => "and",
@@ -114,6 +121,7 @@ impl Operator {
             | Operator::Times
             | Operator::Divide
             | Operator::Modulo
+            | Operator::Quotient
             | Operator::Concatenate
             | Operator::And
             | Operator::Or
@@ -124,30 +132,50 @@ impl Operator {
     /// The types the roles can have together: one list per signature, in role order. In every
     /// signature, the type of any one role determines the others'.
     pub fn signatures(self) -> &'static [&'static [Type]] {
-        use Type::{Boolean, Integer, Text};
+        use Type::{Approximate, Boolean, Integer, Text};
         match self {
-            Operator::Equal | Operator::NotEqual => {
-                &[&[Boolean, Boolean], &[Integer, Integer], &[Text, Text]]
-            }
+            Operator::Equal | Operator::NotEqual => &[
+                &[Boolean, Boolean],
+                &[Integer, Integer],
+                &[Text, Text],
+                &[Approximate, Approximate],
+            ],
             Operator::Less
             | Operator::LessOrEqual
             | Operator::Greater
-            | Operator::GreaterOrEqual => &[&[Integer, Integer], &[Text, Text]],
-            Operator::Identity | Operator::Negate => &[&[Integer, Integer]],
-            Operator::Plus
-            | Operator::Minus
-            | Operator::Times
-            | Operator::Divide
-            | Operator::Modulo => &[&[Integer, Integer, Integer]],
+            | Operator::GreaterOrEqual => &[
+                &[Integer, Integer],
+                &[Text, Text],
+                &[Approximate, Approximate],
+            ],
+            Operator::Identity | Operator::Negate => {
+                &[&[Integer, Integer], &[Approximate, Approximate]]
+            }
+            Operator::Plus | Operator::Minus | Operator::Times => &[
+                &[Integer, Integer, Integer],
+                &[Approximate, Approximate, Approximate],
+            ],
+            Operator::Divide | Operator::Modulo => &[&[Integer, Integer, Integer]],
+            Operator::Quotient => &[&[Approximate, Approximate, Approximate]],
             Operator::Concatenate => &[&[Text, Text, Text]],
             Operator::Not => &[&[Boolean, Boolean]],
             Operator::And | Operator::Or | Operator::Implies => &[&[Boolean, Boolean, Boolean]],
         }
     }
 
-    /// The operator's keys: the sets of roles, as positions in [`Operator::roles`], whose
-    /// values determine the values of all the other roles.
-    pub fn keys(self) -> &'static [&'static [usize]] {
+    /// The operator's keys for one of its signatures: the sets of roles, as positions in
+    /// [`Operator::roles`], whose values determine the values of all the other roles.
+    pub fn keys(self, signature: &[Type]) -> &'static [&'static [usize]] {
+        // Approximate arithmetic rounds, so an operand and the result don't determine the other
+        // operand, and only the operands together are a key. Negation is exact.
+        let rounds = matches!(
+            self,
+            Operator::Plus | Operator::Minus | Operator::Times | Operator::Quotient
+        );
+        if rounds && signature.contains(&Type::Approximate) {
+            return &[&[0, 1]];
+        }
+
         match self {
             // Equal values determine each other, and so do an Integer and its negation, and a
             // Boolean and its negation.
@@ -169,6 +197,7 @@ impl Operator {
             Operator::Times
             | Operator::Divide
             | Operator::Modulo
+            | Operator::Quotient
             | Operator::And
             | Operator::Or
             | Operator::Implies => &[&[0, 1]],
@@ -195,7 +224,7 @@ impl Operator {
     /// `key` must be one of [`Operator::keys`], and the values must have the types of one of
     /// the operator's signatures.
     pub fn evaluate(self, key: &[usize], known: &[&Value], out: &mut Vec<Value>) -> bool {
-        use Value::{Boolean as B, Integer as I, Text as T};
+        use Value::{Approximate as A, Boolean as B, Integer as I, Text as T};
 
         let found = match (self, key, known) {
             // Comparisons with both values known add nothing; the pair is in the relation or
@@ -205,6 +234,12 @@ impl Operator {
             }
             (Operator::Equal | Operator::Identity, [_], [x]) => Some((*x).clone()),
             (Operator::Negate, [_], [I(x)]) => negate(*x).ok().map(I),
+            (Operator::Negate, [_], [A(x)]) => Some(A(approximate::negate(*x))),
+
+            (Operator::Plus, [0, 1], [A(l), A(r)]) => approximate::plus(*l, *r).ok().map(A),
+            (Operator::Minus, [0, 1], [A(l), A(r)]) => approximate::minus(*l, *r).ok().map(A),
+            (Operator::Times, [0, 1], [A(l), A(r)]) => approximate::times(*l, *r).ok().map(A),
+            (Operator::Quotient, [0, 1], [A(l), A(r)]) => approximate::divide(*l, *r).ok().map(A),
 
             (Operator::Plus, [0, 1], [I(l), I(r)]) => plus(*l, *r).ok().map(I),
             (Operator::Plus, [0, 2], [I(l), I(sum)]) => minus(*sum, *l).ok().map(I),
@@ -244,12 +279,23 @@ impl Operator {
     /// Whether the relation has the tuple with these values, one for each role, in role order.
     /// The values must have the types of one of the operator's signatures.
     pub fn contains(self, values: &[&Value]) -> bool {
-        use Value::{Boolean as B, Integer as I, Text as T};
+        use Value::{Approximate as A, Boolean as B, Integer as I, Text as T};
 
         match (self, values) {
             (_, [x, y]) if self.complement().is_some() => self.compares(x, y),
             (Operator::Identity, [x, y]) => x == y,
             (Operator::Negate, [I(x), I(y)]) => negate(*x) == Ok(*y),
+            (Operator::Negate, [A(x), A(y)]) => approximate::negate(*x) == *y,
+            (Operator::Plus, [A(l), A(r), A(sum)]) => approximate::plus(*l, *r) == Ok(*sum),
+            (Operator::Minus, [A(l), A(r), A(difference)]) => {
+                approximate::minus(*l, *r) == Ok(*difference)
+            }
+            (Operator::Times, [A(l), A(r), A(product)]) => {
+                approximate::times(*l, *r) == Ok(*product)
+            }
+            (Operator::Quotient, [A(l), A(r), A(quotient)]) => {
+                approximate::divide(*l, *r) == Ok(*quotient)
+            }
             (Operator::Plus, [I(l), I(r), I(sum)]) => plus(*l, *r) == Ok(*sum),
             (Operator::Minus, [I(l), I(r), I(difference)]) => minus(*l, *r) == Ok(*difference),
             (Operator::Times, [I(l), I(r), I(product)]) => times(*l, *r) == Ok(*product),
@@ -291,9 +337,12 @@ impl Operator {
 /// Why an operation on single values has no result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Undefined {
-    /// The exact result is outside the range of Integer.
+    /// The result is too large for its type.
     TooLarge,
-    /// The right operand of `div` or `mod` is zero.
+    /// The result of an Approximate operation on numbers that aren't zero is too close to zero
+    /// to be anything but zero.
+    TooSmall,
+    /// The right operand of `div`, `mod`, or `/` is zero.
     DivisionByZero,
 }
 
@@ -364,9 +413,69 @@ pub fn concatenate(left: &Text, right: &Text) -> Text {
     Text::from(joined)
 }
 
+/// The operators on Approximates, as PostgreSQL defines them for `double precision`: IEEE 754
+/// arithmetic, except that a result too large to be finite, or a nonzero product or quotient too
+/// close to zero to be anything but zero, has no value, nor has a division by zero. The results
+/// are Approximates, so never negative zero.
+pub mod approximate {
+    use super::Undefined;
+    use crate::Approximate;
+
+    /// A result as an Approximate, unless it is too large to be one.
+    #[inline]
+    fn finite(result: f64) -> Result<Approximate, Undefined> {
+        Approximate::new(result).ok_or(Undefined::TooLarge)
+    }
+
+    /// `left + right`.
+    #[inline]
+    pub fn plus(left: Approximate, right: Approximate) -> Result<Approximate, Undefined> {
+        finite(left.value() + right.value())
+    }
+
+    /// `left - right`.
+    #[inline]
+    pub fn minus(left: Approximate, right: Approximate) -> Result<Approximate, Undefined> {
+        finite(left.value() - right.value())
+    }
+
+    /// `-operand`, which every Approximate has.
+    #[inline]
+    pub fn negate(operand: Approximate) -> Approximate {
+        // The negation of a finite number is finite.
+        Approximate::new(-operand.value()).unwrap_or(operand)
+    }
+
+    /// `left * right`.
+    #[inline]
+    pub fn times(left: Approximate, right: Approximate) -> Result<Approximate, Undefined> {
+        let product = finite(left.value() * right.value())?;
+        if product.value() == 0.0 && left.value() != 0.0 && right.value() != 0.0 {
+            return Err(Undefined::TooSmall);
+        }
+
+        Ok(product)
+    }
+
+    /// `left / right`.
+    #[inline]
+    pub fn divide(left: Approximate, right: Approximate) -> Result<Approximate, Undefined> {
+        if right.value() == 0.0 {
+            return Err(Undefined::DivisionByZero);
+        }
+        let quotient = finite(left.value() / right.value())?;
+        if quotient.value() == 0.0 && left.value() != 0.0 {
+            return Err(Undefined::TooSmall);
+        }
+
+        Ok(quotient)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Approximate;
 
     #[test]
     fn every_signature_has_one_type_per_role() {
@@ -416,6 +525,17 @@ mod tests {
     fn every_key_completes_tuples_the_relation_contains() {
         let integers = [-7, -2, -1, 0, 1, 2, 3, 7, i64::MAX, i64::MIN];
         let texts = ["", "a", "ab", "b"];
+        let approximates = [
+            -2.5,
+            -1.0,
+            0.0,
+            0.1,
+            0.2,
+            0.30000000000000004,
+            1.0,
+            1.5,
+            1e308,
+        ];
 
         for operator in Operator::ALL {
             for signature in operator.signatures() {
@@ -424,6 +544,10 @@ mod tests {
                         Type::Boolean => vec![Value::Boolean(false), Value::Boolean(true)],
                         Type::Integer => integers.iter().map(|&i| Value::Integer(i)).collect(),
                         Type::Text => texts.iter().map(|&t| Value::from(t)).collect(),
+                        Type::Approximate => approximates
+                            .iter()
+                            .map(|&a| Value::from(Approximate::new(a).unwrap()))
+                            .collect(),
                     }
                 };
 
@@ -446,7 +570,7 @@ mod tests {
                     .iter()
                     .filter(|t| operator.contains(&t.iter().collect::<Vec<_>>()))
                 {
-                    for key in operator.keys() {
+                    for key in operator.keys(signature) {
                         let known: Vec<&Value> = key.iter().map(|&role| &tuple[role]).collect();
                         let mut out = Vec::new();
                         assert!(
@@ -461,6 +585,29 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn approximate_arithmetic_is_postgresqls() {
+        use approximate::*;
+        let a = |value: f64| Approximate::new(value).unwrap();
+        assert_eq!(plus(a(0.1), a(0.2)), Ok(a(0.30000000000000004)));
+        assert_eq!(plus(a(f64::MAX), a(f64::MAX)), Err(Undefined::TooLarge));
+        assert_eq!(times(a(1e-200), a(1e-200)), Err(Undefined::TooSmall));
+        assert_eq!(divide(a(1.0), a(0.0)), Err(Undefined::DivisionByZero));
+        assert_eq!(divide(a(1e-300), a(1e300)), Err(Undefined::TooSmall));
+        assert_eq!(divide(a(0.0), a(5.0)), Ok(a(0.0)));
+
+        // Results are never negative zero.
+        let zeros = [
+            Ok(negate(a(0.0))),
+            times(a(0.0), a(-1.0)),
+            minus(a(-1.0), a(-1.0)),
+            divide(a(0.0), a(-2.0)),
+        ];
+        for zero in zeros {
+            assert!(zero.unwrap().value().is_sign_positive());
         }
     }
 

@@ -2,9 +2,9 @@
 //!
 //! The compiler turns a program into Rust that calls into this crate: for the operators the
 //! prelude declares without a body, and to start the program, handing it what the prelude's
-//! `program` declaration says the runtime supplies (see [`run`]). The
-//! values a program works with are the relational engine's own (see [`Text`]), so they move
-//! between a program and its relations without being converted.
+//! `program` declaration says the runtime supplies (see [`run`]). The values a program works
+//! with are the relational engine's own (see [`Text`] and [`Approximate`]), so they move between
+//! a program and its relations without being converted.
 //!
 //! A parameter the prelude declares as `const` is taken by reference, since the operator never
 //! changes it: a call passes what it already has, and a literal costs nothing.
@@ -17,7 +17,7 @@ use std::process::{self, ExitCode};
 
 use detour_algebra::{Undefined, operators};
 
-pub use detour_algebra::Text;
+pub use detour_algebra::{Approximate, Text};
 
 /// What the runtime supplies to a program: one field for each attribute of the heading of the
 /// prelude's `program` declaration. A program's own `program` takes whichever of them it asks
@@ -72,37 +72,37 @@ pub fn writeln(line: &Text) {
 /// Integer `+`.
 #[inline]
 pub fn add(left: i64, right: i64) -> i64 {
-    defined(operators::plus(left, right))
+    defined(operators::plus(left, right), "an Integer")
 }
 
 /// Integer `-`, with two operands.
 #[inline]
 pub fn subtract(left: i64, right: i64) -> i64 {
-    defined(operators::minus(left, right))
+    defined(operators::minus(left, right), "an Integer")
 }
 
 /// Integer `-`, with one operand.
 #[inline]
 pub fn negate(operand: i64) -> i64 {
-    defined(operators::negate(operand))
+    defined(operators::negate(operand), "an Integer")
 }
 
 /// Integer `*`.
 #[inline]
 pub fn multiply(left: i64, right: i64) -> i64 {
-    defined(operators::times(left, right))
+    defined(operators::times(left, right), "an Integer")
 }
 
 /// Integer `div`.
 #[inline]
 pub fn divide(left: i64, right: i64) -> i64 {
-    defined(operators::divide(left, right))
+    defined(operators::divide(left, right), "an Integer")
 }
 
 /// Integer `mod`.
 #[inline]
 pub fn modulo(left: i64, right: i64) -> i64 {
-    defined(operators::modulo(left, right))
+    defined(operators::modulo(left, right), "an Integer")
 }
 
 /// Text `||`.
@@ -111,12 +111,53 @@ pub fn concatenate(left: &Text, right: &Text) -> Text {
     operators::concatenate(left, right)
 }
 
-/// The result of an operation, or the error that halts the program if it has none.
+/// The operators on Approximates, which the engine defines as PostgreSQL does for `double
+/// precision` (see `detour_algebra::operators::approximate`).
+pub mod approximate {
+    use detour_algebra::Approximate;
+    use detour_algebra::operators::approximate;
+
+    use super::defined;
+
+    /// Approximate `+`.
+    #[inline]
+    pub fn add(left: Approximate, right: Approximate) -> Approximate {
+        defined(approximate::plus(left, right), "an Approximate")
+    }
+
+    /// Approximate `-`, with two operands.
+    #[inline]
+    pub fn subtract(left: Approximate, right: Approximate) -> Approximate {
+        defined(approximate::minus(left, right), "an Approximate")
+    }
+
+    /// Approximate `-`, with one operand.
+    #[inline]
+    pub fn negate(operand: Approximate) -> Approximate {
+        approximate::negate(operand)
+    }
+
+    /// Approximate `*`.
+    #[inline]
+    pub fn multiply(left: Approximate, right: Approximate) -> Approximate {
+        defined(approximate::times(left, right), "an Approximate")
+    }
+
+    /// Approximate `/`.
+    #[inline]
+    pub fn divide(left: Approximate, right: Approximate) -> Approximate {
+        defined(approximate::divide(left, right), "an Approximate")
+    }
+}
+
+/// The result of an operation whose results are `kind`, such as "an Integer", or the error that
+/// halts the program if it has none.
 #[inline]
-fn defined<T>(result: Result<T, Undefined>) -> T {
+fn defined<T>(result: Result<T, Undefined>, kind: &str) -> T {
     match result {
         Ok(value) => value,
-        Err(Undefined::TooLarge) => fail("the result is too large for an Integer"),
+        Err(Undefined::TooLarge) => fail(&format!("the result is too large for {kind}")),
+        Err(Undefined::TooSmall) => fail(&format!("the result is too close to zero for {kind}")),
         Err(Undefined::DivisionByZero) => fail("division by zero"),
     }
 }

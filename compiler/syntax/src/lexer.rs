@@ -30,6 +30,9 @@ pub enum TokenKind {
     /// apart.
     Word,
     Integer,
+    /// A number with a fraction and no exponent, such as `3.0`: a Rational.
+    Rational,
+    /// A number with an exponent, such as `3e0` or `1.5e-3`: an Approximate.
     Approximate,
     /// A text literal, including its quotes.
     Text,
@@ -92,17 +95,21 @@ pub fn lex(src: &str) -> Vec<Token> {
             pos += len_while(rest, is_xid_continue);
             TokenKind::Word
         } else if c.is_ascii_digit() {
-            // A point makes a rational only if a digit follows it. Otherwise the point is a
-            // separate token, as in `3.x`.
+            // A point is part of the number only if a digit follows it, and so is an exponent:
+            // otherwise the point or the `e` starts a token of its own, as in `3.x` or `3e`.
             pos += len_while(rest, |c| c.is_ascii_digit());
             let fraction = src[pos..]
                 .strip_prefix('.')
                 .map_or(0, |after| len_while(after, |c| c.is_ascii_digit()));
             if fraction > 0 {
                 pos += 1 + fraction;
-                TokenKind::Approximate
-            } else {
-                TokenKind::Integer
+            }
+            let exponent = exponent_len(&src[pos..]);
+            pos += exponent;
+            match (fraction > 0, exponent > 0) {
+                (_, true) => TokenKind::Approximate,
+                (true, false) => TokenKind::Rational,
+                (false, false) => TokenKind::Integer,
             }
         } else if c == '"' {
             let (len, closed) = text_len(rest);
@@ -132,6 +139,21 @@ pub fn lex(src: &str) -> Vec<Token> {
 /// The length in bytes of the start of `s` whose characters all satisfy `pred`.
 fn len_while(s: &str, pred: impl Fn(char) -> bool) -> usize {
     s.find(|c| !pred(c)).unwrap_or(s.len())
+}
+
+/// The length of the exponent at the start of `rest`, such as `e3` or `E-12`, or 0 if there is
+/// none: an `e` or `E`, an optional sign, and at least one digit.
+fn exponent_len(rest: &str) -> usize {
+    let Some(after) = rest.strip_prefix(['e', 'E']) else {
+        return 0;
+    };
+    let signed = after.strip_prefix(['+', '-']).unwrap_or(after);
+    let digits = len_while(signed, |c| c.is_ascii_digit());
+    if digits == 0 {
+        return 0;
+    }
+
+    rest.len() - signed.len() + digits
 }
 
 /// The length of the block comment at the start of `rest`, and whether it is closed.
@@ -219,8 +241,22 @@ mod tests {
 
     #[test]
     fn rationals_need_digits_after_the_point() {
-        assert_eq!(kinds("3.0"), [(Approximate, "3.0")]);
+        assert_eq!(kinds("3.0"), [(Rational, "3.0")]);
         assert_eq!(kinds("3.x"), [(Integer, "3"), (Symbol, "."), (Word, "x")]);
+    }
+
+    #[test]
+    fn approximates_have_an_exponent() {
+        assert_eq!(kinds("3e0"), [(Approximate, "3e0")]);
+        assert_eq!(kinds("1.5E-3"), [(Approximate, "1.5E-3")]);
+        assert_eq!(kinds("2e+10"), [(Approximate, "2e+10")]);
+
+        // Without digits, the `e` is a name, and the sign an operator.
+        assert_eq!(kinds("3e"), [(Integer, "3"), (Word, "e")]);
+        assert_eq!(
+            kinds("3e-x"),
+            [(Integer, "3"), (Word, "e"), (Symbol, "-"), (Word, "x")]
+        );
     }
 
     #[test]

@@ -8,11 +8,13 @@
 --
 -- The prelude grows with the language: it holds only what the examples so far need.
 
--- The types of the literals: `3` is an Integer and `"three"` a Text. Boolean is the type of
--- every condition.
+-- The types of the literals: `3` is an Integer, `3e0` an Approximate, and `"three"` a Text.
+-- Boolean is the type of every condition. An Approximate is a binary floating-point number,
+-- which is always finite, and never negative zero.
 type Boolean;
 type Integer;
 type Text;
+type Approximate;
 
 -- Writes `line` to standard output, followed by a line break.
 procedure writeln{line: Text};

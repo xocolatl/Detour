@@ -29,7 +29,7 @@
     whitespace and comments, the next token is the longest one that can begin there:</p>
 
     <grammar>
-      <production name="token"><nt>name</nt> | <nt>integer-literal</nt> | <nt>text-literal</nt> | <nt>symbol</nt></production>
+      <production name="token"><nt>name</nt> | <nt>integer-literal</nt> | <nt>approximate-literal</nt> | <nt>text-literal</nt> | <nt>symbol</nt></production>
     </grammar>
 
     <p><term>Whitespace</term> is any character with Unicode's White_Space property, such as a
@@ -163,6 +163,38 @@ procedure type{out: Text} [
       Integer; a larger one is an error. The exception is the operand of a unary minus (see
       <ref to="integer-operations"/>), which may be 9223372036854775808, so that the smallest
       Integer can be written as <code>-9223372036854775808</code>.</p>
+    </section>
+
+    <section id="approximate-literals">
+      <title>Approximate literals</title>
+
+      <grammar>
+        <production name="approximate-literal"><nt>digit</nt>+ ( <t>.</t> <nt>digit</nt>+ )? <nt>exponent</nt></production>
+        <production name="exponent">( <t>e</t> | <t>E</t> ) ( <t>+</t> | <t>-</t> )? <nt>digit</nt>+</production>
+      </grammar>
+
+      <p>An approximate literal denotes the Approximate (see <ref to="approximate-operations"/>)
+      nearest to the decimal number it writes: its digits, times ten to the power of its
+      exponent. A number exactly halfway between two Approximates denotes the one whose last
+      binary digit is zero. The literal has no sign, and it always has an exponent, even if it
+      is <code>e0</code>, which is what makes it an Approximate rather than an Integer.</p>
+
+      <p>A literal whose nearest Approximate would be larger than the largest,
+      1.7976931348623157e308, is an error, and so is one that isn't zero but is too close to
+      zero to be anything but zero: smaller than about 5e-324, the smallest positive
+      Approximate. A literal that is zero, such as <code>0e0</code>, denotes zero.</p>
+
+      <example>
+1e3          -- one thousand
+1.5E-3       -- three two-thousandths, or as near as an Approximate comes
+2e+10        -- twenty billion
+      </example>
+
+      <note>
+        <p>An exponent needs at least one digit, so <code>2e</code> is the Integer
+        <code>2</code> followed by the name <code>e</code>, and <code>2e-x</code> subtracts
+        <code>x</code> from <code>e</code>.</p>
+      </note>
     </section>
 
     <section id="boolean-literals">

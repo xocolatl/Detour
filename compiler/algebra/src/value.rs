@@ -1,7 +1,7 @@
 //! Scalar types and values.
 //!
-//! Only a few built-in types exist so far. User-defined types with possreps, `Approximate`,
-//! and relation- or tuple-valued attributes will come later. Values of different types are never
+//! Only a few built-in types exist so far. User-defined types with possreps, and relation- or
+//! tuple-valued attributes, will come later. Values of different types are never
 //! compared with each other, because every attribute has a single type; the derived ordering
 //! across variants exists only so that tuples can be sorted.
 //!
@@ -21,6 +21,7 @@ pub enum Type {
     Boolean,
     Integer,
     Text,
+    Approximate,
 }
 
 impl Type {
@@ -28,7 +29,7 @@ impl Type {
     pub fn values(self) -> Option<Vec<Value>> {
         match self {
             Type::Boolean => Some(vec![Value::Boolean(false), Value::Boolean(true)]),
-            Type::Integer | Type::Text => None,
+            Type::Integer | Type::Text | Type::Approximate => None,
         }
     }
 }
@@ -39,6 +40,7 @@ impl fmt::Display for Type {
             Type::Boolean => "Boolean",
             Type::Integer => "Integer",
             Type::Text => "Text",
+            Type::Approximate => "Approximate",
         })
     }
 }
@@ -49,6 +51,7 @@ pub enum Value {
     Boolean(bool),
     Integer(i64),
     Text(Text),
+    Approximate(Approximate),
 }
 
 impl Value {
@@ -57,6 +60,7 @@ impl Value {
             Value::Boolean(_) => Type::Boolean,
             Value::Integer(_) => Type::Integer,
             Value::Text(_) => Type::Text,
+            Value::Approximate(_) => Type::Approximate,
         }
     }
 }
@@ -70,6 +74,12 @@ impl From<bool> for Value {
 impl From<i64> for Value {
     fn from(i: i64) -> Self {
         Value::Integer(i)
+    }
+}
+
+impl From<Approximate> for Value {
+    fn from(approximate: Approximate) -> Self {
+        Value::Approximate(approximate)
     }
 }
 
@@ -97,7 +107,78 @@ impl fmt::Display for Value {
             Value::Boolean(b) => write!(f, "{b}"),
             Value::Integer(i) => write!(f, "{i}"),
             Value::Text(text) => write!(f, "{text:?}"),
+            Value::Approximate(approximate) => write!(f, "{approximate}"),
         }
+    }
+}
+
+/// A value of type Approximate: a binary floating-point number, as IEEE 754 binary64 defines,
+/// that is finite and isn't negative zero.
+///
+/// The arithmetic on Approximates never makes an infinity or a NaN out of finite numbers, since
+/// a result too large is an error, and it turns negative zero into zero, which equals it but
+/// would print differently. So every Approximate is a number, equal values are the same value,
+/// and they compare in their numeric order, which makes them as fit as any value to be in a
+/// relation.
+#[derive(Clone, Copy, Debug)]
+pub struct Approximate(f64);
+
+impl Approximate {
+    /// The Approximate that `value` is, if it is finite. Negative zero is zero.
+    pub fn new(value: f64) -> Option<Approximate> {
+        if !value.is_finite() {
+            return None;
+        }
+
+        // `-0.0 == 0.0`, so this turns negative zero into zero and leaves every other value.
+        Some(Approximate(if value == 0.0 { 0.0 } else { value }))
+    }
+
+    /// The Approximate that a literal in a program is, which the compiler has checked is
+    /// finite. Negative zero is zero.
+    pub const fn literal(value: f64) -> Approximate {
+        assert!(value.is_finite(), "an Approximate literal must be finite");
+        Approximate(if value == 0.0 { 0.0 } else { value })
+    }
+
+    pub fn value(self) -> f64 {
+        self.0
+    }
+}
+
+// Without NaN or negative zero, two Approximates are equal exactly when their bits are, and
+// IEEE 754's total order is the numeric order.
+impl PartialEq for Approximate {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for Approximate {}
+
+impl PartialOrd for Approximate {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Approximate {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl Hash for Approximate {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.to_bits().hash(state);
+    }
+}
+
+/// As a Detour literal, which always has an exponent, with the fewest digits that read back as
+/// the same number.
+impl fmt::Display for Approximate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:e}", self.0)
     }
 }
 
@@ -199,6 +280,21 @@ mod tests {
 
     /// Every tuple holds one `Value` per attribute, so a larger `Value` costs memory and sorting
     /// time everywhere. Text's two forms fit in the space its reference count already needed.
+    #[test]
+    fn approximates_are_finite_numbers_without_negative_zero() {
+        assert_eq!(Approximate::new(f64::INFINITY), None);
+        assert_eq!(Approximate::new(f64::NAN), None);
+        let zero = Approximate::new(-0.0).unwrap();
+        assert_eq!(zero, Approximate::new(0.0).unwrap());
+        assert_eq!(zero.to_string(), "0e0");
+        assert!(Approximate::new(-1.5).unwrap() < Approximate::new(0.25).unwrap());
+        assert_eq!(Approximate::new(1500.0).unwrap().to_string(), "1.5e3");
+        assert_eq!(
+            Approximate::new(0.1 + 0.2).unwrap().to_string(),
+            "3.0000000000000004e-1"
+        );
+    }
+
     #[test]
     fn values_stay_small() {
         assert_eq!(std::mem::size_of::<Value>(), 24);

@@ -16,17 +16,17 @@
     <production name="comparison-operator"><t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t></production>
     <production name="concatenation"><nt>sum</nt> ( <t>||</t> <nt>sum</nt> )*</production>
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
-    <production name="product"><nt>factor</nt> ( ( <t>*</t> | <t>div</t> | <t>mod</t> ) <nt>factor</nt> )*</production>
+    <production name="product"><nt>factor</nt> ( ( <t>*</t> | <t>/</t> | <t>div</t> | <t>mod</t> ) <nt>factor</nt> )*</production>
     <production name="factor">( <t>+</t> | <t>-</t> ) <nt>factor</nt> | <nt>primary</nt></production>
-    <production name="primary"><nt>integer-literal</nt> | <nt>text-literal</nt> | <nt>boolean-literal</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
+    <production name="primary"><nt>integer-literal</nt> | <nt>approximate-literal</nt> | <nt>text-literal</nt> | <nt>boolean-literal</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
   </grammar>
 
   <p>A name denotes the value of the variable or constant it names. Parentheses group an
   expression and don't change its value.</p>
 
   <p>The grammar gives the operators their precedence. From the tightest to the loosest, they
-  are unary <code>+</code> and <code>-</code>; then <code>*</code>, <code>div</code>, and
-  <code>mod</code>; then binary <code>+</code> and <code>-</code>; then <code>||</code>; then
+  are unary <code>+</code> and <code>-</code>; then <code>*</code>, <code>/</code>,
+  <code>div</code>, and <code>mod</code>; then binary <code>+</code> and <code>-</code>; then <code>||</code>; then
   the comparisons; then <code>not</code>; then <code>and</code>; then <code>or</code>; then
   <code>implies</code>. Binary operators of the same precedence group to the left, except the
   comparisons and <code>implies</code>, which don't group at all: neither can be an operand of
@@ -50,6 +50,11 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
   except that <code>and</code> and <code>or</code> evaluate their right operand only if the
   left one doesn't decide the result (see <ref to="boolean-operations"/>). Each operand must
   have a type its operator takes; an operand of any other type is an error.</p>
+
+  <p>Some operators take operands of more than one type: <code>+</code>, for one, adds two
+  Integers or two Approximates. Their operands must be of one of those together, and the
+  operation's result is of that one's result type. A value is never converted to another type
+  to fit an operator, so <code>1 + 2e0</code> is an error.</p>
 
   <section id="integer-operations">
     <title>Operations on Integers</title>
@@ -87,6 +92,48 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
     zero.</p>
   </section>
 
+  <section id="approximate-operations">
+    <title>Operations on Approximates</title>
+
+    <p>Approximate is the type of the binary floating-point numbers that IEEE 754's binary64
+    format represents, except for its infinities, its NaNs, and its negative zero: every
+    Approximate is a finite number, and zero has only one form. Its operators take Approximate
+    operands and produce an Approximate, the exact result rounded to the nearest Approximate,
+    with a result exactly halfway between two going to the one whose last binary digit is
+    zero:</p>
+
+    <table>
+      <head>
+        <cell>Operation</cell>
+        <cell>Result</cell>
+      </head>
+      <row><cell><code>+</code><var>a</var></cell><cell><var>a</var></cell></row>
+      <row><cell><code>-</code><var>a</var></cell><cell>the negation of <var>a</var></cell></row>
+      <row><cell><var>a</var> <code>+</code> <var>b</var></cell><cell>the sum</cell></row>
+      <row><cell><var>a</var> <code>-</code> <var>b</var></cell><cell>the difference</cell></row>
+      <row><cell><var>a</var> <code>*</code> <var>b</var></cell><cell>the product</cell></row>
+      <row><cell><var>a</var> <code>/</code> <var>b</var></cell><cell>the quotient</cell></row>
+    </table>
+
+    <p>An operation whose rounded result would be too large to be finite is an error, which
+    ends the program. So is a <code>/</code> whose right operand is zero, and a <code>*</code>
+    or <code>/</code> whose operands aren't zero, but whose rounded result is. A result that
+    would be negative zero is zero. No operation therefore produces anything but an
+    Approximate, and two Approximates are equal exactly when they are the same number.</p>
+
+    <example>
+7e0 / 2e0          -- 3.5e0
+0.1e0 + 0.2e0      -- 3.0000000000000004e-1, the Approximate nearest the exact sum
+-(1e0 - 1e0)       -- 0e0
+    </example>
+
+    <note>
+      <p>Most decimal fractions, such as one tenth, aren't binary fractions, so the literal
+      <code>0.1e0</code> denotes only the nearest Approximate, and every operation rounds.
+      That is why <code>0.1e0 + 0.2e0 = 3e-1</code> is <code>false</code>.</p>
+    </note>
+  </section>
+
   <section id="text-operations">
     <title>Operations on Texts</title>
 
@@ -109,9 +156,9 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
     <p>A comparison takes two operands of the same type, and produces <code>true</code> if it
     holds and <code>false</code> if it doesn't. <code>=</code> and <code>&lt;></code> take
     operands of any type, and compare them for being the same value. <code>&lt;</code>,
-    <code>&lt;=</code>, <code>></code>, and <code>>=</code> take Integers, which they compare by
-    number, or Texts, which they compare character by character, by code point, a shorter text
-    coming before any longer one that starts with it.</p>
+    <code>&lt;=</code>, <code>></code>, and <code>>=</code> take Integers or Approximates, which
+    they compare by number, or Texts, which they compare character by character, by code point,
+    a shorter text coming before any longer one that starts with it.</p>
 
     <example>
 1 &lt; 2              -- true

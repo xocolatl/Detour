@@ -204,6 +204,11 @@ pub enum Expression {
         value: String,
         span: Span,
     },
+    /// A number with an exponent, as written, such as `1.5e3`.
+    Approximate {
+        digits: String,
+        span: Span,
+    },
     /// `true` or `false`.
     Boolean {
         value: bool,
@@ -246,6 +251,7 @@ pub enum BinaryOperator {
     Multiply,
     Divide,
     Modulo,
+    Quotient,
     Concatenate,
     Equal,
     NotEqual,
@@ -276,12 +282,13 @@ impl UnaryOperator {
 }
 
 impl BinaryOperator {
-    pub const ALL: [BinaryOperator; 15] = [
+    pub const ALL: [BinaryOperator; 16] = [
         BinaryOperator::Add,
         BinaryOperator::Subtract,
         BinaryOperator::Multiply,
         BinaryOperator::Divide,
         BinaryOperator::Modulo,
+        BinaryOperator::Quotient,
         BinaryOperator::Concatenate,
         BinaryOperator::Equal,
         BinaryOperator::NotEqual,
@@ -302,6 +309,7 @@ impl BinaryOperator {
             BinaryOperator::Multiply => "*",
             BinaryOperator::Divide => "div",
             BinaryOperator::Modulo => "mod",
+            BinaryOperator::Quotient => "/",
             BinaryOperator::Concatenate => "||",
             BinaryOperator::Equal => "=",
             BinaryOperator::NotEqual => "<>",
@@ -321,6 +329,7 @@ impl Expression {
         match self {
             Expression::Integer { span, .. }
             | Expression::Text { span, .. }
+            | Expression::Approximate { span, .. }
             | Expression::Boolean { span, .. }
             | Expression::Unary { span, .. }
             | Expression::Binary { span, .. }

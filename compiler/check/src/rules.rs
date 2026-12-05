@@ -281,6 +281,26 @@ fn literals(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         )
     });
 
+    let too_close = f.approximate_underflows.and(&f.approximate_literals)?;
+    report(found, &too_close.and(&f.expression_spans)?, |row| {
+        format!(
+            "`{}` is too close to zero for an Approximate, whose smallest positive value is {:e}",
+            row.text("digits"),
+            f64::from_bits(1)
+        )
+    });
+    let too_large = f
+        .approximate_literals
+        .and_not(&f.approximate_values.project(&["expression"])?)?
+        .and_not(&f.approximate_underflows)?;
+    report(found, &too_large.and(&f.expression_spans)?, |row| {
+        format!(
+            "`{}` is too large for an Approximate, whose largest value is {:e}",
+            row.text("digits"),
+            f64::MAX
+        )
+    });
+
     Ok(())
 }
 
@@ -297,18 +317,14 @@ fn operations(
     found: &mut Vec<Diagnostic>,
 ) -> Result<(), Error> {
     let roles = &catalog.roles;
-    let overloaded = more_than_one(
-        &roles.project(&["operator", "arity", "signature"])?,
-        "signature",
-        &["operator", "arity"],
-    )?;
+    let overloaded = &catalog.overloaded;
     let operand_types = f
         .operands
         .and(&v.expression_types.rename("expression", "operand")?)?;
 
     let wrong_type = operand_types
         .and(&f.operations)?
-        .and(&roles.and_not(&overloaded)?.rename("type", "operand_type")?)?
+        .and(&roles.and_not(overloaded)?.rename("type", "operand_type")?)?
         .and_relconst(&Relconst::not_equal("type", "operand_type"))?
         .project(&["operand", "operator", "operand_type", "type"])?
         .rename("operand", "expression")?;
@@ -321,37 +337,37 @@ fn operations(
         )
     });
 
-    // The signatures each operand rules out, and the operations that every signature of their
-    // operator is ruled out for.
-    let ruled_out = operand_types
-        .and(&f.operations)?
-        .and(&roles.rename("type", "operand_type")?)?
-        .and_relconst(&Relconst::not_equal("type", "operand_type"))?
-        .project(&["expression", "signature"])?;
-    let overloaded_operations = f.operations.and(&overloaded)?;
-    let fitting = overloaded_operations
-        .and(&roles.project(&["operator", "arity", "signature"])?)?
-        .project(&["expression", "signature"])?
-        .and_not(&ruled_out)?;
-    let unfit = overloaded_operations.and_not(&fitting.project(&["expression"])?)?;
+    // The operations of overloaded operators whose operands fit none of the signatures.
+    let fits = fitting(f, catalog, &v.expression_types)?.project(&["expression"])?;
+    let unfit = f.operations.and(overloaded)?.and_not(&fits)?;
 
-    // Each is described by the types of its two operands.
+    // Each is described by the types of its operands.
     let side = |role: &str, name: &str| -> Result<Relation, Error> {
         operand_types
             .and(&constant("role", role))?
             .project(&["expression", "type"])?
             .rename("type", name)
     };
-    let described = unfit
+    let binary = unfit
         .and(&side("left", "left_type")?)?
         .and(&side("right", "right_type")?)?
         .and(&f.expression_spans)?;
-    report(found, &described, |row| {
+    report(found, &binary, |row| {
         format!(
             "`{}` doesn't take `{}` and `{}`",
             row.text("operator"),
             row.text("left_type"),
             row.text("right_type")
+        )
+    });
+    let unary = unfit
+        .and(&side("operand", "operand_type")?)?
+        .and(&f.expression_spans)?;
+    report(found, &unary, |row| {
+        format!(
+            "`{}` doesn't take `{}`",
+            row.text("operator"),
+            row.text("operand_type")
         )
     });
 
@@ -990,19 +1006,17 @@ impl Variables {
             .and(&visible)?
             .project(&["assignment", "declaration"])?;
 
-        // The types known without looking at variables: a literal's, and an operation's, which
-        // is its operator's result.
-        let mut values = f.literals.or(&f
-            .operations
-            .and(&catalog.results)?
-            .project(&["expression", "type"])?)?;
+        // The types known without looking at variables are the literals'. An operation's is the
+        // result of the signature its operands fit, which depends on their types.
+        let mut values = f.literals.clone();
 
         // A local variable declared without a type has its value's: the type of a literal or
         // an operation, or the type of the variable it is a copy of. That variable may be a
         // copy in turn, so the closure of the copies leads from each such variable to one whose
-        // type is known. An `if` expression has its branches' type when they agree, and its
-        // branches may be variables typed that way, or `if` expressions themselves, so types
-        // are worked out in rounds, until a round finds no more.
+        // type is known. An `if` expression has its branches' type when they agree, and an
+        // operation the result type of the signature its operands fit; both depend on the types
+        // of other expressions, which may be variables typed that way, so types are worked out
+        // in rounds, until a round finds no more.
         let untyped = f
             .locals
             .project(&["declaration"])?
@@ -1048,7 +1062,11 @@ impl Variables {
                 .and_relconst(&Relconst::equal("then_type", "otherwise_type"))?
                 .project(&["expression", "then_type"])?
                 .rename("then_type", "type")?;
-            let more = values.or(&conditional_types)?;
+            let more = values.or(&conditional_types)?.or(&operation_types(
+                f,
+                catalog,
+                &expression_types,
+            )?)?;
 
             if more == values {
                 return Ok(Variables {
@@ -1104,10 +1122,13 @@ struct Catalog {
     /// `{operator, arity, signature, role, type}`: the type of each operand role in each of
     /// each operator's signatures, which are numbered from 0.
     roles: Relation,
-    /// `{operator, arity, type}`: the type of each operator's result. A comparison's result is
-    /// whether its operands are in its relation, a Boolean. The others' is the type of their
-    /// `result` role, which is the same in every signature.
+    /// `{operator, arity, signature, type}`: the type of each operator's result in each of its
+    /// signatures. A comparison's result is whether its operands are in its relation, a
+    /// Boolean. The others' is the type of their `result` role.
     results: Relation,
+    /// `{operator, arity}`: the operators with more than one signature, whose operands pick one
+    /// by their types.
+    overloaded: Relation,
 }
 
 impl Catalog {
@@ -1123,7 +1144,12 @@ impl Catalog {
                 for (name, ty) in names.iter().zip(*signature) {
                     let ty = Value::from(ty.to_string());
                     if *name == "result" {
-                        results.push(vec![symbol.clone(), arity.into(), ty]);
+                        results.push(vec![
+                            symbol.clone(),
+                            arity.into(),
+                            (number as i64).into(),
+                            ty,
+                        ]);
                     } else {
                         roles.push(vec![
                             symbol.clone(),
@@ -1136,7 +1162,14 @@ impl Catalog {
                 }
             }
             if !names.contains(&"result") {
-                results.push(vec![symbol, arity.into(), Value::from("Boolean")]);
+                for number in 0..operator.signatures().len() {
+                    results.push(vec![
+                        symbol.clone(),
+                        arity.into(),
+                        (number as i64).into(),
+                        Value::from("Boolean"),
+                    ]);
+                }
             }
         }
 
@@ -1146,27 +1179,72 @@ impl Catalog {
                 .map(|&(name, ty)| Attribute::new(name, ty))
                 .collect()
         };
+        let roles = Relation::new(
+            attributes(&[
+                ("operator", Type::Text),
+                ("arity", Type::Integer),
+                ("signature", Type::Integer),
+                ("role", Type::Text),
+                ("type", Type::Text),
+            ]),
+            roles,
+        )?;
+        let overloaded = more_than_one(
+            &roles.project(&["operator", "arity", "signature"])?,
+            "signature",
+            &["operator", "arity"],
+        )?;
+
         Ok(Catalog {
-            roles: Relation::new(
-                attributes(&[
-                    ("operator", Type::Text),
-                    ("arity", Type::Integer),
-                    ("signature", Type::Integer),
-                    ("role", Type::Text),
-                    ("type", Type::Text),
-                ]),
-                roles,
-            )?,
+            roles,
+            overloaded,
             results: Relation::new(
                 attributes(&[
                     ("operator", Type::Text),
                     ("arity", Type::Integer),
+                    ("signature", Type::Integer),
                     ("type", Type::Text),
                 ]),
                 results,
             )?,
         })
     }
+}
+
+/// `{expression, signature}`: the signature each operation is of. An operator with one
+/// signature has only that one, whatever its operands, whose types are held to it one by one.
+/// For an overloaded operator, it is the signature its operands fit, as far as their types are
+/// known: one that matches at least one operand's type and is ruled out by none. The type of any
+/// one role determines a signature, so there is at most one.
+fn fitting(f: &Facts, catalog: &Catalog, types: &Relation) -> Result<Relation, Error> {
+    let sole = f
+        .operations
+        .and_not(&catalog.overloaded)?
+        .and(&catalog.roles)?
+        .project(&["expression", "signature"])?;
+
+    let tried = f
+        .operands
+        .and(&types.rename("expression", "operand")?)?
+        .and(&f.operations)?
+        .and(&catalog.roles.rename("type", "role_type")?)?;
+    let matched = tried
+        .and_relconst(&Relconst::equal("type", "role_type"))?
+        .project(&["expression", "signature"])?;
+    let ruled_out = tried
+        .and_relconst(&Relconst::not_equal("type", "role_type"))?
+        .project(&["expression", "signature"])?;
+
+    sole.or(&matched.and_not(&ruled_out)?)
+}
+
+/// `{expression, type}`: the type of each operation whose signature is known: that signature's
+/// result.
+fn operation_types(f: &Facts, catalog: &Catalog, types: &Relation) -> Result<Relation, Error> {
+    fitting(f, catalog, types)?
+        .and(&f.operations)?
+        .and(&catalog.results)?
+        .project(&["expression", "type"])
 }
 
 /// The attribute that holds the type of an `if` expression's branch `branch`.
@@ -1282,17 +1360,18 @@ mod tests {
     }
 
     #[test]
-    fn every_operator_has_one_result_type() {
-        let results = Catalog::new().unwrap().results;
-        let mut seen = operators(&results);
-        let all = seen.len();
-        seen.sort();
-        seen.dedup();
-        assert_eq!(
-            seen.len(),
-            all,
-            "an operator with more than one result type"
-        );
+    fn every_signature_has_a_result_type() {
+        let catalog = Catalog::new().unwrap();
+        let signatures = catalog
+            .roles
+            .project(&["operator", "arity", "signature"])
+            .unwrap();
+        let results = catalog
+            .results
+            .project(&["operator", "arity", "signature"])
+            .unwrap();
+        assert_eq!(signatures, results);
+        assert_eq!(operators(&catalog.results).len(), results.cardinality());
     }
 
     /// The facts give operands the roles `left` and `right`, or `operand`, which must be the

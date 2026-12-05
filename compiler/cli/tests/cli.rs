@@ -166,6 +166,61 @@ fn integer_operations_round_down_and_overflow_halts() {
 }
 
 #[test]
+fn approximates_are_floating_point_numbers() {
+    // Each comparison that holds adds its bit: 0.1 + 0.2 isn't 0.3 in binary floating point,
+    // but just above it; negative zero is zero; and halving 1 ten times passes 1e-3.
+    let file = program(
+        "approximates.detour",
+        r#"program {var exit_code: Integer} [
+    var sum := 0.1e0 + 0.2e0;
+    if sum = 3e-1 then [ exit_code := exit_code + 1; ];
+    if sum > 3e-1 then [ exit_code := exit_code + 2; ];
+    if -0e0 = 0e0 then [ exit_code := exit_code + 4; ];
+    if 7e0 / 2e0 = 3.5e0 then [ exit_code := exit_code + 8; ];
+    var x := 1e0;
+    var halvings := 0;
+    while x >= 1e-3 loop [
+        x := x / 2e0;
+        halvings := halvings + 1;
+    ];
+    exit_code := exit_code + halvings * 16;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(
+        output.status.code(),
+        Some(14 + 10 * 16),
+        "{}",
+        stderr(&output)
+    );
+
+    // A result too large, or a nonzero one too close to zero, halts the program, as does a
+    // division by zero, as in PostgreSQL.
+    for (name, expression, message) in [
+        (
+            "overflow",
+            "1e308 * 10e0",
+            "the result is too large for an Approximate",
+        ),
+        (
+            "underflow",
+            "1e-200 * 1e-200",
+            "the result is too close to zero for an Approximate",
+        ),
+        ("division", "1e0 / 0e0", "division by zero"),
+    ] {
+        let file = program(
+            &format!("approximate-{name}.detour"),
+            &format!("program {{}} [ var a := {expression}; ];\n"),
+        );
+        let output = detour(&["run", "--release", &file]);
+        assert_eq!(output.status.code(), Some(1), "{expression}");
+        assert_eq!(stderr(&output), format!("error: {message}\n"));
+    }
+}
+
+#[test]
 fn and_and_or_evaluate_their_right_operand_only_when_needed() {
     // Neither division happens, since the left operands decide.
     let file = program(

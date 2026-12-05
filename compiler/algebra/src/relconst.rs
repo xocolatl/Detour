@@ -170,7 +170,7 @@ pub fn and_relconst(r: &Relation, c: &Relconst) -> Result<Relation, Error> {
 
     let key = c
         .operator
-        .keys()
+        .keys(types)
         .iter()
         .find(|key| key.iter().all(|&role| positions[role].is_some()));
     let body = match key {

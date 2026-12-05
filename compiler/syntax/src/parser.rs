@@ -122,7 +122,7 @@ impl<'s> Parser<'s> {
                     parser.error(span, message);
                     continue;
                 }
-                TokenKind::Integer | TokenKind::Approximate => {
+                TokenKind::Integer | TokenKind::Rational | TokenKind::Approximate => {
                     parser.mark(&span, Highlight::Number)
                 }
                 TokenKind::Text => parser.mark(&span, Highlight::String),
@@ -444,6 +444,7 @@ impl<'s> Parser<'s> {
             Some(TokenKind::Word) => true,
             Some(
                 TokenKind::Integer
+                | TokenKind::Rational
                 | TokenKind::Approximate
                 | TokenKind::Text
                 | TokenKind::UnterminatedText,
@@ -874,6 +875,7 @@ impl<'s> Parser<'s> {
             Some(token) => match token.kind {
                 TokenKind::Word
                 | TokenKind::Integer
+                | TokenKind::Rational
                 | TokenKind::Approximate
                 | TokenKind::Text
                 | TokenKind::UnterminatedText => true,
@@ -928,6 +930,7 @@ impl<'s> Parser<'s> {
         &[BinaryOperator::Add, BinaryOperator::Subtract],
         &[
             BinaryOperator::Multiply,
+            BinaryOperator::Quotient,
             BinaryOperator::Divide,
             BinaryOperator::Modulo,
         ],
@@ -1018,7 +1021,12 @@ impl<'s> Parser<'s> {
                 Some(Expression::Text { value, span })
             }
             TokenKind::Approximate => {
-                self.unsupported(span, "approximate numbers");
+                self.bump();
+                let digits = self.src[span.clone()].to_owned();
+                Some(Expression::Approximate { digits, span })
+            }
+            TokenKind::Rational => {
+                self.unsupported(span, "rational numbers");
                 None
             }
             // A name followed by `{` is a function call or a selector, such as `to_text{r}` or
@@ -1447,7 +1455,9 @@ mod tests {
     fn grouped(src: &str) -> String {
         fn show(expression: &Expression) -> String {
             match expression {
-                Expression::Integer { digits, .. } => digits.clone(),
+                Expression::Integer { digits, .. } | Expression::Approximate { digits, .. } => {
+                    digits.clone()
+                }
                 Expression::Text { value, .. } => format!("{value:?}"),
                 Expression::Boolean { value, .. } => value.to_string(),
                 Expression::Name(name) => name.text.clone(),
@@ -1497,6 +1507,7 @@ mod tests {
         assert_eq!(grouped("(1 + 2) * 3"), "((1 + 2) * 3)");
         assert_eq!(grouped("10 - 4 - 3"), "((10 - 4) - 3)");
         assert_eq!(grouped("a div b mod c"), "((a div b) mod c)");
+        assert_eq!(grouped("a / b * 2.5e0"), "((a / b) * 2.5e0)");
         assert_eq!(grouped("-a * -b"), "((-a) * (-b))");
         assert_eq!(grouped("- - +a"), "(-(-(+a)))");
         assert_eq!(
@@ -1978,7 +1989,7 @@ mod tests {
         );
         assert_eq!(
             problems("procedure p{} [ call q{3.0}; ];"),
-            [problem("approximate numbers aren't supported yet", "3.0")]
+            [problem("rational numbers aren't supported yet", "3.0")]
         );
         assert_eq!(
             problems("procedure p{} [ call writeln{to_text{r}}; ];"),

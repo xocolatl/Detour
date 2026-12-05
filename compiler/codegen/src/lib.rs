@@ -585,7 +585,10 @@ impl<'c> Generator<'c> {
     fn value(&self, scope: &Scope, value: &Expression, ty: &str) -> Result<String, InternalError> {
         let name = match value {
             Expression::Name(name) => name,
-            Expression::Integer { .. } | Expression::Text { .. } | Expression::Boolean { .. } => {
+            Expression::Integer { .. }
+            | Expression::Approximate { .. }
+            | Expression::Text { .. }
+            | Expression::Boolean { .. } => {
                 return literal(value);
             }
             Expression::Unary { .. } | Expression::Binary { .. } => {
@@ -637,14 +640,18 @@ impl<'c> Generator<'c> {
                     (Held::Owned, false) => format!("&{variable}"),
                 })
             }
-            Expression::Integer { .. } | Expression::Text { .. } | Expression::Boolean { .. }
+            Expression::Integer { .. }
+            | Expression::Approximate { .. }
+            | Expression::Text { .. }
+            | Expression::Boolean { .. }
                 if is_copy(ty) =>
             {
                 literal(value)
             }
-            Expression::Integer { .. } | Expression::Text { .. } | Expression::Boolean { .. } => {
-                Ok(format!("&{}", literal(value)?))
-            }
+            Expression::Integer { .. }
+            | Expression::Approximate { .. }
+            | Expression::Text { .. }
+            | Expression::Boolean { .. } => Ok(format!("&{}", literal(value)?)),
             Expression::Unary { .. } | Expression::Binary { .. } if is_copy(ty) => {
                 self.operation(scope, value)
             }
@@ -711,15 +718,22 @@ impl<'c> Generator<'c> {
                 operator: UnaryOperator::Plus,
                 operand,
                 ..
-            } => self.argument(scope, operand, "Integer"),
+            } => self.argument(scope, operand, &self.result_type(operation)?),
             Expression::Unary {
                 operator: UnaryOperator::Minus,
                 operand,
                 ..
-            } => Ok(format!(
-                "::detour_runtime::negate({})",
-                self.argument(scope, operand, "Integer")?
-            )),
+            } => {
+                let ty = self.result_type(operation)?;
+                let function = match ty.as_str() {
+                    "Approximate" => "::detour_runtime::approximate::negate",
+                    _ => "::detour_runtime::negate",
+                };
+                Ok(format!(
+                    "{function}({})",
+                    self.argument(scope, operand, &ty)?
+                ))
+            }
             Expression::Unary {
                 operator: UnaryOperator::Not,
                 operand,
@@ -751,7 +765,7 @@ impl<'c> Generator<'c> {
                     ));
                 }
 
-                let (function, ty) = binary(*operator)?;
+                let (function, ty) = binary(*operator, &self.result_type(operation)?)?;
                 match function {
                     Binary::Function(function) => Ok(format!(
                         "{function}({}, {})",
@@ -766,6 +780,14 @@ impl<'c> Generator<'c> {
                 }
             }
             _ => internal("not an operation"),
+        }
+    }
+
+    /// The type of an operation's result, as the checker worked it out.
+    fn result_type(&self, operation: &Expression) -> Result<String, InternalError> {
+        match self.checked.expression_type(&operation.span()) {
+            Some(ty) => Ok(ty),
+            None => internal("an operation has no type"),
         }
     }
 
@@ -853,6 +875,13 @@ fn literal(literal: &Expression) -> Result<String, InternalError> {
             Ok(value) => Ok(format!("{value}_i64")),
             Err(_) => internal(format!("`{digits}` doesn't fit in an Integer")),
         },
+        Expression::Approximate { digits, .. } => match digits.parse::<f64>() {
+            // Written as Rust reads it back: the shortest digits that give the same number.
+            Ok(value) if value.is_finite() => Ok(format!(
+                "::detour_runtime::Approximate::literal({value:e}_f64)"
+            )),
+            _ => internal(format!("`{digits}` isn't a finite Approximate")),
+        },
         Expression::Boolean { value, .. } => Ok(value.to_string()),
         _ => internal("not a literal"),
     }
@@ -866,11 +895,28 @@ enum Binary {
     Infix(&'static str),
 }
 
-/// How a binary operator other than a comparison is written in Rust, and the Detour type of
-/// its operands.
-fn binary(operator: BinaryOperator) -> Result<(Binary, &'static str), InternalError> {
+/// How a binary operator other than a comparison is written in Rust, for an operation whose
+/// result is of type `result`, and the Detour type of its operands.
+fn binary(operator: BinaryOperator, result: &str) -> Result<(Binary, &'static str), InternalError> {
     let function = |name| Binary::Function(name);
+    let approximate = result == "Approximate";
     Ok(match operator {
+        BinaryOperator::Add if approximate => (
+            function("::detour_runtime::approximate::add"),
+            "Approximate",
+        ),
+        BinaryOperator::Subtract if approximate => (
+            function("::detour_runtime::approximate::subtract"),
+            "Approximate",
+        ),
+        BinaryOperator::Multiply if approximate => (
+            function("::detour_runtime::approximate::multiply"),
+            "Approximate",
+        ),
+        BinaryOperator::Quotient => (
+            function("::detour_runtime::approximate::divide"),
+            "Approximate",
+        ),
         BinaryOperator::Add => (function("::detour_runtime::add"), "Integer"),
         BinaryOperator::Subtract => (function("::detour_runtime::subtract"), "Integer"),
         BinaryOperator::Multiply => (function("::detour_runtime::multiply"), "Integer"),
@@ -916,13 +962,14 @@ fn rust_type(name: &str) -> Result<String, InternalError> {
         "Boolean" => Ok("::core::primitive::bool".to_owned()),
         "Integer" => Ok("::core::primitive::i64".to_owned()),
         "Text" => Ok("::detour_runtime::Text".to_owned()),
+        "Approximate" => Ok("::detour_runtime::Approximate".to_owned()),
         _ => internal(format!("no Rust type for `{name}`")),
     }
 }
 
 /// Whether values of a Detour type are cheap enough to copy that they are passed by value.
 fn is_copy(name: &str) -> bool {
-    matches!(name, "Boolean" | "Integer")
+    matches!(name, "Boolean" | "Integer" | "Approximate")
 }
 
 /// A Detour name as a Rust identifier.
@@ -1198,6 +1245,27 @@ mod program {
                 }
             }
         }"
+        ));
+    }
+
+    #[test]
+    fn approximates() {
+        let rust = generated(
+            "program {} [ var a := 1.50e3; var b := -a / 3e0 * +a; var c := a < 2e-1 - b; ];",
+        );
+        assert!(rust.contains(
+            "let mut a: ::detour_runtime::Approximate = \
+             ::detour_runtime::Approximate::literal(1.5e3_f64);"
+        ));
+        assert!(rust.contains(
+            "::detour_runtime::approximate::multiply(\
+             ::detour_runtime::approximate::divide(\
+             ::detour_runtime::approximate::negate(a), \
+             ::detour_runtime::Approximate::literal(3e0_f64)), a)"
+        ));
+        assert!(rust.contains(
+            "(a < ::detour_runtime::approximate::subtract(\
+             ::detour_runtime::Approximate::literal(2e-1_f64), b))"
         ));
     }
 

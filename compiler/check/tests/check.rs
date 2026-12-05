@@ -854,11 +854,13 @@ fn operators_take_operands_of_their_type() {
         Some("Text")
     );
 
+    // `+` and `-` take Integers or Approximates, so their operands must fit one of those
+    // together, as for `=`.
     assert_eq!(
         problems(&in_program(r#"var a := 1 + "x";"#)),
         [problem(
-            "`+` takes `Integer`, but this operand is `Text`",
-            "\"x\""
+            "`+` doesn't take `Integer` and `Text`",
+            "1 + \"x\""
         )]
     );
     assert_eq!(
@@ -870,9 +872,16 @@ fn operators_take_operands_of_their_type() {
     );
     assert_eq!(
         problems(&in_program(r#"var c := -"x";"#)),
+        [problem("`-` doesn't take `Text`", "-\"x\"")]
+    );
+
+    // An operator with one signature gives its result's type even when an operand is wrong,
+    // so that the mistake is reported once.
+    assert_eq!(
+        problems(&in_program(r#"var b := "x" || 1; var t: Text := b;"#)),
         [problem(
-            "`-` takes `Integer`, but this operand is `Text`",
-            "\"x\""
+            "`||` takes `Text`, but this operand is `Integer`",
+            "1"
         )]
     );
 
@@ -1265,5 +1274,76 @@ fn a_named_break_leaves_the_loop_it_names() {
     assert_eq!(
         found(check(&src), &src),
         [problem("`a` has no value yet here", "a")]
+    );
+}
+
+#[test]
+fn approximates_have_their_own_operators() {
+    // An operation's type follows its operands', through variables typed by their values.
+    let src = in_program(
+        "var a := 1.5e0 * 2e0; var b := a / 3e-1 - -a; var c := a < b; var d := 7 div 2;",
+    );
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    let local = |name: &str| checked.local_type(position(&src, name, 0));
+    assert_eq!(local("a :=").as_deref(), Some("Approximate"));
+    assert_eq!(local("b :=").as_deref(), Some("Approximate"));
+    assert_eq!(local("c :=").as_deref(), Some("Boolean"));
+    assert_eq!(local("d :=").as_deref(), Some("Integer"));
+
+    // Integers and Approximates don't mix, and each has its own division.
+    assert_eq!(
+        problems(&in_program("var a := 1 + 2e0;")),
+        [problem(
+            "`+` doesn't take `Integer` and `Approximate`",
+            "1 + 2e0"
+        )]
+    );
+    assert_eq!(
+        problems(&in_program("var a := 1 / 2;")),
+        [
+            problem(
+                "`/` takes `Approximate`, but this operand is `Integer`",
+                "1"
+            ),
+            problem(
+                "`/` takes `Approximate`, but this operand is `Integer`",
+                "2"
+            ),
+        ]
+    );
+    assert_eq!(
+        problems(&in_program("var a := 1e0 mod 2;")),
+        [problem(
+            "`mod` takes `Integer`, but this operand is `Approximate`",
+            "1e0"
+        )]
+    );
+    assert_eq!(
+        problems(&in_program("var a: Integer := 1e0;")),
+        [problem(
+            "`a` takes `Integer`, but this value is `Approximate`",
+            "1e0"
+        )]
+    );
+}
+
+#[test]
+fn approximate_literals_must_be_in_range() {
+    // Zero, however it is written, and the smallest positive Approximate are in range.
+    assert_eq!(problems(&in_program("var a := 0e-999 + 4.9e-324;")), []);
+    assert_eq!(
+        problems(&in_program("var a := 1e309;")),
+        [problem(
+            "`1e309` is too large for an Approximate, whose largest value is 1.7976931348623157e308",
+            "1e309"
+        )]
+    );
+    assert_eq!(
+        problems(&in_program("var a := 1e-999;")),
+        [problem(
+            "`1e-999` is too close to zero for an Approximate, whose smallest positive value is 5e-324",
+            "1e-999"
+        )]
     );
 }
