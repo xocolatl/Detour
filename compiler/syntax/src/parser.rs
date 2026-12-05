@@ -3,7 +3,7 @@
 //! The parser is hand-written recursive descent over the lexer's tokens, with one function per
 //! construct. It covers only part of the language so far: type declarations without a
 //! definition, functions, procedures, the `program` declaration, and blocks of `call`
-//! statements and assignments. Valid Detour that it
+//! statements, assignments, and local variables. Valid Detour that it
 //! doesn't handle yet is reported as not supported yet, rather than as a mistake, so the
 //! diagnostics double as a list of what is still to do.
 //!
@@ -29,8 +29,8 @@
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
-    Argument, Assignment, Block, Call, Expression, File, Item, Mode, Name, Operator, OperatorKind,
-    Parameter, Program, Span, Statement, TypeDeclaration,
+    Argument, Assignment, Block, Call, Expression, File, Item, Local, Mode, Name, Operator,
+    OperatorKind, Parameter, Program, Span, Statement, TypeDeclaration,
 };
 use crate::highlight::Highlight;
 use crate::lexer::{Token, TokenKind, lex};
@@ -67,7 +67,7 @@ pub fn parse(src: &str) -> Parse {
 const DECLARATION_STARTS: [&str; 6] = ["type", "function", "procedure", "program", "var", "const"];
 
 /// Words that start statements the parser doesn't handle yet.
-const UNSUPPORTED_STATEMENTS: [&str; 4] = ["var", "if", "transaction", "return"];
+const UNSUPPORTED_STATEMENTS: [&str; 3] = ["if", "transaction", "return"];
 
 struct Parser<'s> {
     src: &'s str,
@@ -479,6 +479,7 @@ impl<'s> Parser<'s> {
 
         match word {
             Some("call") => self.call().map(Statement::Call),
+            Some("var") => self.local().map(Statement::Local),
             Some(word) if UNSUPPORTED_STATEMENTS.contains(&word) => {
                 let span = self.here();
                 self.unsupported(span, &format!("`{word}` statements"));
@@ -502,6 +503,37 @@ impl<'s> Parser<'s> {
             span: target.span.start..end,
             target,
             value,
+        })
+    }
+
+    /// `var name: Type;`, `var name: Type := value;`, or `var name := value;`
+    fn local(&mut self) -> Option<Local> {
+        let start = self.keyword().start;
+        let name = self.name("a variable name", Highlight::Variable)?;
+        let ty = if self.eat_symbol(":") {
+            Some(self.name("a type", Highlight::Type)?)
+        } else {
+            None
+        };
+        let value = if self.eat_symbol(":=") {
+            Some(self.expression()?)
+        } else {
+            None
+        };
+
+        // A variable with neither a type nor a value could have its type inferred from how it
+        // is used, which is valid Detour that isn't handled yet.
+        if ty.is_none() && value.is_none() && self.at_symbol(";") {
+            self.unsupported(name.span, "variables without a type or a value");
+            return None;
+        }
+        let end = self.expect_symbol(";")?.end;
+
+        Some(Local {
+            name,
+            ty,
+            value,
+            span: start..end,
         })
     }
 
@@ -887,7 +919,7 @@ mod tests {
             .iter()
             .map(|statement| match statement {
                 Statement::Assignment(a) => (a.target.text.as_str(), &a.value),
-                Statement::Call(_) => panic!("expected only assignments"),
+                _ => panic!("expected only assignments"),
             })
             .collect();
         assert!(matches!(
@@ -906,6 +938,49 @@ mod tests {
         assert_eq!(
             problems("procedure p{} [ x := ; ];"),
             [problem("expected an expression, found `;`", ";")]
+        );
+    }
+
+    #[test]
+    fn local_variables() {
+        let src = "procedure p{} [ var a: Integer; var b: Text := \"x\"; var c := a; var := 1; ];";
+        assert_eq!(problems(src), []);
+
+        let file = parse(src).file;
+        let statements = &operators(&file)[0].body.as_ref().unwrap().statements;
+        let locals: Vec<(&str, Option<&str>, bool)> = statements
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::Local(local) => Some((
+                    local.name.text.as_str(),
+                    local.ty.as_ref().map(|ty| ty.text.as_str()),
+                    local.value.is_some(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            locals,
+            [
+                ("a", Some("Integer"), false),
+                ("b", Some("Text"), true),
+                ("c", None, true),
+            ]
+        );
+
+        // `var :=` assigns to a variable called `var`.
+        assert!(matches!(&statements[3], Statement::Assignment(a) if a.target.text == "var"));
+
+        assert_eq!(
+            problems("procedure p{} [ var a; ];"),
+            [problem(
+                "variables without a type or a value aren't supported yet",
+                "a"
+            )]
+        );
+        assert_eq!(
+            problems("procedure p{} [ var a = 1; ];"),
+            [problem("expected `;`, found `=`", "=")]
         );
     }
 
@@ -947,7 +1022,7 @@ mod tests {
             .iter()
             .filter_map(|statement| match statement {
                 Statement::Call(call) => Some(call),
-                Statement::Assignment(_) => None,
+                _ => None,
             })
             .collect();
 
@@ -1155,7 +1230,7 @@ mod tests {
             .iter()
             .map(|statement| match statement {
                 Statement::Call(call) => call.procedure.text.as_str(),
-                Statement::Assignment(_) => "an assignment",
+                _ => "something else",
             })
             .collect();
         assert_eq!(called, ["q", "t"]);

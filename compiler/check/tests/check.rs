@@ -650,3 +650,147 @@ fn each_argument_of_a_resolved_call_knows_its_parameter() {
         None
     );
 }
+
+#[test]
+fn a_local_variable_is_in_scope_after_its_declaration() {
+    assert_eq!(
+        problems(&in_program(r#"var a: Text := "x"; call writeln{a};"#)),
+        []
+    );
+    assert_eq!(
+        problems(&in_program(r#"call writeln{a}; var a: Text := "x";"#)),
+        [problem("there is no `a` here", "a")]
+    );
+    assert_eq!(
+        problems(&in_program(r#"a := "x"; var a: Text;"#)),
+        [problem("there is no `a` here", "a")]
+    );
+
+    // Not even in the value it is declared with.
+    let src = in_program("var a: Integer := a;");
+    assert_eq!(
+        found(check(&src), &src),
+        [problem("there is no `a` here", "a")]
+    );
+    assert_eq!(
+        check(&src).diagnostics[0].span.start,
+        position(&src, ":= a", ":= ".len())
+    );
+}
+
+#[test]
+fn no_two_variables_in_a_routine_share_a_name() {
+    assert_eq!(
+        problems(&in_program(r#"var a: Text := "x"; var a: Text := "y";"#)),
+        [problem("there is already a variable named `a` here", "a")]
+    );
+    assert_eq!(
+        problems("program {var exit_code: Integer} [ var exit_code: Integer := 1; ];"),
+        [problem(
+            "there is already a variable named `exit_code` here",
+            "exit_code"
+        )]
+    );
+}
+
+#[test]
+fn a_local_variable_has_its_declared_type_or_that_of_its_value() {
+    assert_eq!(
+        problems(&in_program(r#"var a: Integer := "x";"#)),
+        [problem(
+            "`a` takes `Integer`, but this value is `Text`",
+            "\"x\""
+        )]
+    );
+    assert_eq!(
+        problems(&in_program("var a: Txt;")),
+        [problem("there is no type named `Txt`", "Txt")]
+    );
+
+    // A copy of a copy has the type of the original.
+    let src = in_program(r#"var a := "x"; var b := a; var c := b; call writeln{c};"#);
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(
+        checked.local_type(position(&src, "c :=", 0)).as_deref(),
+        Some("Text")
+    );
+
+    let src = "program {var exit_code: Integer} [ var code := exit_code; exit_code := code; ];";
+    let checked = check(src);
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(
+        checked.local_type(position(src, "code :=", 0)).as_deref(),
+        Some("Integer")
+    );
+
+    // An inferred type is held to like a declared one.
+    assert_eq!(
+        problems(&in_program("var a := 1; call writeln{a};")),
+        [problem(
+            "`line` takes `Text`, but this argument is `Integer`",
+            "a"
+        )]
+    );
+}
+
+#[test]
+fn a_local_variable_has_no_value_until_given_one() {
+    assert_eq!(
+        problems(&in_program("var a: Text; call writeln{a};")),
+        [problem("`a` has no value yet here", "a")]
+    );
+    assert_eq!(
+        problems_with_builtins(&in_program(
+            "var a: Text; call set{out x: a}; call writeln{a};"
+        )),
+        []
+    );
+    assert_eq!(
+        problems(&in_program(r#"var a: Text; a := "x"; call writeln{a};"#)),
+        []
+    );
+
+    // A local variable can be changed, so it can be passed to be changed.
+    let src = format!(
+        r#"{PROGRAM}procedure keep{{var t: Text}} [ ];
+procedure p{{}} [ var a: Text := "x"; call keep{{var a}}; ];"#
+    );
+    assert_eq!(problems(&src), []);
+}
+
+#[test]
+fn values_are_moved_when_nothing_needs_them_afterwards() {
+    let src = format!(
+        r#"{PROGRAM}procedure p{{line: Text, var v: Text, out t: Text}} [
+    var a: Text := line;
+    var b := a;
+    call writeln{{a}};
+    var c := b;
+    t := c;
+    var d := t;
+    t := d;
+    var e := v;
+    var f := t;
+];"#
+    );
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    let moved =
+        |declaration: &str| checked.moves(position(&src, declaration, declaration.len() - 1));
+
+    // A parameter that belongs to the caller is never moved from, and `a` is read again.
+    assert!(!moved(":= line"));
+    assert!(!moved("b := a"));
+    assert!(!moved("e := v"));
+
+    // `b` and `c` aren't read again, and nor is `d`.
+    assert!(moved("c := b"));
+    assert!(moved("t := c"));
+    assert!(moved("t := d"));
+
+    // An `out` parameter is returned at the end, so `t` is moved from only where it gets a new
+    // value afterwards.
+    assert!(moved("d := t"));
+    assert!(!moved("f := t"));
+}

@@ -7,7 +7,8 @@
 //! complement of the procedure names. Only turning violations into messages is plain Rust.
 //!
 //! Besides the problems, checking works out what the stages after it need: the operator each
-//! call resolves to, and the parameter each of its arguments goes to. Those stages get the
+//! call resolves to, the parameter each of its arguments goes to, the type of each local
+//! variable, and where a variable's value can be moved rather than copied. Those stages get the
 //! syntax trees from here too, so that nothing is parsed or worked out twice.
 //!
 //! The checker works on whatever the parser managed to build, so a program with syntax errors
@@ -48,6 +49,13 @@ pub struct Checked {
     /// `{argument, parameter}`: the parameter each argument of a resolved call goes to.
     /// `argument` is the byte position where the argument starts in the program.
     pub arguments: Relation,
+    /// `{local, type}`: the type of each local variable, declared or inferred. `local` is the
+    /// byte position of the variable's name in its declaration.
+    pub locals: Relation,
+    /// `{expression}`: the variables read for their values whose values can be moved rather
+    /// than copied, since nothing needs them afterwards. `expression` is the byte position of
+    /// the variable's name where it is read.
+    pub moves: Relation,
     /// The prelude's syntax tree.
     pub prelude: File,
     /// The program's syntax tree, as far as it parsed. It is empty when the prelude is checked
@@ -89,6 +97,21 @@ impl Checked {
             source,
             position: *operator as usize,
         })
+    }
+
+    /// The type of the local variable whose name is at `position` in its declaration.
+    pub fn local_type(&self, position: usize) -> Option<String> {
+        let found = and(&self.locals, &at("local", position)).ok()?;
+        let tuple = found.tuples().first()?;
+        match &tuple[found.position("type")?] {
+            Value::Text(ty) => Some(ty.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Whether the variable read at `position` can be moved from rather than copied.
+    pub fn moves(&self, position: usize) -> bool {
+        and(&self.moves, &at("expression", position)).is_ok_and(|found| found.cardinality() > 0)
     }
 
     /// The parameter that the argument starting at `position` goes to, if its call resolved.
@@ -147,10 +170,15 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
     // relation it works on is one it built. Such a failure is reported rather than allowed to
     // bring down the editor, and nothing is taken to have resolved.
     let gathered = Facts::gather(&prelude, program.as_ref()).and_then(|f| rules::apply(&f));
-    let (calls, arguments) = match gathered {
+    let (calls, arguments, locals, moves) = match gathered {
         Ok(outcome) => {
             diagnostics.extend(outcome.diagnostics);
-            (outcome.calls, outcome.arguments)
+            (
+                outcome.calls,
+                outcome.arguments,
+                outcome.locals,
+                outcome.moves,
+            )
         }
         Err(error) => {
             diagnostics.push(Diagnostic {
@@ -164,6 +192,8 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
                     ("operator", Type::Integer),
                 ]),
                 empty(&[("argument", Type::Integer), ("parameter", Type::Text)]),
+                empty(&[("local", Type::Integer), ("type", Type::Text)]),
+                empty(&[("expression", Type::Integer)]),
             )
         }
     };
@@ -177,6 +207,8 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
         diagnostics,
         calls,
         arguments,
+        locals,
+        moves,
         prelude,
         program: program.unwrap_or_default(),
     }

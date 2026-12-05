@@ -99,6 +99,18 @@ pub struct Block {
 pub enum Statement {
     Call(Call),
     Assignment(Assignment),
+    Local(Local),
+}
+
+/// `var name: Type;`, `var name: Type := value;`, or `var name := value;`: a local variable, in
+/// scope from the next statement on. Without a value it has none until one is given, and
+/// without a type it has its value's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Local {
+    pub name: Name,
+    pub ty: Option<Name>,
+    pub value: Option<Expression>,
+    pub span: Span,
 }
 
 /// `target := value;`

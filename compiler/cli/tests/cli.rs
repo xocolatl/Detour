@@ -114,6 +114,34 @@ procedure copy{line: Text, var v: Text, out t: Text} [
 }
 
 #[test]
+fn local_variables_hold_values_moved_or_copied() {
+    // Rust refuses a use of a variable after its value has been moved, so this builds only if
+    // every move the checker allows is right.
+    let file = program(
+        "locals.detour",
+        r#"program {var exit_code: Integer} [
+    var greeting: Text;
+    call make{out greeting};
+    var copy := greeting;
+    call writeln{greeting};
+    var last := copy;
+    call writeln{last};
+    var code: Integer := 7;
+    exit_code := code;
+];
+procedure make{out text: Text} [
+    var draft := "made";
+    text := draft;
+];
+"#,
+    );
+
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "made\nmade\n");
+}
+
+#[test]
 fn problems_are_reported_with_their_positions() {
     let file = program("mistake.detour", "program {} [ call writelm{\"x\"}; ];\n");
 

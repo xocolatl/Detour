@@ -25,8 +25,8 @@
 
 use detour_algebra::{Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{
-    Assignment, Block, Call, Expression, File, Item, Mode, Name, OperatorKind, Parameter, Span,
-    Statement,
+    Assignment, Block, Call, Expression, File, Item, Local, Mode, Name, OperatorKind, Parameter,
+    Span, Statement,
 };
 
 /// Which file a declaration comes from, as the `file` attribute of `declarations`.
@@ -47,9 +47,18 @@ pub(crate) struct Facts {
     /// `{routine, parameter, type, mode, declaration}`: every parameter of every heading.
     /// `mode` is `"const"`, `"var"`, or `"out"`.
     pub parameters: Relation,
-    /// `{declaration, file, start, end}`: where each type, routine, and parameter is declared,
-    /// as the span of its name, or of the `program` keyword for the program.
+    /// `{declaration, file, start, end}`: where each type, routine, parameter, and local
+    /// variable is declared, as the span of its name, or of the `program` keyword for the
+    /// program.
     pub declarations: Relation,
+    /// `{declaration, routine, variable, step}`: every local variable in the program, the
+    /// routine it is in, and the position of its declaration in its block, counting from 0.
+    pub locals: Relation,
+    /// `{declaration, type}`: the local variables declared with a type.
+    pub local_types: Relation,
+    /// `{declaration, expression}`: the local variables declared with a value, and the
+    /// expression that is the value.
+    pub initializers: Relation,
     /// `{use, type}`: every type named in one of the program's headings.
     pub type_uses: Relation,
     /// `{use, start, end}`
@@ -126,6 +135,23 @@ impl Facts {
                     ("end", Integer),
                 ],
                 rows.declarations,
+            )?,
+            locals: relation(
+                &[
+                    ("declaration", Integer),
+                    ("routine", Integer),
+                    ("variable", Text),
+                    ("step", Integer),
+                ],
+                rows.locals,
+            )?,
+            local_types: relation(
+                &[("declaration", Integer), ("type", Text)],
+                rows.local_types,
+            )?,
+            initializers: relation(
+                &[("declaration", Integer), ("expression", Integer)],
+                rows.initializers,
             )?,
             type_uses: relation(&[("use", Integer), ("type", Text)], rows.type_uses)?,
             use_spans: relation(&spans("use"), rows.use_spans)?,
@@ -210,6 +236,9 @@ struct Rows {
     programs: Vec<Vec<Value>>,
     parameters: Vec<Vec<Value>>,
     declarations: Vec<Vec<Value>>,
+    locals: Vec<Vec<Value>>,
+    local_types: Vec<Vec<Value>>,
+    initializers: Vec<Vec<Value>>,
     type_uses: Vec<Vec<Value>>,
     use_spans: Vec<Vec<Value>>,
     bodies: Vec<Vec<Value>>,
@@ -316,10 +345,7 @@ impl Rows {
 
         let headings_types = parameters.iter().map(|p| &p.ty);
         for ty in headings_types.chain(result) {
-            let number = self.number();
-            self.type_uses.push(vec![number.into(), text(ty)]);
-            let [start, end] = span(&ty.span);
-            self.use_spans.push(vec![number.into(), start, end]);
+            self.type_use(ty);
         }
 
         if let Some(body) = body {
@@ -328,8 +354,39 @@ impl Rows {
                 match statement {
                     Statement::Call(call) => self.call(number, step, call),
                     Statement::Assignment(assignment) => self.assignment(number, step, assignment),
+                    Statement::Local(local) => self.local(number, step, local, which),
                 }
             }
+        }
+    }
+
+    /// A use of the type `ty` in the program.
+    fn type_use(&mut self, ty: &Name) {
+        let number = self.number();
+        self.type_uses.push(vec![number.into(), text(ty)]);
+        let [start, end] = span(&ty.span);
+        self.use_spans.push(vec![number.into(), start, end]);
+    }
+
+    /// A local variable declared in the routine numbered `routine`, at `step` of its body, in
+    /// the file `which`.
+    fn local(&mut self, routine: i64, step: usize, local: &Local, which: &str) {
+        let number = self.declare(&local.name.span, which);
+        self.locals.push(vec![
+            number.into(),
+            routine.into(),
+            text(&local.name),
+            (step as i64).into(),
+        ]);
+
+        if let Some(ty) = &local.ty {
+            self.local_types.push(vec![number.into(), text(ty)]);
+            self.type_use(ty);
+        }
+        if let Some(value) = &local.value {
+            let expression = self.expression(routine, step, value);
+            self.initializers
+                .push(vec![number.into(), expression.into()]);
         }
     }
 

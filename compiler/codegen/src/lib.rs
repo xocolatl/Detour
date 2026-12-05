@@ -26,10 +26,13 @@
 //! starts as an uninitialized local, and the statement that gives it a value assigns to it.
 //! Rust's own check that variables are assigned before use then agrees with the checker's.
 //!
-//! Assignment. Every variable so far outlives any assignment that reads it: a `const` or `var`
-//! parameter belongs to the caller, and an `out` parameter is returned at the end. So the value
-//! an assignment reads from a variable is needed in two places, and a value that isn't cheap to
-//! copy is cloned, which for `Text` only counts one more reference.
+//! Variables. A local variable is a Rust local, declared where the Detour one is, and so is an
+//! `out` parameter, declared at the start. Both are owned by the routine, unlike `const` and
+//! `var` parameters, which belong to the caller. An assignment, or a local variable's
+//! declaration, that reads a value that isn't cheap to copy from a variable moves it where the
+//! checker says nothing needs the variable's value afterwards (see `detour_check::Checked::
+//! moves`), and clones it, which for `Text` only counts one more reference, where something
+//! does.
 //!
 //! The input must have passed the checker without problems, and everything the checker accepts
 //! can be translated. So anything missing from the checker's results, such as a call that
@@ -40,8 +43,8 @@ use std::fmt;
 
 use detour_check::{Checked, Source};
 use detour_syntax::ast::{
-    Argument, Assignment, Block, Call, Expression, Item, Mode, Name, Operator, Parameter, Program,
-    Statement,
+    Argument, Assignment, Block, Call, Expression, Item, Local, Mode, Name, Operator, Parameter,
+    Program, Statement,
 };
 
 /// The runtime function behind each built-in operator the prelude declares, by its heading as
@@ -259,15 +262,35 @@ impl<'c> Generator<'c> {
             parameters.join(", ")
         ));
 
-        // The body: `out` parameters start without a value, the statements run in order, and
-        // the `out` parameters are returned at the end.
+        // The body: `out` parameters start without a value, the statements run in order, each
+        // local variable coming into scope after its declaration, and the `out` parameters are
+        // returned at the end.
         for (variable, ty) in &outs {
             out.push_str(&format!("        let mut {variable}: {ty};\n"));
         }
+        let mut scope: Scope = heading
+            .iter()
+            .map(|parameter| {
+                let held = match parameter.mode {
+                    Mode::Const => Held::Shared,
+                    Mode::Var => Held::Borrowed,
+                    Mode::Out => Held::Owned,
+                };
+                (
+                    parameter.name.text.as_str(),
+                    (held, parameter.ty.text.clone()),
+                )
+            })
+            .collect();
         for statement in &body.statements {
             let rust = match statement {
-                Statement::Call(call) => self.call(heading, call)?,
-                Statement::Assignment(assignment) => self.assignment(heading, assignment)?,
+                Statement::Call(call) => self.call(&scope, call)?,
+                Statement::Assignment(assignment) => self.assignment(&scope, assignment)?,
+                Statement::Local(local) => {
+                    let (rust, ty) = self.local(&scope, local)?;
+                    scope.insert(&local.name.text, (Held::Owned, ty));
+                    rust
+                }
             };
             out.push_str(&format!("        {rust}\n"));
         }
@@ -284,8 +307,8 @@ impl<'c> Generator<'c> {
         Ok(())
     }
 
-    /// A call statement in a routine whose heading is `caller`, as a Rust statement.
-    fn call(&self, caller: &[Parameter], call: &Call) -> Result<String, InternalError> {
+    /// A call statement, made where `scope` is in scope, as a Rust statement.
+    fn call(&self, scope: &Scope, call: &Call) -> Result<String, InternalError> {
         let Some(declaration) = self.checked.resolution(call.procedure.span.start) else {
             return internal(format!("`{}` didn't resolve", call.procedure.text));
         };
@@ -322,9 +345,9 @@ impl<'c> Generator<'c> {
             };
             let value = &argument.value;
             match parameter.mode {
-                Mode::Const => inputs.push(self.value(caller, value, &parameter.ty.text)?),
-                Mode::Var => inputs.push(format!("&mut {}", self.place(caller, value)?)),
-                Mode::Out => targets.push(self.place(caller, value)?),
+                Mode::Const => inputs.push(self.argument(scope, value, &parameter.ty.text)?),
+                Mode::Var => inputs.push(format!("&mut {}", self.place(scope, value)?)),
+                Mode::Out => targets.push(self.place(scope, value)?),
             }
         }
 
@@ -332,47 +355,70 @@ impl<'c> Generator<'c> {
         Ok(format!("{};", assigning(&targets, invocation)))
     }
 
-    /// An assignment in a routine whose heading is `caller`, as a Rust statement.
-    fn assignment(
-        &self,
-        caller: &[Parameter],
-        assignment: &Assignment,
-    ) -> Result<String, InternalError> {
-        let target = self.parameter(caller, &assignment.target)?;
-        let place = self.variable(caller, &assignment.target)?;
-        let value = match &assignment.value {
-            Expression::Name(name) => {
-                let variable = identifier(&name.text);
-                match (self.parameter(caller, name)?.mode, is_copy(&target.ty.text)) {
-                    (Mode::Var, true) => format!("*{variable}"),
-                    (_, true) => variable,
-                    (_, false) => format!("{variable}.clone()"),
-                }
-            }
-            constant => literal(constant)?,
-        };
+    /// An assignment, made where `scope` is in scope, as a Rust statement.
+    fn assignment(&self, scope: &Scope, assignment: &Assignment) -> Result<String, InternalError> {
+        let (_, ty) = self.variable(scope, &assignment.target)?;
+        let place = self.place_of(scope, &assignment.target)?;
+        let value = self.value(scope, &assignment.value, ty)?;
 
         Ok(format!("{place} = {value};"))
     }
 
+    /// A local variable's declaration, made where `scope` is in scope, as a Rust statement,
+    /// together with the variable's type.
+    fn local(&self, scope: &Scope, local: &Local) -> Result<(String, String), InternalError> {
+        let Some(ty) = self.checked.local_type(local.name.span.start) else {
+            return internal(format!("`{}` has no type", local.name.text));
+        };
+        let declaration = format!(
+            "let mut {}: {}",
+            identifier(&local.name.text),
+            rust_type(&ty)?
+        );
+        let rust = match &local.value {
+            Some(value) => format!("{declaration} = {};", self.value(scope, value, &ty)?),
+            None => format!("{declaration};"),
+        };
+
+        Ok((rust, ty))
+    }
+
+    /// A value of type `ty` to store in a variable. A variable's value that isn't cheap to copy
+    /// is moved if nothing needs it afterwards, and cloned otherwise.
+    fn value(&self, scope: &Scope, value: &Expression, ty: &str) -> Result<String, InternalError> {
+        let Expression::Name(name) = value else {
+            return literal(value);
+        };
+        let variable = identifier(&name.text);
+        let (held, _) = self.variable(scope, name)?;
+
+        Ok(match (held, is_copy(ty)) {
+            (Held::Borrowed, true) => format!("*{variable}"),
+            (_, true) => variable,
+            (Held::Owned, false) if self.checked.moves(name.span.start) => variable,
+            (_, false) => format!("{variable}.clone()"),
+        })
+    }
+
     /// An argument for a `const` parameter of type `ty`: by value if the type is cheap to
     /// copy, by reference otherwise.
-    fn value(
+    fn argument(
         &self,
-        caller: &[Parameter],
+        scope: &Scope,
         value: &Expression,
         ty: &str,
     ) -> Result<String, InternalError> {
         match value {
             Expression::Name(name) => {
                 let variable = identifier(&name.text);
-                Ok(match (self.parameter(caller, name)?.mode, is_copy(ty)) {
+                let (held, _) = self.variable(scope, name)?;
+                Ok(match (held, is_copy(ty)) {
                     // A `const` parameter is already held the way it is passed on.
-                    (Mode::Const, _) => variable,
-                    (Mode::Var, true) => format!("*{variable}"),
-                    (Mode::Var, false) => format!("&*{variable}"),
-                    (Mode::Out, true) => variable,
-                    (Mode::Out, false) => format!("&{variable}"),
+                    (Held::Shared, _) => variable,
+                    (Held::Borrowed, true) => format!("*{variable}"),
+                    (Held::Borrowed, false) => format!("&*{variable}"),
+                    (Held::Owned, true) => variable,
+                    (Held::Owned, false) => format!("&{variable}"),
                 })
             }
             constant if is_copy(ty) => literal(constant),
@@ -382,36 +428,51 @@ impl<'c> Generator<'c> {
 
     /// The place an argument for a `var` or `out` parameter refers to, which the checker
     /// ensures is a variable that may be changed.
-    fn place(&self, caller: &[Parameter], value: &Expression) -> Result<String, InternalError> {
+    fn place(&self, scope: &Scope, value: &Expression) -> Result<String, InternalError> {
         match value {
-            Expression::Name(name) => self.variable(caller, name),
+            Expression::Name(name) => self.place_of(scope, name),
             _ => internal("only a variable can be passed to be changed"),
         }
     }
 
-    /// The caller's variable `name` as a place that can be changed: its `var` parameter,
-    /// through its reference, or its `out` parameter, a local.
-    fn variable(&self, caller: &[Parameter], name: &Name) -> Result<String, InternalError> {
+    /// The variable `name` as a place that can be changed: a `var` parameter, through its
+    /// reference, or a variable the routine owns.
+    fn place_of(&self, scope: &Scope, name: &Name) -> Result<String, InternalError> {
         let variable = identifier(&name.text);
-        match self.parameter(caller, name)?.mode {
-            Mode::Var => Ok(format!("*{variable}")),
-            Mode::Out => Ok(variable),
-            Mode::Const => internal(format!("`{}` can't be changed", name.text)),
+        match self.variable(scope, name)?.0 {
+            Held::Borrowed => Ok(format!("*{variable}")),
+            Held::Owned => Ok(variable),
+            Held::Shared => internal(format!("`{}` can't be changed", name.text)),
         }
     }
 
-    /// The caller's parameter that `name` refers to.
-    fn parameter<'p>(
+    /// How the variable `name` is held, and its type.
+    fn variable<'s>(
         &self,
-        caller: &'p [Parameter],
+        scope: &'s Scope,
         name: &Name,
-    ) -> Result<&'p Parameter, InternalError> {
-        match caller.iter().find(|p| p.name.text == name.text) {
-            Some(parameter) => Ok(parameter),
+    ) -> Result<&'s (Held, String), InternalError> {
+        match scope.get(name.text.as_str()) {
+            Some(variable) => Ok(variable),
             None => internal(format!("`{}` isn't in scope", name.text)),
         }
     }
 }
+
+/// How a routine holds one of its variables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// A `const` parameter: by value if its type is cheap to copy, and otherwise by reference.
+    Shared,
+    /// A `var` parameter: by mutable reference to the caller's variable.
+    Borrowed,
+    /// An `out` parameter or a local variable: as a Rust local of the routine's own.
+    Owned,
+}
+
+/// The variables in scope at some point in a routine, by name: how each is held, and its
+/// Detour type.
+type Scope<'a> = HashMap<&'a str, (Held, String)>;
 
 /// An operator's heading as the [`BUILTINS`] table writes it: its name, then its parameters in
 /// declaration order, as [`attribute`] writes them.
@@ -577,10 +638,50 @@ mod program {
              *m = *m;\n        \
              t = ::detour_runtime::Text::literal(\"x\");\n        \
              t = line.clone();\n        \
-             *v = t.clone();\n        \
+             *v = t;\n        \
              t = v.clone();\n        \
              t\n"
         ));
+    }
+
+    #[test]
+    fn local_variables() {
+        let rust = generated(
+            r#"program {} [
+                   var a: Text;
+                   var b: Text := "x";
+                   var c := b;
+                   call writeln{c};
+                   a := c;
+                   var n := 1;
+                   var m := n;
+                   call writeln{a};
+               ];"#,
+        );
+        assert!(rust.contains(
+            "fn __program() {\n        \
+             let mut a: ::detour_runtime::Text;\n        \
+             let mut b: ::detour_runtime::Text = ::detour_runtime::Text::literal(\"x\");\n        \
+             let mut c: ::detour_runtime::Text = b;\n        \
+             ::detour_runtime::writeln(&c);\n        \
+             a = c;\n        \
+             let mut n: ::core::primitive::i64 = 1_i64;\n        \
+             let mut m: ::core::primitive::i64 = n;\n        \
+             ::detour_runtime::writeln(&a);\n    }"
+        ));
+    }
+
+    #[test]
+    fn values_still_needed_are_cloned() {
+        let rust = generated(
+            r#"program {} [
+                   var b: Text := "x";
+                   var c := b;
+                   call writeln{b};
+                   call writeln{c};
+               ];"#,
+        );
+        assert!(rust.contains("let mut c: ::detour_runtime::Text = b.clone();"));
     }
 
     #[test]
