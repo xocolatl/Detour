@@ -5,19 +5,20 @@
 //! different types are never compared with each other, because every attribute has a single
 //! type; the derived ordering across variants exists only so that tuples can be sorted.
 //!
-//! A relation that is a value is held laid out with its attributes in the order of their names
-//! (see [`RelationValue`]), as a heading's are (see [`Heading`]), so that equal relations have
-//! equal tuples, and compare and hash by them without being laid out again.
+//! A relation that is a value is stored once, however many values are the same relation, so that
+//! values compare relations by identity (see [`RelationValue`]). It is laid out with its
+//! attributes in the order of their names, as a heading's are (see [`Heading`]).
 //!
 //! These are the representations of Detour's values everywhere: in relations, and in the Rust
 //! that the compiler generates for a program, so that a value moves between the two without
 //! being converted.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use crate::{Attribute, Error, Relation};
 
@@ -126,72 +127,148 @@ impl Value {
     }
 }
 
-/// A relation as a value, laid out with its attributes in the order of their names. Equal
-/// relations then have the same layout and the same tuples in the same order, so they compare
-/// and hash by those, without being laid out again. They are ordered first by heading, and then
-/// by their tuples, in order, which only matters so that tuples holding them can be sorted.
+/// A relation as a value: one stored once, however many values are the same relation, so that
+/// equal relations are the same allocation (see [`Table`]). Values then compare and hash by
+/// identity, as cheaply as integers do, and without comparing other values: a value's own
+/// comparisons don't recurse, which keeps them simple enough to inline wherever values are
+/// compared, as when tuples are sorted. They are ordered by a hash of their content first, so
+/// that tuples holding relations sort the same way on every run, and by identity only where
+/// hashes collide.
 ///
-/// The relation is behind a pointer of its own, so that a value of any type stays as small as a
-/// Text, which a tuple's values all pay for.
-#[derive(Clone, Debug)]
-pub struct RelationValue(Arc<Relation>);
+/// The relation is laid out with its attributes in the order of their names. It is behind one
+/// pointer, so that a value of any type stays as small as a Text, which every tuple's values pay
+/// for.
+#[derive(Clone)]
+pub struct RelationValue(Arc<Interned>);
+
+/// A relation stored as a value, with the hash of its content.
+struct Interned {
+    relation: Relation,
+    hash: u64,
+}
 
 impl RelationValue {
-    /// The value that `relation` is.
+    /// The value that `relation` is: the one already stored, if a value is that relation.
     pub fn new(relation: Relation) -> RelationValue {
         let mut names: Vec<&str> = relation.layout().iter().map(|a| &*a.name).collect();
         names.sort_unstable();
-        let canonical = relation
+        let relation = relation
             .with_prefix(&names)
             .expect("a relation's own attributes, each once");
 
-        RelationValue(Arc::new(canonical))
+        // The hasher has fixed keys, so the hash is the same on every run. Relations held as
+        // values within this one hash by their own content hashes.
+        let mut hasher = std::hash::DefaultHasher::new();
+        relation.layout().hash(&mut hasher);
+        relation.tuples().hash(&mut hasher);
+        let hash = hasher.finish();
+
+        let mut table = TABLE.lock().unwrap_or_else(PoisonError::into_inner);
+        table.intern(relation, hash)
     }
 
     /// The relation.
     pub fn relation(&self) -> &Relation {
-        &self.0
+        &self.0.relation
     }
 
     /// The relation's heading, which its layout already is.
     pub fn heading(&self) -> Heading {
-        Heading(self.0.layout_arc())
+        Heading(self.0.relation.layout_arc())
     }
 }
 
-// Comparing relations compares their values, so these are recursive through `Value`'s own
-// comparisons. They are kept out of line, so that the recursion doesn't stop `Value`'s
-// comparisons from being inlined where scalars are compared, as when tuples are sorted.
+impl fmt::Debug for RelationValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.0.relation, f)
+    }
+}
 
 impl PartialEq for RelationValue {
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.0.layout() == other.0.layout() && self.0.tuples() == other.0.tuples()
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
 impl Eq for RelationValue {}
 
 impl Ord for RelationValue {
-    #[inline(never)]
+    #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         self.0
-            .layout()
-            .cmp(other.0.layout())
-            .then_with(|| self.0.tuples().cmp(other.0.tuples()))
+            .hash
+            .cmp(&other.0.hash)
+            .then_with(|| Arc::as_ptr(&self.0).cmp(&Arc::as_ptr(&other.0)))
     }
 }
 
 impl PartialOrd for RelationValue {
+    #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Hash for RelationValue {
-    #[inline(never)]
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.layout().hash(state);
-        self.0.tuples().hash(state);
+        self.0.hash.hash(state);
+    }
+}
+
+/// The relations stored as values, which every program shares.
+static TABLE: LazyLock<Mutex<Table>> = LazyLock::new(|| Mutex::new(Table::default()));
+
+/// The relations stored as values, by the hashes of their content. It holds them weakly: a
+/// relation goes when the last value that is it does, and its entry is left behind until a sweep
+/// clears it. A sweep runs whenever the table has doubled since the last, so the dead entries
+/// never outnumber the live ones for long, at a cost spread over the relations stored.
+///
+/// One lock guards the table, which is only taken to store a relation as a value, never to
+/// compare values. Programs run on one thread so far; once transactions run concurrently, values
+/// made at once wait for each other here.
+#[derive(Default)]
+struct Table {
+    buckets: HashMap<u64, Vec<Weak<Interned>>>,
+    /// How many entries the buckets hold, live or dead.
+    entries: usize,
+    /// How many the last sweep left.
+    swept: usize,
+}
+
+impl Table {
+    /// The value that `relation`, laid out in the order of its attributes' names and with this
+    /// content hash, is: the stored one that equals it, or else itself, newly stored.
+    fn intern(&mut self, relation: Relation, hash: u64) -> RelationValue {
+        let bucket = self.buckets.entry(hash).or_default();
+        for entry in bucket.iter() {
+            if let Some(stored) = entry.upgrade()
+                && stored.relation.layout() == relation.layout()
+                && stored.relation.tuples() == relation.tuples()
+            {
+                return RelationValue(stored);
+            }
+        }
+
+        let stored = Arc::new(Interned { relation, hash });
+        bucket.push(Arc::downgrade(&stored));
+        self.entries += 1;
+        if self.entries >= 2 * self.swept.max(1024) {
+            self.sweep();
+        }
+
+        RelationValue(stored)
+    }
+
+    /// Clears the entries of the relations no value is any more.
+    fn sweep(&mut self) {
+        self.buckets.retain(|_, bucket| {
+            bucket.retain(|entry| entry.strong_count() > 0);
+            !bucket.is_empty()
+        });
+        self.entries = self.buckets.values().map(Vec::len).sum();
+        self.swept = self.entries;
     }
 }
 
@@ -435,6 +512,35 @@ mod tests {
     #[test]
     fn values_stay_small() {
         assert_eq!(std::mem::size_of::<Value>(), 24);
+    }
+
+    /// Relations no value is any more don't stay in the table: its entries stay within twice
+    /// what the last sweep left, however many relations come and go.
+    #[test]
+    fn the_table_forgets_relations_no_value_is() {
+        let mut table = Table::default();
+        for n in 0..10_000 {
+            let relation = Relation::new(
+                vec![Attribute::new("n", Type::Integer)],
+                vec![vec![Value::Integer(n)]],
+            )
+            .unwrap();
+            let value = table.intern(relation, n as u64);
+            drop(value);
+        }
+        assert!(table.entries <= 2048, "{} entries", table.entries);
+
+        // One still a value is kept, and found again.
+        let relation = || {
+            Relation::new(
+                vec![Attribute::new("n", Type::Integer)],
+                vec![vec![Value::Integer(-1)]],
+            )
+            .unwrap()
+        };
+        let kept = table.intern(relation(), 7);
+        table.sweep();
+        assert_eq!(table.intern(relation(), 7), kept);
     }
 
     #[test]

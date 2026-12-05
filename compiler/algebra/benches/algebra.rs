@@ -24,7 +24,8 @@ use std::time::Duration;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use detour_algebra::{
-    Attribute, Relation, Relconst, Type, Value, and, and_not, and_relconst, or, remove, tclose,
+    Attribute, Heading, Relation, Relconst, Type, Value, and, and_not, and_relconst, or, remove,
+    tclose,
 };
 
 /// Input sizes, in tuples, for the operations that scale linearly or close to it.
@@ -340,10 +341,55 @@ fn config() -> Criterion {
         .sample_size(20)
 }
 
+/// Relations whose attributes' values are relations: building one, which sorts and compares the
+/// relation values, and making relations into values, which stores each relation once.
+fn relation_values(c: &mut Criterion) {
+    let mut group = c.benchmark_group("relation_values");
+    let inner = |n: i64| {
+        let tuples: Vec<Vec<Value>> = (0..3).map(|i| vec![Value::from(n * 3 + i)]).collect();
+        Relation::new(vec![Attribute::new("x", Type::Integer)], tuples).unwrap()
+    };
+    let heading = Heading::new(vec![Attribute::new("x", Type::Integer)]).unwrap();
+    let layout = vec![
+        Attribute::new("a", Type::Integer),
+        Attribute::new("r", Type::Relation(heading)),
+    ];
+    let pool: Vec<Value> = (0..100).map(|n| Value::from(inner(n))).collect();
+
+    for n in SIZES {
+        let rows = random_rows(n, 2, n);
+        group.throughput(Throughput::Elements(n as u64));
+        group.bench_with_input(BenchmarkId::new("new", n), &rows, |b, rows| {
+            b.iter_batched(
+                || {
+                    rows.iter()
+                        .map(|row| {
+                            vec![
+                                Value::from(row[0]),
+                                pool[row[1] as usize % pool.len()].clone(),
+                            ]
+                        })
+                        .collect::<Vec<_>>()
+                },
+                |tuples| Relation::new(layout.clone(), tuples).unwrap(),
+                BatchSize::LargeInput,
+            );
+        });
+        group.bench_with_input(BenchmarkId::new("intern", n), &n, |b, &n| {
+            b.iter_batched(
+                || (0..n as i64).map(|i| inner(i % 1_000)).collect::<Vec<_>>(),
+                |relations| relations.into_iter().map(Value::from).collect::<Vec<_>>(),
+                BatchSize::LargeInput,
+            );
+        });
+    }
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = config();
     targets = construction, layouts, removal, joins, skewed_joins, join_chains, unions,
-        semidifferences, closures, relconsts
+        semidifferences, closures, relconsts, relation_values
 }
 criterion_main!(benches);
