@@ -682,14 +682,11 @@ fn a_local_variable_is_in_scope_after_its_declaration() {
 fn no_two_variables_in_a_routine_share_a_name() {
     assert_eq!(
         problems(&in_program(r#"var a: Text := "x"; var a: Text := "y";"#)),
-        [problem("there is already a variable named `a` here", "a")]
+        [problem("`a` is already declared here", "a")]
     );
     assert_eq!(
         problems("program {var exit_code: Integer} [ var exit_code: Integer := 1; ];"),
-        [problem(
-            "there is already a variable named `exit_code` here",
-            "exit_code"
-        )]
+        [problem("`exit_code` is already declared here", "exit_code")]
     );
 }
 
@@ -793,4 +790,52 @@ fn values_are_moved_when_nothing_needs_them_afterwards() {
     // value afterwards.
     assert!(moved("d := t"));
     assert!(!moved("f := t"));
+}
+
+#[test]
+fn a_local_constant_has_its_values_type_and_is_declared_once() {
+    let src = in_program(r#"const a = "x"; const b = a; call writeln{b};"#);
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(
+        checked.local_type(position(&src, "b =", 0)).as_deref(),
+        Some("Text")
+    );
+
+    assert_eq!(
+        problems(&in_program(r#"call writeln{a}; const a = "x";"#)),
+        [problem("there is no `a` here", "a")]
+    );
+    assert_eq!(
+        problems(&in_program("const a = 1; const a = 2;")),
+        [problem("`a` is already declared here", "a")]
+    );
+    assert_eq!(
+        problems(&in_program("var a: Integer; const a = 2;")),
+        [problem("`a` is already declared here", "a")]
+    );
+}
+
+#[test]
+fn a_local_constant_never_changes() {
+    assert_eq!(
+        problems(&in_program(r#"const a = "x"; a := "y";"#)),
+        [problem(
+            "`a` can't be changed here, so it can't be assigned",
+            "a"
+        )]
+    );
+    assert_eq!(
+        problems_with_builtins(&in_program(r#"const a = "x"; call set{out x: a};"#)),
+        [problem(
+            "`a` can't be changed here, so it can't be passed as `out`",
+            "out x: a"
+        )]
+    );
+
+    // It belongs to the routine, so its value can be moved where nothing needs it afterwards.
+    let src = in_program(r#"const a = "x"; var b := a; call writeln{b};"#);
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    assert!(checked.moves(position(&src, ":= a", ":= ".len())));
 }

@@ -9,14 +9,16 @@
 //! - no heading names two parameters alike, and a function's parameters are all `const`;
 //! - the program has exactly one `program` declaration, with a body, and its heading asks only
 //!   for what the prelude's `program` says the runtime supplies, declared the same way;
-//! - every variable a statement uses is in scope, a local variable from the statement after its
-//!   declaration, and no two variables in a routine share a name;
+//! - every variable a statement uses is in scope, a local variable or constant from the
+//!   statement after its declaration, and no two variables or constants in a routine share a
+//!   name;
 //! - a local variable's value, if it is declared with one, has its declared type;
 //! - every call names a procedure, and its arguments fit exactly one of the procedures with that
 //!   name;
 //! - only a variable that may be changed is passed as `var` or `out`, and no variable is passed
 //!   that way twice in one call;
-//! - only a variable that may be changed is assigned, and only a value of its type;
+//! - only a variable that may be changed is assigned, and only a value of its type, which rules
+//!   out constants and `const` parameters;
 //! - a variable has a value before it is read, and an `out` parameter has one before its
 //!   procedure returns or the program ends;
 //! - every integer literal fits in an Integer.
@@ -288,8 +290,8 @@ fn scope(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Er
     Ok(())
 }
 
-/// Local variables: none is named like a variable declared before it in its routine, and a
-/// value it is declared with has its declared type.
+/// Local variables and constants: none is named like a variable or constant declared before it
+/// in its routine, and a value a local variable is declared with has its declared type.
 fn locals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     let earlier = v
         .declared
@@ -301,10 +303,7 @@ fn locals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), E
         .and_relconst(&Relconst::less("other_from", "from"))?
         .project(&["declaration", "variable"])?;
     report(found, &in_checked(&named_alike, f)?, |row| {
-        format!(
-            "there is already a variable named `{}` here",
-            row.text("variable")
-        )
+        format!("`{}` is already declared here", row.text("variable"))
     });
 
     let wrong_type = f
@@ -743,7 +742,8 @@ struct Variables {
     /// `{assignment, declaration}`: the variable each assignment assigns.
     assigned: Relation,
     /// `{declaration, type, variable_mode}`: each variable whose type is known, with its type,
-    /// and the mode it can be used in: a parameter's mode, or `"local"`.
+    /// and the mode it can be used in: a parameter's mode, `"local"` for a local variable, or
+    /// `"const"` for a local constant, which is read like a `const` parameter.
     types: Relation,
     /// `{expression, variable, declaration, type, variable_mode}`: every expression that names a
     /// variable whose type is known, with the variable's type and mode.
@@ -813,7 +813,12 @@ impl Variables {
             .parameters
             .project(&["declaration", "type", "mode"])?
             .rename("mode", "variable_mode")?
-            .or(&local_types.and(&constant("variable_mode", "local"))?)?;
+            .or(&local_types
+                .and_not(&f.constants)?
+                .and(&constant("variable_mode", "local"))?)?
+            .or(&local_types
+                .and(&f.constants)?
+                .and(&constant("variable_mode", "const"))?)?;
         let referenced = f.references.and(&bound)?.and(&types)?;
         let expression_types = f
             .literals

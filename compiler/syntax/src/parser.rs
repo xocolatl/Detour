@@ -3,7 +3,7 @@
 //! The parser is hand-written recursive descent over the lexer's tokens, with one function per
 //! construct. It covers only part of the language so far: type declarations without a
 //! definition, functions, procedures, the `program` declaration, and blocks of `call`
-//! statements, assignments, and local variables. Valid Detour that it
+//! statements, assignments, local variables, and local constants. Valid Detour that it
 //! doesn't handle yet is reported as not supported yet, rather than as a mistake, so the
 //! diagnostics double as a list of what is still to do.
 //!
@@ -29,8 +29,8 @@
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
-    Argument, Assignment, Block, Call, Expression, File, Item, Local, Mode, Name, Operator,
-    OperatorKind, Parameter, Program, Span, Statement, TypeDeclaration,
+    Argument, Assignment, Block, Call, Constant, Expression, File, Item, Local, Mode, Name,
+    Operator, OperatorKind, Parameter, Program, Span, Statement, TypeDeclaration,
 };
 use crate::highlight::Highlight;
 use crate::lexer::{Token, TokenKind, lex};
@@ -480,6 +480,7 @@ impl<'s> Parser<'s> {
         match word {
             Some("call") => self.call().map(Statement::Call),
             Some("var") => self.local().map(Statement::Local),
+            Some("const") => self.constant().map(Statement::Constant),
             Some(word) if UNSUPPORTED_STATEMENTS.contains(&word) => {
                 let span = self.here();
                 self.unsupported(span, &format!("`{word}` statements"));
@@ -532,6 +533,21 @@ impl<'s> Parser<'s> {
         Some(Local {
             name,
             ty,
+            value,
+            span: start..end,
+        })
+    }
+
+    /// `const name = value;`
+    fn constant(&mut self) -> Option<Constant> {
+        let start = self.keyword().start;
+        let name = self.name("a constant name", Highlight::Variable)?;
+        self.expect_symbol("=")?;
+        let value = self.expression()?;
+        let end = self.expect_symbol(";")?.end;
+
+        Some(Constant {
+            name,
             value,
             span: start..end,
         })
@@ -854,17 +870,20 @@ mod tests {
         assert!(program.parameters.is_empty());
 
         let statements = &program.body.as_ref().unwrap().statements;
-        let [Statement::Call(call)] = statements.as_slice() else {
-            panic!("expected one call, got {statements:?}");
+        let [Statement::Constant(constant), Statement::Call(call)] = statements.as_slice() else {
+            panic!("expected a constant and a call, got {statements:?}");
         };
+        assert_eq!(constant.name.text, "line");
+        assert!(
+            matches!(&constant.value, Expression::Text { value, .. } if value == "Hello, world!")
+        );
+
         assert_eq!(call.procedure.text, "writeln");
         let [argument] = call.arguments.as_slice() else {
             panic!("expected one argument, got {:?}", call.arguments);
         };
         assert_eq!((argument.mode, &argument.name), (Mode::Const, &None));
-        assert!(
-            matches!(&argument.value, Expression::Text { value, .. } if value == "Hello, world!")
-        );
+        assert!(matches!(&argument.value, Expression::Name(name) if name.text == "line"));
     }
 
     #[test]
@@ -981,6 +1000,35 @@ mod tests {
         assert_eq!(
             problems("procedure p{} [ var a = 1; ];"),
             [problem("expected `;`, found `=`", "=")]
+        );
+    }
+
+    #[test]
+    fn local_constants() {
+        let src = "procedure p{} [ const a = 1; const b = a; const := 2; ];";
+        assert_eq!(problems(src), []);
+
+        let file = parse(src).file;
+        let statements = &operators(&file)[0].body.as_ref().unwrap().statements;
+        assert!(matches!(
+            &statements[..],
+            [
+                Statement::Constant(Constant { name: a, value: Expression::Integer { .. }, .. }),
+                Statement::Constant(Constant { name: b, value: Expression::Name(_), .. }),
+                // `const :=` assigns to a variable called `const`.
+                Statement::Assignment(Assignment { target, .. }),
+            ] if a.text == "a" && b.text == "b" && target.text == "const"
+        ));
+
+        // A constant always has a value, given with `=`, since it is defined rather than
+        // assigned.
+        assert_eq!(
+            problems("procedure p{} [ const a; ];"),
+            [problem("expected `=`, found `;`", ";")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ const a := 1; ];"),
+            [problem("expected `=`, found `:=`", ":=")]
         );
     }
 

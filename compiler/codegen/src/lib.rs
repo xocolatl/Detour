@@ -27,7 +27,7 @@
 //! Rust's own check that variables are assigned before use then agrees with the checker's.
 //!
 //! Variables. A local variable is a Rust local, declared where the Detour one is, and so is an
-//! `out` parameter, declared at the start. Both are owned by the routine, unlike `const` and
+//! `out` parameter, declared at the start. A local constant is a Rust local that isn't `mut`. Both are owned by the routine, unlike `const` and
 //! `var` parameters, which belong to the caller. An assignment, or a local variable's
 //! declaration, that reads a value that isn't cheap to copy from a variable moves it where the
 //! checker says nothing needs the variable's value afterwards (see `detour_check::Checked::
@@ -43,8 +43,8 @@ use std::fmt;
 
 use detour_check::{Checked, Source};
 use detour_syntax::ast::{
-    Argument, Assignment, Block, Call, Expression, Item, Local, Mode, Name, Operator, Parameter,
-    Program, Statement,
+    Argument, Assignment, Block, Call, Constant, Expression, Item, Local, Mode, Name, Operator,
+    Parameter, Program, Statement,
 };
 
 /// The runtime function behind each built-in operator the prelude declares, by its heading as
@@ -291,6 +291,11 @@ impl<'c> Generator<'c> {
                     scope.insert(&local.name.text, (Held::Owned, ty));
                     rust
                 }
+                Statement::Constant(constant) => {
+                    let (rust, ty) = self.constant(&scope, constant)?;
+                    scope.insert(&constant.name.text, (Held::Owned, ty));
+                    rust
+                }
             };
             out.push_str(&format!("        {rust}\n"));
         }
@@ -367,9 +372,7 @@ impl<'c> Generator<'c> {
     /// A local variable's declaration, made where `scope` is in scope, as a Rust statement,
     /// together with the variable's type.
     fn local(&self, scope: &Scope, local: &Local) -> Result<(String, String), InternalError> {
-        let Some(ty) = self.checked.local_type(local.name.span.start) else {
-            return internal(format!("`{}` has no type", local.name.text));
-        };
+        let ty = self.local_type(&local.name)?;
         let declaration = format!(
             "let mut {}: {}",
             identifier(&local.name.text),
@@ -381,6 +384,32 @@ impl<'c> Generator<'c> {
         };
 
         Ok((rust, ty))
+    }
+
+    /// A local constant's declaration, made where `scope` is in scope, as a Rust statement,
+    /// together with the constant's type.
+    fn constant(
+        &self,
+        scope: &Scope,
+        constant: &Constant,
+    ) -> Result<(String, String), InternalError> {
+        let ty = self.local_type(&constant.name)?;
+        let rust = format!(
+            "let {}: {} = {};",
+            identifier(&constant.name.text),
+            rust_type(&ty)?,
+            self.value(scope, &constant.value, &ty)?
+        );
+
+        Ok((rust, ty))
+    }
+
+    /// The type of the local variable or constant declared as `name`.
+    fn local_type(&self, name: &Name) -> Result<String, InternalError> {
+        match self.checked.local_type(name.span.start) {
+            Some(ty) => Ok(ty),
+            None => internal(format!("`{}` has no type", name.text)),
+        }
     }
 
     /// A value of type `ty` to store in a variable. A variable's value that isn't cheap to copy
@@ -579,7 +608,8 @@ fn main() -> ::std::process::ExitCode {
 /// The program's routines.
 mod program {
     pub(super) fn __program() {
-        ::detour_runtime::writeln(&::detour_runtime::Text::literal("Hello, world!"));
+        let line: ::detour_runtime::Text = ::detour_runtime::Text::literal("Hello, world!");
+        ::detour_runtime::writeln(&line);
     }
 }
 "#
@@ -668,6 +698,23 @@ mod program {
              let mut n: ::core::primitive::i64 = 1_i64;\n        \
              let mut m: ::core::primitive::i64 = n;\n        \
              ::detour_runtime::writeln(&a);\n    }"
+        ));
+    }
+
+    #[test]
+    fn local_constants() {
+        let rust = generated(
+            r#"program {} [
+                   const a = "x";
+                   const n = 1;
+                   var b := a;
+                   call writeln{b};
+               ];"#,
+        );
+        assert!(rust.contains(
+            "let a: ::detour_runtime::Text = ::detour_runtime::Text::literal(\"x\");\n        \
+             let n: ::core::primitive::i64 = 1_i64;\n        \
+             let mut b: ::detour_runtime::Text = a;\n"
         ));
     }
 

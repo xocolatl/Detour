@@ -100,6 +100,16 @@ pub enum Statement {
     Call(Call),
     Assignment(Assignment),
     Local(Local),
+    Constant(Constant),
+}
+
+/// `const name = value;`: a local constant, in scope from the next statement on, with the
+/// value's type. It can't be declared again or changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Constant {
+    pub name: Name,
+    pub value: Expression,
+    pub span: Span,
 }
 
 /// `var name: Type;`, `var name: Type := value;`, or `var name := value;`: a local variable, in

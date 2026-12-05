@@ -25,8 +25,8 @@
 
 use detour_algebra::{Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{
-    Assignment, Block, Call, Expression, File, Item, Local, Mode, Name, OperatorKind, Parameter,
-    Span, Statement,
+    Assignment, Block, Call, Constant, Expression, File, Item, Local, Mode, Name, OperatorKind,
+    Parameter, Span, Statement,
 };
 
 /// Which file a declaration comes from, as the `file` attribute of `declarations`.
@@ -47,17 +47,20 @@ pub(crate) struct Facts {
     /// `{routine, parameter, type, mode, declaration}`: every parameter of every heading.
     /// `mode` is `"const"`, `"var"`, or `"out"`.
     pub parameters: Relation,
-    /// `{declaration, file, start, end}`: where each type, routine, parameter, and local
-    /// variable is declared, as the span of its name, or of the `program` keyword for the
-    /// program.
+    /// `{declaration, file, start, end}`: where each type, routine, parameter, local variable,
+    /// and local constant is declared, as the span of its name, or of the `program` keyword for
+    /// the program.
     pub declarations: Relation,
-    /// `{declaration, routine, variable, step}`: every local variable in the program, the
-    /// routine it is in, and the position of its declaration in its block, counting from 0.
+    /// `{declaration, routine, variable, step}`: every local variable and local constant in the
+    /// program, the routine it is in, and the position of its declaration in its block,
+    /// counting from 0.
     pub locals: Relation,
+    /// `{declaration}`: the locals that are constants.
+    pub constants: Relation,
     /// `{declaration, type}`: the local variables declared with a type.
     pub local_types: Relation,
-    /// `{declaration, expression}`: the local variables declared with a value, and the
-    /// expression that is the value.
+    /// `{declaration, expression}`: the locals declared with a value, which every constant is,
+    /// and the expression that is the value.
     pub initializers: Relation,
     /// `{use, type}`: every type named in one of the program's headings.
     pub type_uses: Relation,
@@ -145,6 +148,7 @@ impl Facts {
                 ],
                 rows.locals,
             )?,
+            constants: relation(&[("declaration", Integer)], rows.constants)?,
             local_types: relation(
                 &[("declaration", Integer), ("type", Text)],
                 rows.local_types,
@@ -237,6 +241,7 @@ struct Rows {
     parameters: Vec<Vec<Value>>,
     declarations: Vec<Vec<Value>>,
     locals: Vec<Vec<Value>>,
+    constants: Vec<Vec<Value>>,
     local_types: Vec<Vec<Value>>,
     initializers: Vec<Vec<Value>>,
     type_uses: Vec<Vec<Value>>,
@@ -355,6 +360,7 @@ impl Rows {
                     Statement::Call(call) => self.call(number, step, call),
                     Statement::Assignment(assignment) => self.assignment(number, step, assignment),
                     Statement::Local(local) => self.local(number, step, local, which),
+                    Statement::Constant(constant) => self.constant(number, step, constant, which),
                 }
             }
         }
@@ -371,23 +377,42 @@ impl Rows {
     /// A local variable declared in the routine numbered `routine`, at `step` of its body, in
     /// the file `which`.
     fn local(&mut self, routine: i64, step: usize, local: &Local, which: &str) {
-        let number = self.declare(&local.name.span, which);
-        self.locals.push(vec![
-            number.into(),
-            routine.into(),
-            text(&local.name),
-            (step as i64).into(),
-        ]);
-
+        let number = self.declare_local(routine, step, &local.name, which);
         if let Some(ty) = &local.ty {
             self.local_types.push(vec![number.into(), text(ty)]);
             self.type_use(ty);
         }
         if let Some(value) = &local.value {
-            let expression = self.expression(routine, step, value);
-            self.initializers
-                .push(vec![number.into(), expression.into()]);
+            self.initializer(number, routine, step, value);
         }
+    }
+
+    /// A local constant declared in the routine numbered `routine`, at `step` of its body, in
+    /// the file `which`.
+    fn constant(&mut self, routine: i64, step: usize, constant: &Constant, which: &str) {
+        let number = self.declare_local(routine, step, &constant.name, which);
+        self.constants.push(vec![number.into()]);
+        self.initializer(number, routine, step, &constant.value);
+    }
+
+    /// Records a local variable or constant called `name`, returning its number.
+    fn declare_local(&mut self, routine: i64, step: usize, name: &Name, which: &str) -> i64 {
+        let number = self.declare(&name.span, which);
+        self.locals.push(vec![
+            number.into(),
+            routine.into(),
+            text(name),
+            (step as i64).into(),
+        ]);
+
+        number
+    }
+
+    /// Records `value` as the value that the local numbered `local` is declared with.
+    fn initializer(&mut self, local: i64, routine: i64, step: usize, value: &Expression) {
+        let expression = self.expression(routine, step, value);
+        self.initializers
+            .push(vec![local.into(), expression.into()]);
     }
 
     /// A call made by the routine numbered `caller`, at `step` of its body.
