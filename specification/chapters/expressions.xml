@@ -21,24 +21,25 @@
     <production name="primary"><nt>integer-literal</nt> | <nt>approximate-literal</nt> | <nt>text-literal</nt> | <nt>boolean-literal</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
   </grammar>
 
-  <p>A name denotes the value of the variable or constant it names. Parentheses group an
-  expression and don't change its value.</p>
+  <p>A name denotes the value of the variable or constant it names, which must be in scope
+  there, and must have a value there (see <ref to="blocks"/>). Parentheses group an expression
+  and don't change its value.</p>
 
   <p>The grammar gives the operators their precedence. From the tightest to the loosest, they
   are unary <code>+</code> and <code>-</code>; then <code>*</code>, <code>/</code>,
-  <code>div</code>, and <code>mod</code>; then binary <code>+</code> and <code>-</code>; then <code>||</code>; then
-  the comparisons; then <code>not</code>; then <code>and</code>; then <code>or</code>; then
-  <code>implies</code>. Binary operators of the same precedence group to the left, except the
-  comparisons and <code>implies</code>, which don't group at all: neither can be an operand of
-  another of its kind without parentheses, so <code>a &lt; b &lt; c</code> and
-  <code>a implies b implies c</code> are errors.</p>
+  <code>div</code>, and <code>mod</code>; then binary <code>+</code> and <code>-</code>; then
+  <code>||</code>; then the comparisons; then <code>not</code>; then <code>and</code>; then
+  <code>or</code>; then <code>implies</code>. Binary operators of the same precedence group to
+  the left, except the comparisons and <code>implies</code>, which don't group at all: neither
+  can be an operand of another of its kind without parentheses, so <code>a &lt; b &lt;
+  c</code> and <code>a implies b implies c</code> are errors.</p>
 
   <p><code>not</code> is the operator only where an operand follows it. Where it is followed by
   anything else, it is a name, so <code>not &lt; 3</code> compares the variable
   <code>not</code> with 3. The same goes for the <code>if</code> that begins a conditional
   expression (see <ref to="conditional-expressions"/>).</p>
 
-  <example>
+  <example kind="expressions" given="var x := 1; var y := 5; var done := false;">
 1 + 2 * 3                  -- 7
 (1 + 2) * 3                -- 9
 10 - 4 - 3                 -- 3, as (10 - 4) - 3
@@ -80,16 +81,16 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
     <var>a</var>, and <code>a mod b</code> is either zero or has the sign of
     <var>b</var>.</p>
 
-    <example>
+    <example kind="expressions">
 7 div 2          -- 3
 -7 div 2         -- -4
 -7 mod 2         -- 1
 7 mod -2         -- -1
     </example>
 
-    <p>An operation whose result is outside the range of Integer is an error, which ends the
-    program, and so is a <code>div</code> or <code>mod</code> whose right operand is
-    zero.</p>
+    <p>An operation whose result is outside the range of Integer is a runtime error (see
+    <ref to="errors"/>), and so is a <code>div</code> or <code>mod</code> whose right operand
+    is zero.</p>
   </section>
 
   <section id="approximate-operations">
@@ -115,13 +116,14 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
       <row><cell><var>a</var> <code>/</code> <var>b</var></cell><cell>the quotient</cell></row>
     </table>
 
-    <p>An operation whose rounded result would be too large to be finite is an error, which
-    ends the program. So is a <code>/</code> whose right operand is zero, and a <code>*</code>
-    or <code>/</code> whose operands aren't zero, but whose rounded result is. A result that
+    <p>An operation whose rounded result would be too large to be finite is a runtime error (see
+    <ref to="errors"/>). So is a <code>/</code> whose right operand is zero, and a
+    <code>*</code> or <code>/</code> whose operands aren't zero, but whose rounded result
+    is. A result that
     would be negative zero is zero. No operation therefore produces anything but an
     Approximate, and two Approximates are equal exactly when they are the same number.</p>
 
-    <example>
+    <example kind="expressions">
 7e0 / 2e0          -- 3.5e0
 0.1e0 + 0.2e0      -- 3.0000000000000004e-1, the Approximate nearest the exact sum
 -(1e0 - 1e0)       -- 0e0
@@ -140,7 +142,7 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
     <p><var>a</var> <code>||</code> <var>b</var> takes Text operands, and produces the Text
     made of the characters of <var>a</var> followed by those of <var>b</var>.</p>
 
-    <example>
+    <example kind="expressions">
 "Hello, " || "world!"      -- "Hello, world!"
     </example>
   </section>
@@ -160,11 +162,12 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
     they compare by number, or Texts, which they compare character by character, by code point,
     a shorter text coming before any longer one that starts with it.</p>
 
-    <example>
+    <example kind="expressions">
 1 &lt; 2              -- true
 "ab" &lt; "b"         -- true
 "a" &lt; "ab"         -- true
 true = false       -- false
+false or 1 &lt; 2    -- true
     </example>
 
     <p><code>not</code>, <code>and</code>, <code>or</code>, and <code>implies</code> take
@@ -177,7 +180,7 @@ true = false       -- false
     when its left one is <code>false</code>, so the right operand's errors happen only if its
     value is needed.</p>
 
-    <example>
+    <example kind="expressions" given="var n := 0;">
 n &lt;> 0 and 10 div n > 1     -- never divides by zero
 n &lt;> 0 implies 10 div n > 1 -- nor does this
     </example>
@@ -202,7 +205,7 @@ n &lt;> 0 implies 10 div n > 1 -- nor does this
     chains them, and a conditional expression is an operand of an operator only in parentheses;
     without them, it is an error.</p>
 
-    <example>
+    <example kind="expressions" given="var n := -3; var done := true; var count := 4;">
 if n &lt; 0 then -n else n                    -- the absolute value of n
 if n &lt; 0 then "negative" else if n = 0 then "zero" else "positive"
 (if done then 1 else 0) + count

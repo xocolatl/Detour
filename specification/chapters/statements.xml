@@ -11,7 +11,7 @@
 
     <grammar>
       <production name="block"><t>[</t> <nt>statement</nt>* <t>]</t></production>
-      <production name="statement"><prose>a call</prose> | <prose>an assignment</prose> | <prose>a local variable declaration</prose> | <prose>a local constant declaration</prose> | <nt>if-statement</nt> | <nt>loop</nt> | <nt>break</nt> | <nt>continue</nt></production>
+      <production name="statement"><nt>call</nt> | <nt>assignment</nt> | <nt>local-variable</nt> | <nt>local-constant</nt> | <nt>if-statement</nt> | <nt>loop</nt> | <nt>break</nt> | <nt>continue</nt></production>
     </grammar>
 
     <p>A <term>block</term> holds statements in brackets, and runs them one after another. A
@@ -25,6 +25,170 @@
     statement that reads it where it might not have one is an error: it must have a value
     however the statements before the read ran. In the same way, an <code>out</code> parameter
     must have a value however its procedure's statements run to the end.</p>
+  </section>
+
+  <section id="calls">
+    <title>Call statements</title>
+
+    <grammar>
+      <production name="call"><t>call</t> <nt>name</nt> <nt>arguments</nt> <t>;</t></production>
+      <production name="arguments"><t>{</t> ( <nt>argument</nt> ( <t>,</t> <nt>argument</nt> )* <t>,</t>? )? <t>}</t></production>
+      <production name="argument"><nt>mode</nt>? ( <nt>name</nt> <t>:</t> )? <nt>expression</nt></production>
+    </grammar>
+
+    <p>A call statement runs a procedure of the name it gives, with its arguments, which are
+    matched to the procedure's parameters. A comma may follow the last argument. Each argument
+    goes to one parameter:</p>
+
+    <list>
+      <item>An argument written with a name, as in <code>line: "hi"</code>, goes to the
+      parameter of that name.</item>
+      <item>An argument without a name that is the name of a variable or constant goes to the
+      parameter of the same name, if there is one, so <code>{line}</code> is short for
+      <code>{line: line}</code>.</item>
+      <item>Any other argument without a name goes to the only parameter of a heading that has
+      just one, if it is the call's only argument.</item>
+    </list>
+
+    <p>An argument is written with the mode of its parameter: with <code>var</code> or
+    <code>out</code> for a parameter of that mode, and for a <code>const</code> parameter,
+    without a mode, or with <code>const</code>. Writing the mode makes it plain at the call
+    which variables the procedure may change. As in headings, a mode word is a keyword only
+    where a name or a literal follows it.</p>
+
+    <p>An argument passed as <code>var</code> or <code>out</code> must be a variable that can
+    be changed: a local variable, or a <code>var</code> or <code>out</code> parameter, but not a
+    <code>const</code> parameter or a local constant. No variable can be passed as
+    <code>var</code> or <code>out</code> more than once in the same call.</p>
+
+    <p>A call evaluates its <code>const</code> arguments in the order they are written, and
+    then runs the procedure's block. A <code>const</code> parameter holds its argument's value
+    as it was then, even if the procedure changes the variable it came from through another
+    parameter. A <code>var</code> parameter is the variable passed to it, so a change to the
+    parameter is a change to that variable. An <code>out</code> parameter starts without a
+    value, and when the procedure ends, the variable passed to it gets the parameter's value.
+    The call statement is done when the procedure's block is.</p>
+
+    <example kind="program" exit="21">
+-- Exchanges the values of `a` and `b`.
+procedure swap{var a: Integer, var b: Integer} [
+    const old = a;
+    a := b;
+    b := old;
+];
+
+-- Gives `twice` the double of `n`.
+procedure double{n: Integer, out twice: Integer} [
+    twice := n * 2;
+];
+
+program {var exit_code: Integer} [
+    var x := 1;
+    var y := 2;
+    call swap{var a: x, var b: y};
+    var z: Integer;
+    call double{n: x, out twice: z};
+    exit_code := z * 5 + y;
+];
+    </example>
+
+    <p>After the calls, <code>x</code> is 2 and <code>y</code> is 1, so <code>z</code> is 4,
+    and the program's exit status is 21.</p>
+
+    <section id="call-resolution">
+      <title>Choosing the procedure</title>
+
+      <p>Several procedures can have the name a call gives (see
+      <ref to="procedure-declarations"/>). A procedure's heading <term>fits</term> a call when
+      each argument goes to one of its parameters, as described above, each parameter gets
+      exactly one argument, and each argument has its parameter's type and is written with its
+      parameter's mode. The call runs the one procedure of its name whose heading fits it. It is
+      an error if no procedure has that name, if no heading fits, and if more than one
+      does.</p>
+
+      <example kind="declarations">
+procedure show{line: Text} [
+    call writeln{line};
+];
+
+procedure show{number: Integer} [
+    call writeln{"a number"};
+];
+
+procedure greet{name: Text} [
+    call show{name};          -- the only argument, of type Text
+    call show{number: 42};    -- named, and an Integer
+];
+      </example>
+    </section>
+  </section>
+
+  <section id="assignments">
+    <title>Assignments</title>
+
+    <grammar>
+      <production name="assignment"><nt>name</nt> <t>:=</t> <nt>expression</nt> <t>;</t></production>
+    </grammar>
+
+    <p>An assignment evaluates its expression and gives its value to the variable it names,
+    which replaces whatever value the variable had. The variable must be in scope, and must be
+    one that can be changed: a local variable, or a <code>var</code> or <code>out</code>
+    parameter. A <code>const</code> parameter and a local constant can't be assigned. The value
+    must have the variable's type.</p>
+
+    <p>A statement that starts with a name followed by <code>:=</code> is always an assignment,
+    even if the name is a keyword elsewhere, so <code>loop := 3;</code> assigns a variable named
+    <code>loop</code>.</p>
+  </section>
+
+  <section id="local-variables">
+    <title>Local variables</title>
+
+    <grammar>
+      <production name="local-variable"><t>var</t> <nt>name</nt> ( <t>:</t> <nt>type-name</nt> ( <t>:=</t> <nt>expression</nt> )? | <t>:=</t> <nt>expression</nt> ) <t>;</t></production>
+    </grammar>
+
+    <p>A local variable declaration declares a variable, which is in scope from the next
+    statement to the end of the block (see <ref to="blocks"/>). Its type is the type it is
+    declared with, or without one, the type of the value it is declared with. A value it is
+    declared with must have its type, and is the variable's first value. A variable declared
+    without a value has none until a statement gives it one.</p>
+
+    <example kind="statements">
+var count: Integer;
+var name: Text := "Detour";
+var total := 0;            -- an Integer, the type of 0
+count := total + 1;
+    </example>
+  </section>
+
+  <section id="local-constants">
+    <title>Local constants</title>
+
+    <grammar>
+      <production name="local-constant"><t>const</t> <nt>name</nt> <t>=</t> <nt>expression</nt> <t>;</t></production>
+    </grammar>
+
+    <p>A local constant declaration gives a name to the value of its expression, evaluated when
+    the declaration runs. The constant has the value's type, and is in scope like a local
+    variable, but it can't be assigned, nor passed as <code>var</code> or <code>out</code>.
+    Like any declaration in a loop's body, a constant declared there is evaluated afresh on each
+    pass.</p>
+
+    <example kind="statements">
+const limit = 10;
+const greeting = "Hello, " || "world";
+var tries := 0;
+while tries &lt; limit loop [
+    tries := tries + 1;
+];
+    </example>
+
+    <note>
+      <p>A constant's declaration is written with <code>=</code> rather than
+      <code>:=</code>, since it says what the name is, rather than giving a variable a
+      value.</p>
+    </note>
   </section>
 
   <section id="if-statements">
@@ -42,7 +206,7 @@
     <p>Every branch is a block, so an <code>else</code> always belongs to the <code>if</code>
     whose block it follows, and only <code>else if</code> continues the same statement.</p>
 
-    <example>
+    <example kind="statements" given="var n := 7;">
 var word: Text;
 if n mod 2 = 0 then [
     word := "even";
@@ -94,7 +258,7 @@ call writeln{word};
     <code>continue</code> is an error, and so is giving a loop a name that a loop around it
     already has. Loop names are apart from the names of variables and constants.</p>
 
-    <example>
+    <example kind="statements">
 var i := 0;
 var total := 0;
 while i &lt; 10 loop [
@@ -108,7 +272,7 @@ while i &lt; 10 loop [
 
     <p>This adds up the odd numbers from 1 to 9. A named loop leaves two loops at once:</p>
 
-    <example>
+    <example kind="statements">
 var i := 0;
 while i &lt; 10 loop as rows [
     i := i + 1;

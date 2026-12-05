@@ -18,16 +18,16 @@
 //! program's text, and its own tests make sure it is sound.
 //!
 //! Statements are numbered too, and they are the nodes of each routine's control-flow graph,
-//! together with an entry node and an exit node for the routine. `flow` holds the graph's
-//! edges: from each statement to the next in its block, from the last statement of a block to
-//! the statement after whatever contains the block, and from an `if` statement to the start of
-//! each of its branches, and straight on when it has no `else`. An `else if` is an `if`
-//! statement of its own, in an `else` block that holds only it, so that each condition is
-//! evaluated only if the conditions before it fail. A loop's test leads into its body and past
-//! the loop, and the end of the body leads back to the test, as `continue` does, while `break`
-//! leads past the loop. A loop that tests after its body has a node of its own for the test,
-//! placed where the loop is, so that the body's locals aren't in scope in the condition. Rules that depend on what can happen
-//! before or after a statement, such as whether a variable has a value yet, follow the edges.
+//! together with an entry node and an exit node for the routine. `flow` holds the graph's edges:
+//! from each statement to the next in its block, from the last statement of a block to the
+//! statement after whatever contains the block, and from an `if` statement to the start of each of
+//! its branches, and straight on when it has no `else`. An `else if` is an `if` statement of its
+//! own, in an `else` block that holds only it, so that each condition is evaluated only if the
+//! conditions before it fail. A loop's test leads into its body and past the loop, and the end of
+//! the body leads back to the test, as `continue` does, while `break` leads past the loop. A loop
+//! that tests after its body has a node of its own for the test, placed where the loop is, so that
+//! the body's locals aren't in scope in the condition. Rules that depend on what can happen before
+//! or after a statement, such as whether a variable has a value yet, follow the edges.
 //!
 //! Each statement also records its block and its position there, and which statements contain
 //! it, which is what scope depends on: a local variable is in scope in the statements after its

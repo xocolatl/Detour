@@ -58,9 +58,9 @@ pub struct Token {
 }
 
 /// Longer symbols come first so that, for example, `:=` isn't read as `:` then `=`.
-const SYMBOLS: [&str; 23] = [
-    ":=", "->", "<=", ">=", "<>", "||", "{", "}", "[", "]", "(", ")", ",", ";", ":", ".", "=", "<",
-    ">", "+", "-", "*", "/",
+const SYMBOLS: [&str; 22] = [
+    ":=", "->", "<=", ">=", "<>", "||", "{", "}", "[", "]", "(", ")", ",", ";", ":", "=", "<", ">",
+    "+", "-", "*", "/",
 ];
 
 /// Splits `src` into tokens, skipping whitespace.
@@ -96,7 +96,7 @@ pub fn lex(src: &str) -> Vec<Token> {
             TokenKind::Word
         } else if c.is_ascii_digit() {
             // A point is part of the number only if a digit follows it, and so is an exponent:
-            // otherwise the point or the `e` starts a token of its own, as in `3.x` or `3e`.
+            // otherwise the number ends before the point or the `e`, as in `3.x` or `3e`.
             pos += len_while(rest, |c| c.is_ascii_digit());
             let fraction = src[pos..]
                 .strip_prefix('.')
@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn rationals_need_digits_after_the_point() {
         assert_eq!(kinds("3.0"), [(Rational, "3.0")]);
-        assert_eq!(kinds("3.x"), [(Integer, "3"), (Symbol, "."), (Word, "x")]);
+        assert_eq!(kinds("3.x"), [(Integer, "3"), (Unknown, "."), (Word, "x")]);
     }
 
     #[test]

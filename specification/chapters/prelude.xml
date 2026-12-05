@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<chapter id="prelude">
+  <title>The prelude</title>
+
+  <p>The <term>prelude</term> is a set of declarations that every program has without
+  declaring them. A program uses what the prelude declares exactly as it uses its own
+  declarations, and only the prelude can declare built-ins (see <ref to="built-ins"/>). These
+  are its declarations:</p>
+
+  <example kind="prelude">
+type Boolean;
+type Integer;
+type Text;
+type Approximate;
+
+procedure writeln{line: Text};
+
+program {var exit_code: Integer};
+  </example>
+
+  <p>The types are the built-in types (see <ref to="built-in-types"/>).</p>
+
+  <p><code>writeln</code> writes the characters of <code>line</code> to standard output,
+  followed by a line feed, U+000A. A failure to write is a runtime error (see
+  <ref to="errors"/>).</p>
+
+  <p>The prelude's program declaration has no block, since the program doesn't start there.
+  Its heading lists what a program can ask for in its own program declaration (see
+  <ref to="program-declarations"/>):</p>
+
+  <table>
+    <head>
+      <cell>Parameter</cell>
+      <cell>What it is</cell>
+    </head>
+    <row>
+      <cell><code>var exit_code: Integer</code></cell>
+      <cell>the program's exit status, which is 0 when the program starts (see
+      <ref to="running"/>)</cell>
+    </row>
+  </table>
+</chapter>

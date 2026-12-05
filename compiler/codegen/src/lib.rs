@@ -27,12 +27,12 @@
 //! Rust's own check that variables are assigned before use then agrees with the checker's.
 //!
 //! Variables. A local variable is a Rust local, declared where the Detour one is, and so is an
-//! `out` parameter, declared at the start. A local constant is a Rust local that isn't `mut`. Both are owned by the routine, unlike `const` and
-//! `var` parameters, which belong to the caller. An assignment, or a local variable's
-//! declaration, that reads a value that isn't cheap to copy from a variable moves it where the
-//! checker says nothing needs the variable's value afterwards (see `detour_check::Checked::
-//! moves`), and clones it, which for `Text` only counts one more reference, where something
-//! does.
+//! `out` parameter, declared at the start. A local constant is a Rust local that isn't `mut`. Both
+//! are owned by the routine, unlike `const` and `var` parameters, which belong to the caller. An
+//! assignment, or a local variable's declaration, that reads a value that isn't cheap to copy from
+//! a variable moves it where the checker says nothing needs the variable's value afterwards (see
+//! `detour_check::Checked::moves`), and clones it, which for `Text` only counts one more
+//! reference, where something does.
 //!
 //! Operations. Each arithmetic operator on Integer or Text is a runtime function, which takes
 //! Integers by value and Texts by reference, as `const` parameters are passed, and returns its
@@ -501,31 +501,84 @@ impl<'c> Generator<'c> {
         };
 
         // Arguments are matched to parameters by the checker, and passed in the order the
-        // callee's heading declares its parameters.
-        let mut arguments: HashMap<String, &Argument> = HashMap::new();
-        for argument in &call.arguments {
+        // callee's heading declares its parameters. Each is known by its position among the
+        // arguments as written.
+        let mut arguments: HashMap<String, (usize, &Argument)> = HashMap::new();
+        for (written, argument) in call.arguments.iter().enumerate() {
             let Some(parameter) = self.checked.parameter(argument.span.start) else {
                 return internal("an argument with no parameter");
             };
-            arguments.insert(parameter, argument);
+            arguments.insert(parameter, (written, argument));
         }
 
+        // A `const` argument is the value it has when the call is made. One that would be lent
+        // from a variable the same call passes as `var` is copied instead, since the variable
+        // can't be lent and changed at once, and the copy keeps that value whatever the callee
+        // does to the variable. The checker ensures the modes match the parameters'.
+        let changed: Vec<&str> = call
+            .arguments
+            .iter()
+            .filter(|argument| argument.mode == Mode::Var)
+            .filter_map(|argument| match &argument.value {
+                Expression::Name(name) => Some(name.text.as_str()),
+                _ => None,
+            })
+            .collect();
+
+        // Only `const` arguments are evaluated, since a `var` or `out` argument is a variable,
+        // and they are evaluated in the order they are written, which shows when more than one
+        // of them fails. Rust evaluates a call's arguments in the order they are passed, so
+        // where that order is different, the `const` arguments are evaluated first, in a block,
+        // into locals of their own.
         let mut inputs = Vec::new();
         let mut targets = Vec::new();
+        let mut evaluated: Vec<(usize, String)> = Vec::new();
         for parameter in &callee.parameters {
-            let Some(&argument) = arguments.get(&parameter.name.text) else {
+            let Some(&(written, argument)) = arguments.get(&parameter.name.text) else {
                 return internal(format!("no argument for `{}`", parameter.name.text));
             };
             let value = &argument.value;
-            match parameter.mode {
-                Mode::Const => inputs.push(self.argument(scope, value, &parameter.ty.text)?),
-                Mode::Var => inputs.push(format!("&mut {}", self.place(scope, value)?)),
-                Mode::Out => targets.push(self.place(scope, value)?),
+            let ty = &parameter.ty.text;
+            let input = match parameter.mode {
+                Mode::Const if !is_copy(ty) && lends(value, &changed) => {
+                    format!("&{}", self.value(scope, value, ty)?)
+                }
+                Mode::Const => self.argument(scope, value, ty)?,
+                Mode::Var => format!("&mut {}", self.place(scope, value)?),
+                Mode::Out => {
+                    targets.push(self.place(scope, value)?);
+                    continue;
+                }
+            };
+            if parameter.mode == Mode::Const {
+                evaluated.push((written, input.clone()));
+                inputs.push((Some(written), input));
+            } else {
+                inputs.push((None, input));
             }
         }
 
-        let invocation = format!("{path}({})", inputs.join(", "));
-        Ok(format!("{};", assigning(&targets, invocation)))
+        let in_order = evaluated.is_sorted_by_key(|(written, _)| *written);
+        let local = |written: usize| format!("__argument{written}");
+        let passed: Vec<String> = inputs
+            .into_iter()
+            .map(|(written, input)| match written {
+                Some(written) if !in_order => local(written),
+                _ => input,
+            })
+            .collect();
+        let invocation = format!("{path}({})", passed.join(", "));
+        let statement = format!("{};", assigning(&targets, invocation));
+        if in_order {
+            return Ok(statement);
+        }
+
+        evaluated.sort_by_key(|(written, _)| *written);
+        let lets: Vec<String> = evaluated
+            .iter()
+            .map(|(written, input)| format!("let {} = {input};", local(*written)))
+            .collect();
+        Ok(format!("{{ {} {statement} }}", lets.join(" ")))
     }
 
     /// An assignment, made where `scope` is in scope, as a Rust statement.
@@ -864,6 +917,19 @@ fn supplied(parameter: &Parameter) -> Result<&'static str, InternalError> {
     match SUPPLIED.iter().find(|(a, _)| *a == attribute) {
         Some((_, field)) => Ok(field),
         None => internal(format!("the runtime doesn't supply `{attribute}`")),
+    }
+}
+
+/// Whether passing `value` as a `const` argument of a type that isn't cheap to copy would lend
+/// one of the variables named in `variables`: a variable is lent, and so is either branch of an
+/// `if` expression. Any other value is computed afresh.
+fn lends(value: &Expression, variables: &[&str]) -> bool {
+    match value {
+        Expression::Name(name) => variables.contains(&name.text.as_str()),
+        Expression::If {
+            then, otherwise, ..
+        } => lends(then, variables) || lends(otherwise, variables),
+        _ => false,
     }
 }
 
@@ -1245,6 +1311,24 @@ mod program {
                 }
             }
         }"
+        ));
+    }
+
+    #[test]
+    fn arguments_are_evaluated_in_the_order_they_are_written() {
+        // In the heading's order already, so passed as they are.
+        let rust = generated(
+            "procedure p{a: Integer, b: Text} []; program {} [ call p{a: 1, b: \"x\"}; ];",
+        );
+        assert!(rust.contains("p(1_i64, &::detour_runtime::Text::literal(\"x\"));"));
+
+        // Written in another order, so evaluated first, in that order.
+        let rust = generated(
+            "procedure p{a: Integer, b: Text} []; program {} [ call p{b: \"x\", a: 1}; ];",
+        );
+        assert!(rust.contains(
+            "{ let __argument0 = &::detour_runtime::Text::literal(\"x\"); \
+             let __argument1 = 1_i64; p(__argument1, __argument0); }"
         ));
     }
 

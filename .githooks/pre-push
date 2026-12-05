@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 #
-# Formatting, lints, and tests for every commit being pushed.
+# Formatting, lints, and tests for every commit being pushed, and a build of the specification.
+#
+# The tests include comparing the specification with the implementation
+# (compiler/cli/tests/specification.rs), and building the specification checks it against its
+# schema and stops at a broken cross-reference, so neither can drift without the push failing.
 #
 # Git passes one line per ref being pushed on stdin:
 #
@@ -61,12 +65,16 @@ while read -r local_ref local_object _remote_ref _remote_object; do
         continue
     fi
 
-    # --locked fails if Cargo.lock doesn't match the committed Cargo.toml files.
+    # --locked fails if Cargo.lock doesn't match the committed Cargo.toml files. A commit from
+    # before the specification existed has nothing to build there.
     if ! (
         cd "$scratch/compiler"
         quietly cargo fmt --check &&
             quietly cargo clippy --locked --all-targets -- -D warnings &&
-            quietly cargo test --locked
+            quietly cargo test --locked &&
+            if [ -x "$scratch/specification/build" ]; then
+                quietly "$scratch/specification/build"
+            fi
     ) </dev/null; then
         echo "pre-push: $local_ref failed the checks above" >&2
         status=1

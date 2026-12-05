@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<chapter id="types">
+  <title>Types and values</title>
+
+  <p>A <term>type</term> is a named set of values. Every variable, constant, parameter, and
+  expression has a type, which the program's text determines before it runs: a variable only
+  ever holds values of its type, and an expression only ever denotes values of its type. The
+  types so far have no values in common.</p>
+
+  <p>A value is never converted to another type to fit where it is used. An operator takes only
+  operands of the types it is defined for, and a parameter only arguments of its own type, so
+  <code>1 + 2e0</code> is an error, and so is passing an Integer where a Text is wanted.</p>
+
+  <p>Two values are equal when they are the same value, and only then: no operator can tell
+  equal values apart. The comparison <code>=</code> takes two values of the same type, of any
+  type, and is <code>true</code> exactly when they are equal (see
+  <ref to="boolean-operations"/>).</p>
+
+  <section id="built-in-types">
+    <title>Built-in types</title>
+
+    <p>The prelude (see <ref to="prelude"/>) declares the types every program can use:</p>
+
+    <table>
+      <head>
+        <cell>Type</cell>
+        <cell>Values</cell>
+        <cell>Literals and operators</cell>
+      </head>
+      <row>
+        <cell>Boolean</cell>
+        <cell><code>true</code> and <code>false</code>, the two relations with no
+        attributes</cell>
+        <cell><ref to="boolean-literals"/>, <ref to="boolean-operations"/></cell>
+      </row>
+      <row>
+        <cell>Integer</cell>
+        <cell>the whole numbers from -9223372036854775808 to 9223372036854775807</cell>
+        <cell><ref to="integer-literals"/>, <ref to="integer-operations"/></cell>
+      </row>
+      <row>
+        <cell>Approximate</cell>
+        <cell>the finite binary floating-point numbers of IEEE 754's binary64 format, with a
+        single zero</cell>
+        <cell><ref to="approximate-literals"/>, <ref to="approximate-operations"/></cell>
+      </row>
+      <row>
+        <cell>Text</cell>
+        <cell>the sequences of characters, of any length, including the empty one</cell>
+        <cell><ref to="text-literals"/>, <ref to="text-operations"/></cell>
+      </row>
+    </table>
+
+    <p>A <term>character</term> is a Unicode scalar value: any code point from
+    <code>0</code> to <code>10FFFF</code> except the surrogates, from <code>D800</code> to
+    <code>DFFF</code>. Two Texts are equal when they have the same characters in the same order.
+    Texts aren't normalized, so two Texts that look alike can be different values.</p>
+  </section>
+</chapter>

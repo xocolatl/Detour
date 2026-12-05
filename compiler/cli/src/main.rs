@@ -7,9 +7,10 @@
 //! ```
 //!
 //! Building checks the program, generates a Rust crate for it (see `detour-codegen`) in a cache
-//! directory, and builds that crate with Cargo, whose output is shown only if the build fails. Every program shares one Cargo target directory
-//! in the cache, so the runtime is compiled once per build profile rather than once per
-//! program. Builds are debug builds unless `--release` asks for an optimized one.
+//! directory, and builds that crate with Cargo, whose output is shown only if the build fails.
+//! Every program shares one Cargo target directory in the cache, so the runtime is compiled once
+//! per build profile rather than once per program. Builds are debug builds unless `--release` asks
+//! for an optimized one.
 //!
 //! The cache is `$DETOUR_CACHE` if it is set, and otherwise the user's cache directory:
 //! `$XDG_CACHE_HOME/detour`, or `~/Library/Caches/detour` on macOS, or `~/.cache/detour`.

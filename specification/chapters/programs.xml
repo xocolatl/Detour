@@ -1,0 +1,184 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<chapter id="programs">
+  <title>Programs and declarations</title>
+
+  <p>A program is a source text made of <term>declarations</term>, each of which declares a
+  type, a procedure, a function, or where the program starts:</p>
+
+  <grammar>
+    <production name="program-text"><nt>declaration</nt>*</production>
+    <production name="declaration"><nt>type-declaration</nt> | <nt>procedure-declaration</nt> | <nt>function-declaration</nt> | <nt>program-declaration</nt></production>
+  </grammar>
+
+  <p>The order of the declarations has no meaning: a declaration can use what any other
+  declares, before or after it. A program can also use everything the prelude declares (see
+  <ref to="prelude"/>), as if it had declared it itself.</p>
+
+  <p>Types, procedures and functions, variables and constants, and loops (see
+  <ref to="loops"/>) each have names of their own kind, and where a name is used always shows
+  which kind it is, so a type, a procedure, a variable, and a loop can all have the same
+  name.</p>
+
+  <section id="brackets">
+    <title>Brackets and terminators</title>
+
+    <p>Braces, <code>{</code> and <code>}</code>, enclose what has no order, such as the
+    parameters of a heading and the arguments of a call, which are told apart by their names.
+    Square brackets, <code>[</code> and <code>]</code>, enclose what has an order, such as the
+    statements of a block, which run one after another. Parentheses only group
+    expressions.</p>
+
+    <p>Every declaration and every statement ends with <code>;</code>, including one that ends
+    with a block of its own, so the end of each is always marked the same way.</p>
+  </section>
+
+  <section id="built-ins">
+    <title>Built-ins</title>
+
+    <p>A type declared without a definition, and a procedure or function declared without a
+    body, is <term>built in</term>: rather than being defined in Detour, it is provided along
+    with the language. Only the prelude declares built-ins. In a program, a declaration of a
+    type without a definition, or of a procedure or function without a body, is an error.</p>
+  </section>
+
+  <section id="type-declarations">
+    <title>Type declarations</title>
+
+    <grammar>
+      <production name="type-declaration"><t>type</t> <nt>name</nt> <t>;</t></production>
+      <production name="type-name"><nt>name</nt></production>
+    </grammar>
+
+    <p>A type declaration declares a type of that name. No two types can have the same name. A
+    type name, wherever it is used, must name a declared type.</p>
+
+    <note>
+      <p>Type definitions aren't specified yet, so a type declaration has none, and only the
+      prelude can declare types for now.</p>
+    </note>
+  </section>
+
+  <section id="headings">
+    <title>Headings</title>
+
+    <grammar>
+      <production name="heading"><t>{</t> ( <nt>parameter</nt> ( <t>,</t> <nt>parameter</nt> )* <t>,</t>? )? <t>}</t></production>
+      <production name="parameter"><nt>mode</nt>? <nt>name</nt> <t>:</t> <nt>type-name</nt></production>
+      <production name="mode"><t>const</t> | <t>var</t> | <t>out</t></production>
+    </grammar>
+
+    <p>A <term>heading</term> is like the heading of a relation: a set of
+    <term>parameters</term>, each with a name and a type, in no particular order. No two
+    parameters of a heading can have the same name. A comma may follow the last parameter.</p>
+
+    <p>A parameter's <term>mode</term> says what a procedure can do with the variable or value
+    passed to it, and is <code>const</code> when none is written:</p>
+
+    <table>
+      <head>
+        <cell>Mode</cell>
+        <cell>The parameter</cell>
+      </head>
+      <row>
+        <cell><code>const</code></cell>
+        <cell>holds the value of its argument when the call was made, which the procedure can
+        read but not change</cell>
+      </row>
+      <row>
+        <cell><code>var</code></cell>
+        <cell>is the variable passed to it, which the procedure can read and change</cell>
+      </row>
+      <row>
+        <cell><code>out</code></cell>
+        <cell>has no value at first, and must be given one however the procedure runs to its
+        end; the variable passed to it then gets that value</cell>
+      </row>
+    </table>
+
+    <p>A mode word is a keyword only where a name follows it, so <code>{out: Text}</code> is a
+    heading with a single <code>const</code> parameter named <code>out</code>. A heading's
+    parameters are in scope throughout the block of its declaration (see
+    <ref to="blocks"/>).</p>
+  </section>
+
+  <section id="procedure-declarations">
+    <title>Procedure declarations</title>
+
+    <grammar>
+      <production name="procedure-declaration"><t>procedure</t> <nt>name</nt> <nt>heading</nt> <nt>block</nt>? <t>;</t></production>
+    </grammar>
+
+    <p>A <term>procedure</term> is run by a call statement (see <ref to="calls"/>), which
+    runs its block. A procedure has no value. What it does is change things: the variables
+    passed to it as <code>var</code> or <code>out</code>, and the world outside the program,
+    as <code>writeln</code> does by writing a line. A procedure can call itself.</p>
+
+    <p>Several procedures can have the same name. A call chooses among them by its arguments,
+    and it is an error if its arguments fit more than one (see <ref to="call-resolution"/>).
+    A procedure declaration without a block declares a built-in procedure, which only the
+    prelude can do.</p>
+
+    <example kind="declarations">
+-- Writes `line` twice.
+procedure echo{line: Text} [
+    call writeln{line};
+    call writeln{line};
+];
+
+-- Gives `count` one more than it had.
+procedure increment{var count: Integer} [
+    count := count + 1;
+];
+    </example>
+  </section>
+
+  <section id="function-declarations">
+    <title>Function declarations</title>
+
+    <grammar>
+      <production name="function-declaration"><t>function</t> <nt>name</nt> <nt>heading</nt> <t>-></t> <nt>type-name</nt> <t>;</t></production>
+    </grammar>
+
+    <p>A <term>function</term> computes a value, its <term>result</term>, from the values of its
+    parameters, and changes nothing. The type after <code>-></code> is its result's type. A
+    function's parameters are therefore all <code>const</code>, and a parameter with another
+    mode is an error. Only a function has a result, so a function declared without
+    <code>-></code> and a type is an error, and so is a procedure declared with them.</p>
+
+    <example kind="declarations" valid="no">
+function area{width: Integer, height: Integer} -> Integer;
+    </example>
+
+    <p>This declares a function named <code>area</code>, whose result is an Integer. Without a
+    body, it would be a built-in, so outside the prelude it is an error.</p>
+
+    <note>
+      <p>Function bodies, and invoking functions, aren't specified yet. So far only the prelude
+      can declare a function, as a built-in, and it declares none. A call statement can't run
+      a function, since a call statement runs procedures.</p>
+    </note>
+  </section>
+
+  <section id="program-declarations">
+    <title>The program declaration</title>
+
+    <grammar>
+      <production name="program-declaration"><t>program</t> <nt>heading</nt> <nt>block</nt> <t>;</t></production>
+    </grammar>
+
+    <p>Every program has exactly one program declaration, whose block is where the program
+    starts (see <ref to="running"/>). Its heading asks for what the program needs from where it
+    runs. The prelude's own program declaration lists what can be asked for (see
+    <ref to="prelude"/>), and each parameter of a program's heading must be one of those, with
+    the same name, type, and mode. A program asks only for what it uses, so its heading may
+    leave out any of them, or all.</p>
+
+    <example kind="program" exit="3">
+program {var exit_code: Integer} [
+    exit_code := 3;
+];
+    </example>
+
+    <p>This program ends with exit status 3.</p>
+  </section>
+</chapter>

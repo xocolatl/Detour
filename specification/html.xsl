@@ -90,7 +90,8 @@
   <!-- Chapters and sections, with headings one level deeper for each level of nesting. -->
 
   <xsl:template match="chapter | section">
-    <xsl:variable name="level" select="count(ancestor-or-self::chapter | ancestor-or-self::section) + 1"/>
+    <xsl:variable name="level"
+                  select="count(ancestor-or-self::chapter | ancestor-or-self::section) + 1"/>
     <section id="{@id}">
       <xsl:element name="h{$level}">
         <span class="number">

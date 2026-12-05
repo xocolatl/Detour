@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<chapter id="running">
+  <title>Running a program</title>
+
+  <p>A program runs by running the block of its program declaration, with what its heading
+  asks for supplied to it (see <ref to="prelude"/>). It ends when that block ends, or at a
+  runtime error.</p>
+
+  <p>When the program ends, its <term>exit status</term> is the value <code>exit_code</code>
+  has then, which must be from 0 to 255. A program that doesn't ask for
+  <code>exit_code</code> ends with exit status 0. Everything the program has written to
+  standard output is written by the time it ends.</p>
+
+  <example kind="program" exit="0" output="Hello, world!&#10;">
+program {} [
+    call writeln{"Hello, world!"};
+];
+  </example>
+
+  <section id="errors">
+    <title>Runtime errors</title>
+
+    <p>Where this specification says that a text that does something is an error, that text
+    isn't a valid program, and it isn't run. A <term>runtime error</term> is different: it is
+    something that goes wrong while a valid program runs, such as a division by zero, or an
+    operation whose result is too large for its type.</p>
+
+    <p>A runtime error ends the program at once. A message that describes it is written to
+    standard error, and the program ends with exit status 1. What the program wrote before the
+    error stays written. An <code>exit_code</code> that isn't from 0 to 255 when the program
+    ends is a runtime error too.</p>
+
+    <example kind="program" exit="1" output="before&#10;">
+program {var exit_code: Integer} [
+    call writeln{"before"};
+    exit_code := 10 div exit_code;
+    call writeln{"after"};
+];
+    </example>
+
+    <p>This program writes <code>before</code>, and then ends with a runtime error, since
+    <code>exit_code</code> is 0 at the division.</p>
+  </section>
+</chapter>

@@ -68,7 +68,7 @@
     inside a block comment and a <code>/*</code> inside a line comment are ordinary characters,
     and so are quotation marks.</p>
 
-    <example>
+    <example kind="statements">
 -- A line comment runs to the end of its line.
 call writeln{"hi"};  -- It can follow code.
 
@@ -81,7 +81,7 @@ call writeln{"hi"};  -- It can follow code.
       <p>Since quotation marks mean nothing inside a comment, this comment ends at its first
       <code>*/</code>, and what follows is a text literal that has no closing quotation
       mark:</p>
-      <example valid="no">
+      <example kind="statements" valid="no">
 /* "*/" */
       </example>
     </note>
@@ -135,7 +135,7 @@ call writeln{"hi"};  -- It can follow code.
     (see <ref to="boolean-literals"/>), which are reserved everywhere, so that neither can be
     given another meaning.</p>
 
-    <example>
+    <example kind="declarations">
 procedure type{out: Text} [
     call writeln{out};
 ];
@@ -184,7 +184,7 @@ procedure type{out: Text} [
       zero to be anything but zero: smaller than about 5e-324, the smallest positive
       Approximate. A literal that is zero, such as <code>0e0</code>, denotes zero.</p>
 
-      <example>
+      <example kind="expressions">
 1e3          -- one thousand
 1.5E-3       -- three two-thousandths, or as near as an Approximate comes
 2e+10        -- twenty billion
@@ -248,10 +248,10 @@ procedure type{out: Text} [
 
       <p>A backslash that doesn't begin one of these escapes is an error.</p>
 
-      <example>
+      <example kind="expressions">
 "Hello, world!"
 "a \"quoted\" word"
-"caf\u{e9}"
+"caf\u{e9}"           -- "café"
 "one\ttwo"
       </example>
 
@@ -269,7 +269,7 @@ procedure type{out: Text} [
     <p>The remaining tokens are punctuation:</p>
 
     <grammar>
-      <production name="symbol"><t>{</t> | <t>}</t> | <t>[</t> | <t>]</t> | <t>(</t> | <t>)</t> | <t>,</t> | <t>;</t> | <t>:</t> | <t>:=</t> | <t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t> | <t>-></t> | <t>+</t> | <t>-</t> | <t>*</t> | <t>||</t></production>
+      <production name="symbol"><t>{</t> | <t>}</t> | <t>[</t> | <t>]</t> | <t>(</t> | <t>)</t> | <t>,</t> | <t>;</t> | <t>:</t> | <t>:=</t> | <t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t> | <t>-></t> | <t>+</t> | <t>-</t> | <t>*</t> | <t>/</t> | <t>||</t></production>
     </grammar>
   </section>
 </chapter>

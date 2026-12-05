@@ -2,10 +2,10 @@
 //!
 //! The parser is hand-written recursive descent over the lexer's tokens, with one function per
 //! construct. It covers only part of the language so far: type declarations without a
-//! definition, functions, procedures, the `program` declaration, and blocks of `call`
-//! statements, assignments, local variables, local constants, `if` statements, and loops. Valid Detour that it
-//! doesn't handle yet is reported as not supported yet, rather than as a mistake, so the
-//! diagnostics double as a list of what is still to do.
+//! definition, functions without a body, procedures, the `program` declaration, and blocks of
+//! `call` statements, assignments, local variables, local constants, `if` statements, and
+//! loops. Valid Detour that it doesn't handle yet is reported as not supported yet, rather than
+//! as a mistake, so the diagnostics double as a list of what is still to do.
 //!
 //! Keywords are contextual: a word is a keyword only where the grammar expects that keyword,
 //! and anywhere else it is an ordinary name. Where a keyword is optional and a name could
@@ -26,8 +26,8 @@
 //! reports the problem, then starts again just after the construct's first token and skips
 //! ahead to where the next one plausibly starts. It keeps track of brackets and braces while
 //! skipping, so that it doesn't stop inside a nested block. Parentheses never hold a `;`, so an
-//! unclosed one doesn't stop it at the end of the statement. Everything understood before the error is kept,
-//! both in the tree and in the highlighting.
+//! unclosed one doesn't stop it at the end of the statement. Everything understood before the
+//! error is kept, both in the tree and in the highlighting.
 
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
@@ -759,7 +759,7 @@ impl<'s> Parser<'s> {
     /// | operators                                   | associativity |
     /// |---------------------------------------------|---------------|
     /// | unary `+` and `-`                           | right         |
-    /// | `*`, `div`, `mod`                           | left          |
+    /// | `*`, `/`, `div`, `mod`                      | left          |
     /// | `+`, `-`                                    | left          |
     /// | `||`                                        | left          |
     /// | `=`, `<>`, `<`, `<=`, `>`, `>=`             | none          |

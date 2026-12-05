@@ -1,42 +1,14 @@
 //! Runs the `detour` command the way a programmer would, on real programs.
 //!
-//! Building runs Cargo on the generated crates, so these tests are slower than the others. They
-//! share one cache in Cargo's directory for test files, so the runtime is compiled only once.
+//! Building runs Cargo on the generated crates, so these tests are slower than the others.
 
-use std::fs;
-use std::path::PathBuf;
-use std::process::{Command, Output};
+mod common;
+
+use std::process::Command;
+
+use common::{detour, program, scratch, stderr, stdout};
 
 const HELLO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/hello.detour");
-
-fn detour(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_detour"))
-        .args(args)
-        .env("DETOUR_CACHE", scratch().join("cache"))
-        .output()
-        .unwrap()
-}
-
-/// A directory for this test run's files.
-fn scratch() -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("detour")
-}
-
-/// Writes `source` to a file named `name` in the scratch directory and returns its path.
-fn program(name: &str, source: &str) -> String {
-    let path = scratch().join(name);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, source).unwrap();
-    path.to_string_lossy().into_owned()
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
 
 #[test]
 fn hello_world_runs() {
@@ -218,6 +190,69 @@ fn approximates_are_floating_point_numbers() {
         assert_eq!(output.status.code(), Some(1), "{expression}");
         assert_eq!(stderr(&output), format!("error: {message}\n"));
     }
+}
+
+#[test]
+fn a_const_argument_is_the_value_when_the_call_is_made() {
+    // `a` and `b` are both `t`, but changing `b` doesn't change `a`, which keeps the value
+    // `t` had when the call was made, for a Text as for an Integer, and also when `a` is an
+    // `if` expression that gives `t`.
+    let file = program(
+        "const-and-var.detour",
+        r#"procedure p{a: Text, var b: Text} [
+    b := "changed";
+    call writeln{a};
+];
+procedure q{a: Integer, var b: Integer} [
+    b := 2;
+    if a = 1 then [ call writeln{"one"}; ];
+];
+program {} [
+    var t := "original";
+    call p{a: t, var b: t};
+    call writeln{t};
+    call p{a: if true then t else "other", var b: t};
+    var n := 1;
+    call q{a: n, var b: n};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "original\nchanged\nchanged\none\n");
+}
+
+#[test]
+fn arguments_are_evaluated_in_the_order_they_are_written() {
+    // Named arguments can be written in any order, which is the order they are evaluated in,
+    // whatever order the heading declares the parameters in.
+    let file = program(
+        "argument-order.detour",
+        r#"procedure show{first: Text, second: Text, out joined: Text} [
+    joined := first || second;
+];
+program {} [
+    var t := "!";
+    var joined: Text;
+    call show{second: "b" || t, first: t, out joined};
+    call writeln{joined};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "!b!\n");
+
+    // So when two of them fail, the error is the first one's.
+    let file = program(
+        "argument-errors.detour",
+        r#"procedure p{a: Integer, b: Integer} [];
+program {} [ call p{b: 1 div 0, a: 9223372036854775807 + 1}; ];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr(&output), "error: division by zero\n");
 }
 
 #[test]

@@ -8,3 +8,6 @@ publish = false
 [dependencies]
 detour-check = { path = "../check" }
 detour-codegen = { path = "../codegen" }
+
+[dev-dependencies]
+detour-syntax = { path = "../syntax" }
