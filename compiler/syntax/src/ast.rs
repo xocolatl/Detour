@@ -183,6 +183,13 @@ pub enum Expression {
         right: Box<Expression>,
         span: Span,
     },
+    /// `if condition then value else otherwise`.
+    If {
+        condition: Box<Expression>,
+        then: Box<Expression>,
+        otherwise: Box<Expression>,
+        span: Span,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,7 +283,8 @@ impl Expression {
             | Expression::Text { span, .. }
             | Expression::Boolean { span, .. }
             | Expression::Unary { span, .. }
-            | Expression::Binary { span, .. } => span.clone(),
+            | Expression::Binary { span, .. }
+            | Expression::If { span, .. } => span.clone(),
             Expression::Name(name) => name.span.clone(),
         }
     }

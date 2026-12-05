@@ -110,6 +110,9 @@ pub(crate) struct Facts {
     /// the operator's relation: `"left"` or `"right"` for a binary operator, `"operand"` for a
     /// unary one.
     pub operands: Relation,
+    /// `{expression, condition, then, otherwise}`: the `if` expressions, and the expressions
+    /// that are their condition and their two branches.
+    pub conditionals: Relation,
 }
 
 impl Facts {
@@ -236,6 +239,15 @@ impl Facts {
                 ],
                 rows.operands,
             )?,
+            conditionals: relation(
+                &[
+                    ("expression", Integer),
+                    ("condition", Integer),
+                    ("then", Integer),
+                    ("otherwise", Integer),
+                ],
+                rows.conditionals,
+            )?,
         })
     }
 }
@@ -289,6 +301,7 @@ struct Rows {
     references: Vec<Vec<Value>>,
     operations: Vec<Vec<Value>>,
     operands: Vec<Vec<Value>>,
+    conditionals: Vec<Vec<Value>>,
 }
 
 impl Rows {
@@ -536,6 +549,22 @@ impl Rows {
                     .push(vec![id.into(), operator.symbol().into(), 2.into()]);
                 self.operand(id, routine, step, left, "left");
                 self.operand(id, routine, step, right, "right");
+            }
+            Expression::If {
+                condition,
+                then,
+                otherwise,
+                ..
+            } => {
+                let condition = self.expression(routine, step, condition);
+                let then = self.expression(routine, step, then);
+                let otherwise = self.expression(routine, step, otherwise);
+                self.conditionals.push(vec![
+                    id.into(),
+                    condition.into(),
+                    then.into(),
+                    otherwise.into(),
+                ]);
             }
         }
 

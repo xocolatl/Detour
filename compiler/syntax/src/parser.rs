@@ -622,7 +622,14 @@ impl<'s> Parser<'s> {
     /// A comparison takes no other comparison as an operand without parentheses, since
     /// `a < b < c` would compare a Boolean with `c`, and an implication takes no other
     /// implication, since readers group `a implies b implies c` in different ways.
+    ///
+    /// An `if` expression is looser still: its branches extend as far as they can, so it is an
+    /// operand only in parentheses, and `else if` needs no rule of its own.
     fn expression(&mut self) -> Option<Expression> {
+        if self.word_at(0) == Some("if") && self.operand_follows() {
+            return self.conditional();
+        }
+
         let left = self.logical(&[BinaryOperator::Or])?;
         let Some(operator) = self.binary_operator(&[BinaryOperator::Implies]) else {
             return Some(left);
@@ -645,6 +652,33 @@ impl<'s> Parser<'s> {
             left: Box::new(left),
             right: Box::new(right),
         })
+    }
+
+    /// `if condition then value else otherwise`, where `then` and `else` are keywords.
+    fn conditional(&mut self) -> Option<Expression> {
+        let start = self.keyword().start;
+        let condition = self.expression()?;
+        self.expect_keyword("then")?;
+        let then = self.expression()?;
+        self.expect_keyword("else")?;
+        let otherwise = self.expression()?;
+
+        Some(Expression::If {
+            span: start..otherwise.span().end,
+            condition: Box::new(condition),
+            then: Box::new(then),
+            otherwise: Box::new(otherwise),
+        })
+    }
+
+    /// Consumes `word` as a keyword, or reports that it is missing.
+    fn expect_keyword(&mut self, word: &str) -> Option<Span> {
+        if self.word_at(0) == Some(word) {
+            Some(self.keyword())
+        } else {
+            self.expected(&format!("`{word}`"));
+            None
+        }
     }
 
     /// The `or` operations, made of `and` operations, or the `and` operations, made of
@@ -843,6 +877,15 @@ impl<'s> Parser<'s> {
             // `Port{8080}`, which are valid Detour that isn't handled yet.
             TokenKind::Word if self.symbol_at(1, "{") => {
                 self.unsupported(span, "function calls and selectors");
+                None
+            }
+            // An `if` expression's branches extend as far as they can, so as an operand it
+            // has to be closed off with parentheses.
+            TokenKind::Word if &self.src[span.clone()] == "if" && self.operand_follows() => {
+                self.error(
+                    span,
+                    "an `if` expression used as an operand needs parentheses around it".to_owned(),
+                );
                 None
             }
             TokenKind::Word if matches!(&self.src[span.clone()], "true" | "false") => {
@@ -1274,6 +1317,17 @@ mod tests {
                     right,
                     ..
                 } => format!("({} {} {})", show(left), operator.symbol(), show(right)),
+                Expression::If {
+                    condition,
+                    then,
+                    otherwise,
+                    ..
+                } => format!(
+                    "(if {} then {} else {})",
+                    show(condition),
+                    show(then),
+                    show(otherwise)
+                ),
             }
         }
 
@@ -1340,6 +1394,45 @@ mod tests {
         assert_eq!(
             grouped("(a implies b) implies c"),
             "((a implies b) implies c)"
+        );
+    }
+
+    #[test]
+    fn if_expressions_take_everything_after_them() {
+        assert_eq!(
+            grouped("if a < b then a else b + 1"),
+            "(if (a < b) then a else (b + 1))"
+        );
+        assert_eq!(
+            grouped("if a then 1 else if b then 2 else 3"),
+            "(if a then 1 else (if b then 2 else 3))"
+        );
+        assert_eq!(
+            grouped("if if a then b else c then d else e"),
+            "(if (if a then b else c) then d else e)"
+        );
+        assert_eq!(
+            grouped("(if a then 1 else 2) + 3"),
+            "((if a then 1 else 2) + 3)"
+        );
+    }
+
+    #[test]
+    fn broken_if_expressions_are_reported() {
+        assert_eq!(
+            problems("procedure p{} [ x := 1 + if a then 2 else 3; ];"),
+            [problem(
+                "an `if` expression used as an operand needs parentheses around it",
+                "if"
+            )]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := if a then 2; ];"),
+            [problem("expected `else`, found `;`", ";")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := if a 2 else 3; ];"),
+            [problem("expected `then`, found `2`", "2")]
         );
     }
 

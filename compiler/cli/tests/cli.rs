@@ -193,6 +193,26 @@ fn and_and_or_evaluate_their_right_operand_only_when_needed() {
 }
 
 #[test]
+fn if_expressions_evaluate_one_branch() {
+    // The temporaries and the moves through branches have to satisfy Rust's borrow checker,
+    // and the division in the branch not taken must not happen.
+    let file = program(
+        "if-expression.detour",
+        r#"program {var exit_code: Integer} [
+    var name := "world";
+    call writeln{if name = "world" then "Hello, " || name else name};
+    var other := if name < "a" then name else "someone";
+    call writeln{if other = name then "same" else if true then other else "never"};
+    exit_code := if 1 < 2 then 6 else 1 div 0;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(6), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "Hello, world\nsomeone\n");
+}
+
+#[test]
 fn problems_are_reported_with_their_positions() {
     let file = program("mistake.detour", "program {} [ call writelm{\"x\"}; ];\n");
 

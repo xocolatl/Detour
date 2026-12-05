@@ -42,10 +42,18 @@
 //! `&&`, `||`, and `!`, which evaluate the right operand only when the left doesn't decide.
 //! `a implies b` is `!a || b`, which does the same.
 //!
+//! An `if` expression is Rust's `if`, so only the chosen branch is evaluated. Where its value is
+//! passed by reference, as a Text argument is, each branch gives a reference. A branch that is a
+//! new value, rather than a variable, is first stored in a temporary declared, without a value,
+//! just before the statement, so that the value outlives the branch: Rust drops a temporary
+//! made in a branch at the end of the branch. Temporaries are named `__t0`, `__t1`, and so on,
+//! in the `__` namespace, where no Detour name can be.
+//!
 //! The input must have passed the checker without problems, and everything the checker accepts
 //! can be translated. So anything missing from the checker's results, such as a call that
 //! didn't resolve, is a bug in the compiler, reported as an [`InternalError`].
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -192,6 +200,10 @@ struct Generator<'c> {
     builtins: HashMap<usize, &'c Operator>,
     /// The program's operators, by where their names are, with their Rust names.
     procedures: HashMap<usize, (&'c Operator, String)>,
+    /// How many temporaries the current routine has so far.
+    temporaries: Cell<usize>,
+    /// The temporaries the current statement needs declared before it.
+    pending: RefCell<Vec<String>>,
 }
 
 impl<'c> Generator<'c> {
@@ -231,6 +243,8 @@ impl<'c> Generator<'c> {
             checked,
             builtins,
             procedures,
+            temporaries: Cell::new(0),
+            pending: RefCell::new(Vec::new()),
         }
     }
 
@@ -290,6 +304,7 @@ impl<'c> Generator<'c> {
                 )
             })
             .collect();
+        self.temporaries.set(0);
         for statement in &body.statements {
             let rust = match statement {
                 Statement::Call(call) => self.call(&scope, call)?,
@@ -305,6 +320,9 @@ impl<'c> Generator<'c> {
                     rust
                 }
             };
+            for temporary in self.pending.borrow_mut().drain(..) {
+                out.push_str(&format!("        let {temporary};\n"));
+            }
             out.push_str(&format!("        {rust}\n"));
         }
         match &outs[..] {
@@ -431,6 +449,19 @@ impl<'c> Generator<'c> {
             Expression::Unary { .. } | Expression::Binary { .. } => {
                 return self.operation(scope, value);
             }
+            Expression::If {
+                condition,
+                then,
+                otherwise,
+                ..
+            } => {
+                return Ok(format!(
+                    "(if {} {{ {} }} else {{ {} }})",
+                    self.argument(scope, condition, "Boolean")?,
+                    self.value(scope, then, ty)?,
+                    self.value(scope, otherwise, ty)?
+                ));
+            }
         };
         let variable = identifier(&name.text);
         let (held, _) = self.variable(scope, name)?;
@@ -478,7 +509,43 @@ impl<'c> Generator<'c> {
             Expression::Unary { .. } | Expression::Binary { .. } => {
                 Ok(format!("&{}", self.operation(scope, value)?))
             }
+            Expression::If { .. } if is_copy(ty) => self.value(scope, value, ty),
+            Expression::If {
+                condition,
+                then,
+                otherwise,
+                ..
+            } => Ok(format!(
+                "(if {} {{ {} }} else {{ {} }})",
+                self.argument(scope, condition, "Boolean")?,
+                self.reference(scope, then, ty)?,
+                self.reference(scope, otherwise, ty)?
+            )),
         }
+    }
+
+    /// The body of an `if` branch that gives a reference to the branch's value, of a type that
+    /// isn't cheap to copy. A variable, or another `if`, gives a reference already; any other
+    /// value is stored in a temporary first, which outlives the branch.
+    fn reference(
+        &self,
+        scope: &Scope,
+        branch: &Expression,
+        ty: &str,
+    ) -> Result<String, InternalError> {
+        if matches!(branch, Expression::Name(_) | Expression::If { .. }) {
+            return self.argument(scope, branch, ty);
+        }
+
+        let number = self.temporaries.get();
+        self.temporaries.set(number + 1);
+        let temporary = format!("__t{number}");
+        self.pending.borrow_mut().push(temporary.clone());
+
+        Ok(format!(
+            "{temporary} = {}; &{temporary}",
+            self.value(scope, branch, ty)?
+        ))
     }
 
     /// An operation, as a Rust expression whose value is its result. Its operands are passed
@@ -897,6 +964,31 @@ mod program {
              (!(&t == &::detour_runtime::Text::literal(\"b\")))) || false);"
         ));
         assert!(rust.contains("let c: ::core::primitive::bool = (b != true);"));
+    }
+
+    #[test]
+    fn if_expressions() {
+        let rust = generated(
+            r#"program {var exit_code: Integer} [
+                   var t := "a";
+                   exit_code := if t = "a" then 1 else 2;
+                   var u := if exit_code > 1 then t else "b";
+                   call writeln{if exit_code = 1 then u else if true then u || "!" else "c"};
+               ];"#,
+        );
+        assert!(rust.contains(
+            "*exit_code = (if (&t == &::detour_runtime::Text::literal(\"a\")) { 1_i64 } else { 2_i64 });"
+        ));
+        assert!(rust.contains(
+            "let mut u: ::detour_runtime::Text = (if (*exit_code > 1_i64) { t } else { \
+             ::detour_runtime::Text::literal(\"b\") });"
+        ));
+        assert!(rust.contains(
+            "        let __t0;\n        let __t1;\n        ::detour_runtime::writeln(\
+             (if (*exit_code == 1_i64) { &u } else { (if true { __t0 = \
+             ::detour_runtime::concatenate(&u, &::detour_runtime::Text::literal(\"!\")); &__t0 } \
+             else { __t1 = ::detour_runtime::Text::literal(\"c\"); &__t1 }) }));"
+        ));
     }
 
     #[test]

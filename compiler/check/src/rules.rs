@@ -74,6 +74,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     program(f, &mut found)?;
     literals(f, &mut found)?;
     operations(f, &v, &catalog, &mut found)?;
+    conditionals(f, &v, &mut found)?;
     scope(f, &v, &mut found)?;
     locals(f, &v, &mut found)?;
     assignments(f, &v, &mut found)?;
@@ -357,6 +358,46 @@ fn operations(
     Ok(())
 }
 
+/// `if` expressions: the condition must be a Boolean, and the branches must have the same type,
+/// which is the type of the expression.
+fn conditionals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    let not_boolean = f
+        .conditionals
+        .project(&["condition"])?
+        .and(&v.expression_types.rename("expression", "condition")?)?
+        .and_not(&constant("type", "Boolean"))?
+        .rename("condition", "expression")?
+        .and(&f.expression_spans)?;
+    report(found, &not_boolean, |row| {
+        format!(
+            "the condition of `if` must be a `Boolean`, but this is `{}`",
+            row.text("type")
+        )
+    });
+
+    let typed = |branch: &str| -> Result<Relation, Error> {
+        v.expression_types
+            .rename_all(&[("expression", branch), ("type", branch_type(branch))])
+    };
+    let disagreeing = f
+        .conditionals
+        .and(&typed("then")?)?
+        .and(&typed("otherwise")?)?
+        .and_relconst(&Relconst::not_equal("then_type", "otherwise_type"))?
+        .project(&["otherwise", "then_type", "otherwise_type"])?
+        .rename("otherwise", "expression")?
+        .and(&f.expression_spans)?;
+    report(found, &disagreeing, |row| {
+        format!(
+            "this branch is `{}`, but the other is `{}`; both branches of `if` must have the same type",
+            row.text("otherwise_type"),
+            row.text("then_type")
+        )
+    });
+
+    Ok(())
+}
+
 /// Variables that aren't in scope where a statement uses them, as a value or as the target of
 /// an assignment.
 fn scope(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
@@ -501,18 +542,35 @@ fn definite_assignment(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) ->
     Ok(())
 }
 
-/// `{expression}`: the variables read for their values, by an assignment or as a value a local
-/// variable is declared with, whose values can be moved rather than copied, because nothing
-/// reads the variable again before something gives it a new value.
+/// `{expression}`: the variables read for their values, by an assignment, as a value a local
+/// variable is declared with, or as a branch of an `if` expression read that way, whose values
+/// can be moved rather than copied, because nothing reads the variable again before something
+/// gives it a new value.
 ///
 /// Only a variable the routine owns can be moved from, since the others belong to the caller.
 /// An `out` parameter's value is read when the routine returns. So far every body is
 /// straight-line code, so what happens after a read is what happens at later steps.
 fn moves(f: &Facts, v: &Variables) -> Result<Relation, Error> {
-    let by_value = f
+    // The values of assignments and initial values are read by value, and so are the branches
+    // of an `if` expression that is, however deeply the `if` expressions nest. Only one branch
+    // runs, so reads in the two don't need each other's values.
+    let values = f
         .assignments
         .project(&["expression"])?
         .or(&f.initializers.project(&["expression"])?)?;
+    let branches = f
+        .conditionals
+        .project(&["expression", "then"])?
+        .rename("then", "branch")?
+        .or(&f
+            .conditionals
+            .project(&["expression", "otherwise"])?
+            .rename("otherwise", "branch")?)?;
+    let within = branches.tclose()?;
+    let by_value = values.or(&values
+        .and(&within)?
+        .project(&["branch"])?
+        .rename("branch", "expression")?)?;
     let candidates = v.bound.and(&by_value)?.and(
         &v.owned
             .and(&f.expressions.project(&["expression", "step"])?)?,
@@ -869,8 +927,9 @@ impl Variables {
             "assignment",
         )?;
 
-        // A literal's type is known, and so is an operation's, which is its operator's result.
-        let direct_types = f.literals.or(&f
+        // The types known without looking at variables: a literal's, and an operation's, which
+        // is its operator's result.
+        let mut values = f.literals.or(&f
             .operations
             .and(&catalog.results)?
             .project(&["expression", "type"])?)?;
@@ -878,53 +937,70 @@ impl Variables {
         // A local variable declared without a type has its value's: the type of a literal or
         // an operation, or the type of the variable it is a copy of. That variable may be a
         // copy in turn, so the closure of the copies leads from each such variable to one whose
-        // type is known.
+        // type is known. An `if` expression has its branches' type when they agree, and its
+        // branches may be variables typed that way, or `if` expressions themselves, so types
+        // are worked out in rounds, until a round finds no more.
         let untyped = f
             .locals
             .project(&["declaration"])?
             .and(&f.initializers)?
             .and_not(&f.local_types.project(&["declaration"])?)?;
-        let from_values = untyped
-            .and(&direct_types)?
-            .project(&["declaration", "type"])?;
         let copies = untyped
             .and(&bound.rename("declaration", "source")?)?
-            .project(&["declaration", "source"])?;
-        let known = f
-            .parameters
-            .project(&["declaration", "type"])?
-            .or(&f.local_types)?
-            .or(&from_values)?;
-        let from_copies = copies
-            .tclose()?
-            .and(&known.rename("declaration", "source")?)?
-            .project(&["declaration", "type"])?;
-        let local_types = f.local_types.or(&from_values)?.or(&from_copies)?;
+            .project(&["declaration", "source"])?
+            .tclose()?;
+        loop {
+            let from_values = untyped.and(&values)?.project(&["declaration", "type"])?;
+            let known = f
+                .parameters
+                .project(&["declaration", "type"])?
+                .or(&f.local_types)?
+                .or(&from_values)?;
+            let from_copies = copies
+                .and(&known.rename("declaration", "source")?)?
+                .project(&["declaration", "type"])?;
+            let local_types = f.local_types.or(&from_values)?.or(&from_copies)?;
 
-        let types = f
-            .parameters
-            .project(&["declaration", "type", "mode"])?
-            .rename("mode", "variable_mode")?
-            .or(&local_types
-                .and_not(&f.constants)?
-                .and(&constant("variable_mode", "local"))?)?
-            .or(&local_types
-                .and(&f.constants)?
-                .and(&constant("variable_mode", "const"))?)?;
-        let referenced = f.references.and(&bound)?.and(&types)?;
-        let expression_types = direct_types.or(&referenced.project(&["expression", "type"])?)?;
+            let types = f
+                .parameters
+                .project(&["declaration", "type", "mode"])?
+                .rename("mode", "variable_mode")?
+                .or(&local_types
+                    .and_not(&f.constants)?
+                    .and(&constant("variable_mode", "local"))?)?
+                .or(&local_types
+                    .and(&f.constants)?
+                    .and(&constant("variable_mode", "const"))?)?;
+            let referenced = f.references.and(&bound)?.and(&types)?;
+            let expression_types = values.or(&referenced.project(&["expression", "type"])?)?;
 
-        Ok(Variables {
-            declared,
-            owned,
-            bound,
-            assigned,
-            types,
-            referenced,
-            expression_types,
-        })
+            let branches = |branch: &str| -> Result<Relation, Error> {
+                expression_types
+                    .rename_all(&[("expression", branch), ("type", branch_type(branch))])
+            };
+            let conditional_types = f
+                .conditionals
+                .and(&branches("then")?)?
+                .and(&branches("otherwise")?)?
+                .and_relconst(&Relconst::equal("then_type", "otherwise_type"))?
+                .project(&["expression", "then_type"])?
+                .rename("then_type", "type")?;
+            let more = values.or(&conditional_types)?;
+
+            if more == values {
+                return Ok(Variables {
+                    declared,
+                    owned,
+                    bound,
+                    assigned,
+                    types,
+                    referenced,
+                    expression_types,
+                });
+            }
+            values = more;
+        }
     }
-
     /// `{expression, declaration, step}`: every read of a variable, which is any use of it but
     /// as an `out` argument, with its step.
     fn reads(&self, f: &Facts) -> Result<Relation, Error> {
@@ -1023,6 +1099,14 @@ impl Catalog {
                 results,
             )?,
         })
+    }
+}
+
+/// The attribute that holds the type of an `if` expression's branch `branch`.
+fn branch_type(branch: &str) -> &'static str {
+    match branch {
+        "then" => "then_type",
+        _ => "otherwise_type",
     }
 }
 

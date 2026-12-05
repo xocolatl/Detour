@@ -6,7 +6,9 @@
   constant, or the result of an operation on other values.</p>
 
   <grammar>
-    <production name="expression"><nt>disjunction</nt> ( <t>implies</t> <nt>disjunction</nt> )?</production>
+    <production name="expression"><nt>conditional</nt> | <nt>implication</nt></production>
+    <production name="conditional"><t>if</t> <nt>expression</nt> <t>then</t> <nt>expression</nt> <t>else</t> <nt>expression</nt></production>
+    <production name="implication"><nt>disjunction</nt> ( <t>implies</t> <nt>disjunction</nt> )?</production>
     <production name="disjunction"><nt>conjunction</nt> ( <t>or</t> <nt>conjunction</nt> )*</production>
     <production name="conjunction"><nt>negation</nt> ( <t>and</t> <nt>negation</nt> )*</production>
     <production name="negation"><t>not</t> <nt>negation</nt> | <nt>comparison</nt></production>
@@ -33,7 +35,8 @@
 
   <p><code>not</code> is the operator only where an operand follows it. Where it is followed by
   anything else, it is a name, so <code>not &lt; 3</code> compares the variable
-  <code>not</code> with 3.</p>
+  <code>not</code> with 3. The same goes for the <code>if</code> that begins a conditional
+  expression (see <ref to="conditional-expressions"/>).</p>
 
   <example>
 1 + 2 * 3                  -- 7
@@ -135,6 +138,32 @@ n &lt;> 0 implies 10 div n > 1 -- nor does this
     <note>
       <p><code>implies</code> says the same as <code>not a or b</code>, but it reads as what is
       meant where a condition states a rule, as constraints do.</p>
+    </note>
+  </section>
+
+  <section id="conditional-expressions">
+    <title>Conditional expressions</title>
+
+    <p><code>if c then a else b</code> evaluates its condition <var>c</var>, which must be a
+    Boolean, and then exactly one of its branches: <var>a</var> if the condition is
+    <code>true</code>, and <var>b</var> if it is <code>false</code>. Its value is the value of
+    the branch it evaluates. Both branches must have the same type, which is the type of the
+    conditional expression.</p>
+
+    <p>A conditional expression is looser than every operator, and its branches extend as far as
+    they can. So an <code>else</code> branch can be another conditional expression, which
+    chains them, and a conditional expression is an operand of an operator only in parentheses;
+    without them, it is an error.</p>
+
+    <example>
+if n &lt; 0 then -n else n                    -- the absolute value of n
+if n &lt; 0 then "negative" else if n = 0 then "zero" else "positive"
+(if done then 1 else 0) + count
+    </example>
+
+    <note>
+      <p>Since only one branch is evaluated, the other's errors never happen:
+      <code>if n = 0 then 0 else 10 div n</code> never divides by zero.</p>
     </note>
   </section>
 </chapter>

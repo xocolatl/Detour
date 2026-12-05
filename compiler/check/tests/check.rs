@@ -1011,3 +1011,71 @@ fn logical_operators_take_booleans() {
         )]
     );
 }
+
+#[test]
+fn an_if_expression_has_the_type_of_its_branches() {
+    let src = in_program(
+        r#"var a := if 1 < 2 then "x" else "y";
+           var b := if true then (if false then 1 else 2) else 3;
+           var c := a;
+           const d = if c = "x" then c else a;"#,
+    );
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    for (local, ty) in [
+        ("a :=", "Text"),
+        ("b :=", "Integer"),
+        ("c :=", "Text"),
+        ("d =", "Text"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+}
+
+#[test]
+fn an_if_expression_needs_a_boolean_condition_and_branches_of_one_type() {
+    assert_eq!(
+        problems(&in_program("var a := if 1 then 2 else 3;")),
+        [problem(
+            "the condition of `if` must be a `Boolean`, but this is `Integer`",
+            "1"
+        )]
+    );
+    assert_eq!(
+        problems(&in_program(r#"var a := if true then 1 else "x";"#)),
+        [problem(
+            "this branch is `Text`, but the other is `Integer`; both branches of `if` must have the same type",
+            "\"x\""
+        )]
+    );
+    assert_eq!(
+        problems(&in_program("var t: Text := if true then 1 else 2;")),
+        [problem(
+            "`t` takes `Text`, but this value is `Integer`",
+            "if true then 1 else 2"
+        )]
+    );
+}
+
+#[test]
+fn a_branch_is_moved_from_when_nothing_needs_it_afterwards() {
+    let src = in_program(
+        r#"var a := "x"; var b := "y"; var c := if true then a else b; call writeln{c};"#,
+    );
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    assert!(checked.moves(position(&src, "then a", "then ".len())));
+    assert!(checked.moves(position(&src, "else b", "else ".len())));
+
+    // Here `a` is read again afterwards, so its branch can't move it.
+    let src = in_program(
+        r#"var a := "x"; var b := "y"; var c := if true then a else b; call writeln{a};"#,
+    );
+    let checked = check(&src);
+    assert!(!checked.moves(position(&src, "then a", "then ".len())));
+    assert!(checked.moves(position(&src, "else b", "else ".len())));
+}
