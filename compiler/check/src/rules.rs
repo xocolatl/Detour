@@ -96,6 +96,11 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
 
     // The stages after checking find local variables and expressions in the syntax trees by
     // where they start.
+    /*
+        const locals: Relation {local: Integer, type: Text} =
+            join{f.locals, v.types, f.declarations}
+            project {start as local, type};
+    */
     let locals = f
         .locals
         .project(&["declaration"])?
@@ -103,11 +108,23 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
         .and(&f.declarations.project(&["declaration", "start"])?)?
         .project(&["start", "type"])?
         .rename("start", "local")?;
+    /*
+        const moves: Relation {expression: Integer} =
+            moves{f, v}
+            join f.expression_spans
+            project {start as expression};
+    */
     let moves = moves(f, &v)?
         .and(&f.expression_spans.project(&["expression", "start"])?)?
         .project(&["start"])?
         .rename("start", "expression")?;
 
+    /*
+        const types: Relation {start: Integer, end: Integer, type: Text} =
+            v.expression_types
+            join f.expression_spans
+            project {start, end, type};
+    */
     let types = v
         .expression_types
         .and(&f.expression_spans)?
@@ -115,6 +132,15 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
 
     // The function each operation calls is the overload its operands fit, which is the routine
     // its signature is numbered as. The language's own operators call none.
+    /*
+        const functions: Relation {start: Integer, end: Integer, file: Text, function: Integer} =
+            fitting{f, catalog, types: v.expression_types}
+            join f.operations
+            matching f.symbols
+            join (f.declarations project {declaration as signature, file, start as function})
+            join f.expression_spans
+            project {start, end, file, function};
+    */
     let functions = fitting(f, &catalog, &v.expression_types)?
         .and(&f.operations.and(&f.symbols)?.project(&["expression"])?)?
         .rename("signature", "declaration")?
@@ -141,6 +167,18 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         return Ok(());
     }
 
+    /*
+        const operators: Relation {
+            declaration: Integer, name: Text, file: Text, start: Integer, end: Integer,
+        } = f.operators
+            project {routine as declaration, name}
+            join f.declarations
+            where file = f.checked;
+
+        const bodiless: Relation {
+            declaration: Integer, name: Text, file: Text, start: Integer, end: Integer,
+        } = operators not matching (f.bodies rename {routine as declaration});
+    */
     let operators = in_checked(
         &f.operators
             .project(&["routine", "name"])?
@@ -156,7 +194,13 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     });
 
     // Type definitions can't be written yet, so every type a program declares is built in.
-    report(found, &in_checked(&f.types, f)?, |row| {
+    /*
+        const declared_types: Relation {
+            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+        } = f.types join f.declarations where file = f.checked;
+    */
+    let declared_types = in_checked(&f.types, f)?;
+    report(found, &declared_types, |row| {
         format!(
             "`{}` has no definition; only the prelude declares built-in types",
             row.text("type")
@@ -168,18 +212,34 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 
 /// Unknown types in headings, and types declared more than once.
 fn types(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let unknown = f.type_uses.and_not(&f.types.project(&["type"])?)?;
-    report(found, &unknown.and(&f.use_spans)?, |row| {
+    /*
+        const unknown: Relation {use: Integer, type: Text, start: Integer, end: Integer} =
+            f.type_uses not matching f.types join f.use_spans;
+    */
+    let unknown = f
+        .type_uses
+        .and_not(&f.types.project(&["type"])?)?
+        .and(&f.use_spans)?;
+    report(found, &unknown, |row| {
         format!("there is no type named `{}`", row.text("type"))
     });
 
     // Two declarations of one name, reported where the program makes them.
+    /*
+        const duplicates: Relation {
+            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+        } = f.types
+            where count{f.types{type}} > 1
+            join f.declarations
+            where file = f.checked;
+    */
     let duplicates = f
         .types
         .and(&f.types.rename("declaration", "other")?)?
         .and_relconst(&Relconst::not_equal("declaration", "other"))?
         .project(&["type", "declaration"])?;
-    report(found, &in_checked(&duplicates, f)?, |row| {
+    let duplicates = in_checked(&duplicates, f)?;
+    report(found, &duplicates, |row| {
         format!("there is more than one type named `{}`", row.text("type"))
     });
 
@@ -188,6 +248,17 @@ fn types(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 
 /// Headings that name two parameters alike, and functions with parameters they could change.
 fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const duplicates: Relation {
+            parameter: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+        } = f.parameters
+            where count{f.parameters{routine, parameter}} > 1
+            project {parameter, declaration}
+            join f.declarations
+            where file = f.checked;
+    */
+    // The self-join leaves out the parameters' types and modes, so that two parameters with the
+    // same name match however they differ.
     let parameters = f
         .parameters
         .project(&["routine", "parameter", "declaration"])?;
@@ -195,7 +266,8 @@ fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         .and(&parameters.rename("declaration", "other")?)?
         .and_relconst(&Relconst::not_equal("declaration", "other"))?
         .project(&["parameter", "declaration"])?;
-    report(found, &in_checked(&duplicates, f)?, |row| {
+    let duplicates = in_checked(&duplicates, f)?;
+    report(found, &duplicates, |row| {
         format!(
             "this heading already has a parameter named `{}`",
             row.text("parameter")
@@ -203,6 +275,15 @@ fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     });
 
     // A function sees its parameters only as values; changing them is for procedures.
+    /*
+        const changeable: Relation {
+            routine: Integer, parameter: Text, type: Text, mode: Text, declaration: Integer,
+            file: Text, start: Integer, end: Integer,
+        } = f.parameters where mode <> "const"
+            matching (f.operators where kind = "function")
+            join f.declarations
+            where file = f.checked;
+    */
     let functions = f
         .operators
         .and(&constant("kind", "function"))?
@@ -211,7 +292,8 @@ fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         .parameters
         .and_not(&constant("mode", "const"))?
         .and(&functions)?;
-    report(found, &in_checked(&changeable, f)?, |row| {
+    let changeable = in_checked(&changeable, f)?;
+    report(found, &changeable, |row| {
         format!(
             "a function's parameters can't be `{}`; only procedures change their arguments",
             row.text("mode")
@@ -226,16 +308,34 @@ fn parameters(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 /// there; the heading can leave out whatever the program doesn't use. The prelude has at most
 /// one, without a body, since its heading only says what the runtime supplies.
 fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const declared: Relation {declaration: Integer, file: Text, start: Integer, end: Integer} =
+            f.programs rename {routine as declaration}
+            join f.declarations
+            where file = f.checked;
+
+        const ours: Relation {declaration: Integer} = declared project {declaration};
+
+        const several: Relation {declaration: Integer, file: Text, start: Integer, end: Integer} =
+            declared where count{declared} > 1;
+    */
     let declared = in_checked(&f.programs.rename("routine", "declaration")?, f)?;
     let ours = declared.project(&["declaration"])?;
-    let several = more_than_one(&ours, "declaration", &["declaration"])?;
-    report(found, &several.and(&f.declarations)?, |_| {
+    let several = more_than_one(&ours, "declaration", &["declaration"])?.and(&f.declarations)?;
+    report(found, &several, |_| {
         "there is more than one `program`".to_owned()
     });
 
+    /*
+        const bodies: Relation {declaration: Integer} = f.bodies rename {routine as declaration};
+
+        const bodied: Relation {declaration: Integer, file: Text, start: Integer, end: Integer} =
+            declared matching bodies;
+    */
     let bodies = f.bodies.rename("routine", "declaration")?;
     if f.checked == PRELUDE {
-        report(found, &declared.and(&bodies)?, |_| {
+        let bodied = declared.and(&bodies)?;
+        report(found, &bodied, |_| {
             "the prelude's `program` has no body; its heading says what the runtime supplies"
                 .to_owned()
         });
@@ -249,11 +349,29 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         });
     }
 
-    report(found, &declared.and_not(&bodies)?, |_| {
+    /*
+        const bodiless: Relation {declaration: Integer, file: Text, start: Integer, end: Integer} =
+            declared not matching bodies;
+    */
+    let bodiless = declared.and_not(&bodies)?;
+    report(found, &bodiless, |_| {
         "this `program` has no body; only the prelude declares `program` without one".to_owned()
     });
 
     // What the program asks for, against what the prelude's `program` supplies.
+    /*
+        const theirs: Relation {routine: Integer} = ours rename {declaration as routine};
+
+        const supplied: Relation {parameter: Text, supplied_type: Text, supplied_mode: Text} =
+            f.parameters
+            matching (f.programs minus theirs)
+            project {parameter, type as supplied_type, mode as supplied_mode};
+
+        const asked: Relation {parameter: Text, type: Text, mode: Text, declaration: Integer} =
+            f.parameters
+            matching theirs
+            project {parameter, type, mode, declaration};
+    */
     let theirs = ours.rename("declaration", "routine")?;
     let supplied = f
         .parameters
@@ -265,14 +383,48 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             .and(&theirs)?
             .project(&["parameter", "type", "mode", "declaration"])?;
 
-    let unknown = asked.and_not(&supplied.project(&["parameter"])?)?;
-    report(found, &in_checked(&unknown, f)?, |row| {
+    /*
+        const unknown: Relation {
+            parameter: Text, type: Text, mode: Text, declaration: Integer, file: Text,
+            start: Integer, end: Integer,
+        } = asked
+            not matching supplied
+            join f.declarations
+            where file = f.checked;
+    */
+    let unknown = in_checked(&asked.and_not(&supplied.project(&["parameter"])?)?, f)?;
+    report(found, &unknown, |row| {
         format!("the runtime doesn't supply `{}`", row.text("parameter"))
     });
 
+    /*
+        const matched: Relation {
+            parameter: Text, type: Text, mode: Text, declaration: Integer, supplied_type: Text,
+            supplied_mode: Text,
+        } = asked join supplied;
+
+        const wrong_type: Relation {
+            parameter: Text, type: Text, mode: Text, declaration: Integer, supplied_type: Text,
+            supplied_mode: Text, file: Text, start: Integer, end: Integer,
+        } = matched
+            where type <> supplied_type
+            join f.declarations
+            where file = f.checked;
+
+        const wrong_mode: Relation {
+            parameter: Text, type: Text, mode: Text, declaration: Integer, supplied_type: Text,
+            supplied_mode: Text, file: Text, start: Integer, end: Integer,
+        } = matched
+            where mode <> supplied_mode
+            join f.declarations
+            where file = f.checked;
+    */
     let matched = asked.and(&supplied)?;
-    let wrong_type = matched.and_relconst(&Relconst::not_equal("type", "supplied_type"))?;
-    report(found, &in_checked(&wrong_type, f)?, |row| {
+    let wrong_type = in_checked(
+        &matched.and_relconst(&Relconst::not_equal("type", "supplied_type"))?,
+        f,
+    )?;
+    report(found, &wrong_type, |row| {
         format!(
             "the runtime supplies `{}` as `{}`, not `{}`",
             row.text("parameter"),
@@ -280,8 +432,11 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             row.text("type")
         )
     });
-    let wrong_mode = matched.and_relconst(&Relconst::not_equal("mode", "supplied_mode"))?;
-    report(found, &in_checked(&wrong_mode, f)?, |row| {
+    let wrong_mode = in_checked(
+        &matched.and_relconst(&Relconst::not_equal("mode", "supplied_mode"))?,
+        f,
+    )?;
+    report(found, &wrong_mode, |row| {
         format!(
             "`{}` must be `{}`, as the runtime supplies it",
             row.text("parameter"),
@@ -294,10 +449,18 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 
 /// Integer literals that don't fit in an Integer, which holds 64 bits.
 fn literals(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const too_large: Relation {
+            expression: Integer, digits: Text, start: Integer, end: Integer,
+        } = f.integer_literals
+            not matching f.integer_values
+            join f.expression_spans;
+    */
     let too_large = f
         .integer_literals
-        .and_not(&f.integer_values.project(&["expression"])?)?;
-    report(found, &too_large.and(&f.expression_spans)?, |row| {
+        .and_not(&f.integer_values.project(&["expression"])?)?
+        .and(&f.expression_spans)?;
+    report(found, &too_large, |row| {
         format!(
             "`{}` is too large for an Integer, whose largest value is {}",
             row.text("digits"),
@@ -305,19 +468,38 @@ fn literals(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         )
     });
 
-    let too_close = f.approximate_underflows.and(&f.approximate_literals)?;
-    report(found, &too_close.and(&f.expression_spans)?, |row| {
+    /*
+        const too_close: Relation {
+            expression: Integer, digits: Text, start: Integer, end: Integer,
+        } = f.approximate_literals
+            matching f.approximate_underflows
+            join f.expression_spans;
+    */
+    let too_close = f
+        .approximate_underflows
+        .and(&f.approximate_literals)?
+        .and(&f.expression_spans)?;
+    report(found, &too_close, |row| {
         format!(
             "`{}` is too close to zero for an Approximate, whose smallest positive value is {:e}",
             row.text("digits"),
             f64::from_bits(1)
         )
     });
+    /*
+        const too_large: Relation {
+            expression: Integer, digits: Text, start: Integer, end: Integer,
+        } = f.approximate_literals
+            not matching f.approximate_values
+            not matching f.approximate_underflows
+            join f.expression_spans;
+    */
     let too_large = f
         .approximate_literals
         .and_not(&f.approximate_values.project(&["expression"])?)?
-        .and_not(&f.approximate_underflows)?;
-    report(found, &too_large.and(&f.expression_spans)?, |row| {
+        .and_not(&f.approximate_underflows)?
+        .and(&f.expression_spans)?;
+    report(found, &too_large, |row| {
         format!(
             "`{}` is too large for an Approximate, whose largest value is {:e}",
             row.text("digits"),
@@ -343,6 +525,15 @@ fn operations(
 ) -> Result<(), Error> {
     // Operations whose operator calls a function that has no overload with the operator's
     // operands as its parameters, which only a prelude that lacks one can bring about.
+    /*
+        const undeclared: Relation {
+            expression: Integer, operator: Text, arity: Integer, function: Text, start: Integer,
+            end: Integer,
+        } = f.operations
+            join f.symbols
+            not matching catalog.roles
+            join f.expression_spans;
+    */
     let undeclared = f
         .operations
         .and(&f.symbols)?
@@ -360,6 +551,21 @@ fn operations(
         )
     });
 
+    /*
+        const operand_types: Relation {
+            expression: Integer, operand: Integer, role: Text, type: Text,
+        } = f.operands join (v.expression_types rename {expression as operand});
+
+        const wrong_type: Relation {
+            expression: Integer, operator: Text, operand_type: Text, type: Text, start: Integer,
+            end: Integer,
+        } = operand_types
+            join f.operations
+            join (catalog.roles not matching catalog.overloaded rename {type as operand_type})
+            where type <> operand_type
+            project {operand as expression, operator, operand_type, type}
+            join f.expression_spans;
+    */
     let roles = &catalog.roles;
     let overloaded = &catalog.overloaded;
     let operand_types = f
@@ -371,8 +577,9 @@ fn operations(
         .and(&roles.and_not(overloaded)?.rename("type", "operand_type")?)?
         .and_relconst(&Relconst::not_equal("type", "operand_type"))?
         .project(&["operand", "operator", "operand_type", "type"])?
-        .rename("operand", "expression")?;
-    report(found, &wrong_type.and(&f.expression_spans)?, |row| {
+        .rename("operand", "expression")?
+        .and(&f.expression_spans)?;
+    report(found, &wrong_type, |row| {
         format!(
             "`{}` takes `{}`, but this operand is `{}`",
             row.text("operator"),
@@ -382,8 +589,16 @@ fn operations(
     });
 
     // Overloads that would give an operator a meaning for types the program doesn't own.
-    let orphans = catalog.orphans.rename("signature", "declaration")?;
-    report(found, &in_checked(&orphans, f)?, |row| {
+    /*
+        const orphans: Relation {
+            operator: Text, arity: Integer, function: Text, declaration: Integer, file: Text,
+            start: Integer, end: Integer,
+        } = catalog.orphans rename {signature as declaration}
+            join f.declarations
+            where file = f.checked;
+    */
+    let orphans = in_checked(&catalog.orphans.rename("signature", "declaration")?, f)?;
+    report(found, &orphans, |row| {
         format!(
             "`{}` calls `{}`, so an overload of it must take a type the program declares",
             row.text("operator"),
@@ -392,10 +607,34 @@ fn operations(
     });
 
     // The operations of overloaded operators whose operands fit none of the signatures.
+    /*
+        const unfit: Relation {expression: Integer, operator: Text, arity: Integer} =
+            f.operations
+            matching catalog.overloaded
+            not matching fitting{f, catalog, types: v.expression_types};
+    */
     let fits = fitting(f, catalog, &v.expression_types)?.project(&["expression"])?;
     let unfit = f.operations.and(overloaded)?.and_not(&fits)?;
 
     // Each is described by the types of its operands.
+    /*
+        const binary: Relation {
+            expression: Integer, operator: Text, arity: Integer, left_type: Text,
+            right_type: Text, start: Integer, end: Integer,
+        } = join{
+            unfit,
+            operand_types where role = "left" project {expression, type as left_type},
+            operand_types where role = "right" project {expression, type as right_type},
+            f.expression_spans,
+        };
+
+        const unary: Relation {
+            expression: Integer, operator: Text, arity: Integer, operand_type: Text,
+            start: Integer, end: Integer,
+        } = unfit
+            join (operand_types where role = "operand" project {expression, type as operand_type})
+            join f.expression_spans;
+    */
     let side = |role: &str, name: &str| -> Result<Relation, Error> {
         operand_types
             .and(&constant("role", role))?
@@ -431,6 +670,17 @@ fn operations(
 /// Conditions, of `if` expressions, `if` statements, and loops, must be Booleans, and an `if`
 /// expression's branches must have the same type, which is the type of the expression.
 fn conditionals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const not_boolean: Relation {
+            expression: Integer, type: Text, start: Integer, end: Integer,
+        } = union{
+                f.conditionals project {condition as expression},
+                f.conditions project {expression},
+            }
+            join v.expression_types
+            where type <> "Boolean"
+            join f.expression_spans;
+    */
     let not_boolean = f
         .conditionals
         .project(&["condition"])?
@@ -449,6 +699,17 @@ fn conditionals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result
         )
     });
 
+    /*
+        const disagreeing: Relation {
+            expression: Integer, then_type: Text, otherwise_type: Text, start: Integer,
+            end: Integer,
+        } = f.conditionals
+            join (v.expression_types rename {expression as then, type as then_type})
+            join (v.expression_types rename {expression as otherwise, type as otherwise_type})
+            where then_type <> otherwise_type
+            project {otherwise as expression, then_type, otherwise_type}
+            join f.expression_spans;
+    */
     let typed = |branch: &str| -> Result<Relation, Error> {
         v.expression_types
             .rename_all(&[("expression", branch), ("type", branch_type(branch))])
@@ -477,15 +738,33 @@ fn conditionals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result
 fn scope(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     let message = |row: &Row| format!("there is no `{}` here", row.text("variable"));
 
-    let unbound = f.references.and_not(&v.bound.project(&["expression"])?)?;
-    report(found, &unbound.and(&f.expression_spans)?, message);
+    /*
+        const unbound: Relation {
+            expression: Integer, variable: Text, start: Integer, end: Integer,
+        } = f.references
+            not matching v.bound
+            join f.expression_spans;
+
+        const unassignable: Relation {
+            assignment: Integer, variable: Text, start: Integer, end: Integer,
+        } = f.assignments
+            project {assignment, target as variable}
+            not matching v.assigned
+            join f.assignment_spans;
+    */
+    let unbound = f
+        .references
+        .and_not(&v.bound.project(&["expression"])?)?
+        .and(&f.expression_spans)?;
+    report(found, &unbound, message);
 
     let unassignable = f
         .assignments
         .project(&["assignment", "target"])?
         .rename("target", "variable")?
-        .and_not(&v.assigned.project(&["assignment"])?)?;
-    report(found, &unassignable.and(&f.assignment_spans)?, message);
+        .and_not(&v.assigned.project(&["assignment"])?)?
+        .and(&f.assignment_spans)?;
+    report(found, &unassignable, message);
 
     Ok(())
 }
@@ -495,12 +774,35 @@ fn scope(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Er
 fn locals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     // A local isn't in scope in its own declaration, so any declaration of its name in scope
     // there is another one.
+    /*
+        const named_alike: Relation {
+            declaration: Integer, variable: Text, file: Text, start: Integer, end: Integer,
+        } = f.locals
+            matching (v.visible rename {declaration as other})
+            project {declaration, variable}
+            join f.declarations
+            where file = f.checked;
+
+        const wrong_type: Relation {
+            expression: Integer, variable: Text, variable_type: Text, type: Text,
+            start: Integer, end: Integer,
+        } = join{
+                f.locals,
+                f.local_types rename {type as variable_type},
+                f.initializers,
+                v.expression_types,
+            }
+            where type <> variable_type
+            project {expression, variable, variable_type, type}
+            join f.expression_spans;
+    */
     let named_alike = f
         .locals
         .project(&["declaration", "variable", "statement"])?
         .and(&v.visible.rename("declaration", "other")?)?
         .project(&["declaration", "variable"])?;
-    report(found, &in_checked(&named_alike, f)?, |row| {
+    let named_alike = in_checked(&named_alike, f)?;
+    report(found, &named_alike, |row| {
         format!("`{}` is already declared here", row.text("variable"))
     });
 
@@ -511,8 +813,9 @@ fn locals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), E
         .and(&f.initializers)?
         .and(&v.expression_types)?
         .and_relconst(&Relconst::not_equal("type", "variable_type"))?
-        .project(&["expression", "variable", "variable_type", "type"])?;
-    report(found, &wrong_type.and(&f.expression_spans)?, |row| {
+        .project(&["expression", "variable", "variable_type", "type"])?
+        .and(&f.expression_spans)?;
+    report(found, &wrong_type, |row| {
         format!(
             "`{}` takes `{}`, but this value is `{}`",
             row.text("variable"),
@@ -527,6 +830,31 @@ fn locals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), E
 /// Assignments: only a variable that may be changed can be assigned, and only a value of its
 /// type.
 fn assignments(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const targets: Relation {
+            assignment: Integer, variable: Text, expression: Integer, declaration: Integer,
+            variable_type: Text, variable_mode: Text,
+        } = f.assignments
+            project {assignment, target as variable, expression}
+            join v.assigned
+            join (v.types rename {type as variable_type});
+
+        const unchangeable: Relation {
+            assignment: Integer, variable: Text, expression: Integer, declaration: Integer,
+            variable_type: Text, variable_mode: Text, start: Integer, end: Integer,
+        } = targets
+            where variable_mode = "const"
+            join f.assignment_spans;
+
+        const wrong_type: Relation {
+            expression: Integer, variable: Text, variable_type: Text, type: Text,
+            start: Integer, end: Integer,
+        } = targets
+            join v.expression_types
+            where type <> variable_type
+            project {expression, variable, variable_type, type}
+            join f.expression_spans;
+    */
     let targets = f
         .assignments
         .project(&["assignment", "target", "expression"])?
@@ -534,8 +862,10 @@ fn assignments(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
         .and(&v.assigned)?
         .and(&v.types.rename("type", "variable_type")?)?;
 
-    let unchangeable = targets.and(&constant("variable_mode", "const"))?;
-    report(found, &unchangeable.and(&f.assignment_spans)?, |row| {
+    let unchangeable = targets
+        .and(&constant("variable_mode", "const"))?
+        .and(&f.assignment_spans)?;
+    report(found, &unchangeable, |row| {
         format!(
             "`{}` can't be changed here, so it can't be assigned",
             row.text("variable")
@@ -545,8 +875,9 @@ fn assignments(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
     let wrong_type = targets
         .and(&v.expression_types)?
         .and_relconst(&Relconst::not_equal("type", "variable_type"))?
-        .project(&["expression", "variable", "variable_type", "type"])?;
-    report(found, &wrong_type.and(&f.expression_spans)?, |row| {
+        .project(&["expression", "variable", "variable_type", "type"])?
+        .and(&f.expression_spans)?;
+    report(found, &wrong_type, |row| {
         format!(
             "`{}` takes `{}`, but this value is `{}`",
             row.text("variable"),
@@ -569,6 +900,22 @@ fn assignments(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
 /// it starts without one reaches the statement without passing one that gives it a value. A
 /// procedure without a body is built in and keeps the rule by itself.
 fn definite_assignment(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const given: Relation {declaration: Integer, node: Integer} = given{v, f};
+
+        const out_parameters: Relation {routine: Integer, variable: Text, declaration: Integer} =
+            f.parameters
+            where mode = "out"
+            project {routine, parameter as variable, declaration};
+
+        const starts: Relation {declaration: Integer, node: Integer} = union{
+            out_parameters join f.entries project {declaration, node},
+            f.locals not matching f.initializers project {declaration, statement as node},
+        };
+
+        const lacking: Relation {declaration: Integer, node: Integer} =
+            lacking{f, starts, given};
+    */
     let given = v.given(f)?;
     let out_parameters = f
         .parameters
@@ -587,6 +934,26 @@ fn definite_assignment(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) ->
     let lacking = lacking(f, &starts, &given)?;
 
     // An `out` parameter that some path reaches the end of its routine without.
+    /*
+        const never: Relation {
+            routine: Integer, variable: Text, declaration: Integer, file: Text, start: Integer,
+            end: Integer,
+        } = out_parameters
+            join f.exits
+            join lacking
+            remove {node}
+            join f.declarations;
+
+        const in_procedures: Relation {
+            routine: Integer, variable: Text, declaration: Integer, file: Text, start: Integer,
+            end: Integer, procedure: Text,
+        } = never join (f.operators project {routine, name as procedure});
+
+        const in_program: Relation {
+            routine: Integer, variable: Text, declaration: Integer, file: Text, start: Integer,
+            end: Integer,
+        } = never matching f.programs;
+    */
     let never = out_parameters
         .and(&f.exits)?
         .and(&lacking)?
@@ -596,14 +963,16 @@ fn definite_assignment(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) ->
         .operators
         .project(&["routine", "name"])?
         .rename("name", "procedure")?;
-    report(found, &never.and(&procedures)?, |row| {
+    let in_procedures = never.and(&procedures)?;
+    report(found, &in_procedures, |row| {
         format!(
             "`{}` must be given a value before `{}` returns",
             row.text("variable"),
             row.text("procedure")
         )
     });
-    report(found, &never.and(&f.programs)?, |row| {
+    let in_program = never.and(&f.programs)?;
+    report(found, &in_program, |row| {
         format!(
             "`{}` must be given a value before the program ends",
             row.text("variable")
@@ -611,6 +980,12 @@ fn definite_assignment(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) ->
     });
 
     // A read where the variable may have no value.
+    /*
+        const too_early: Relation {
+            expression: Integer, declaration: Integer, node: Integer, variable: Text,
+            start: Integer, end: Integer,
+        } = join{reads{v, f}, lacking, f.references, f.expression_spans};
+    */
     let too_early = v
         .reads(f)?
         .and(&lacking)?
@@ -627,6 +1002,25 @@ fn definite_assignment(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) ->
 /// A variable starts without one after a node in `starts`, and goes on without one along the
 /// edges of the flow, through every node that doesn't give it one, as `given` says. Worked out
 /// in rounds, until a round reaches no more nodes.
+/*
+    function lacking{
+        f: Facts,
+        starts: Relation {declaration: Integer, node: Integer},
+        given: Relation {declaration: Integer, node: Integer},
+    } -> Relation {declaration: Integer, node: Integer} [
+        var after := starts;
+        var before: Relation {declaration: Integer, node: Integer};
+        var reached: Relation {declaration: Integer, node: Integer};
+        loop [
+            before := after;
+            reached := after
+                join (f.flow rename {from as node})
+                project {declaration, to as node};
+            after := union{starts, reached minus given};
+        ] while after <> before;
+        reached
+    ];
+*/
 fn lacking(f: &Facts, starts: &Relation, given: &Relation) -> Result<Relation, Error> {
     let edges = f.flow.rename("from", "node")?;
     let mut after = starts.clone();
@@ -655,6 +1049,33 @@ fn moves(f: &Facts, v: &Variables) -> Result<Relation, Error> {
     // The values of assignments, initial values, and functions' results are read by value, and
     // so are the branches of an `if` expression that is, however deeply the `if` expressions
     // nest. Only one branch runs, so reads in the two don't need each other's values.
+    /*
+        const values: Relation {expression: Integer} = union{
+            f.assignments project {expression},
+            f.initializers project {expression},
+            f.returned project {expression},
+        };
+
+        const branches: Relation {expression: Integer, branch: Integer} = union{
+            f.conditionals project {expression, then as branch},
+            f.conditionals project {expression, otherwise as branch},
+        };
+
+        const within: Relation {expression: Integer, branch: Integer} = branches tclose;
+
+        const by_value: Relation {expression: Integer} = union{
+            values,
+            values join within project {branch as expression},
+        };
+
+        const candidates: Relation {expression: Integer, declaration: Integer, node: Integer} =
+            join{
+                v.bound,
+                by_value,
+                v.owned,
+                f.expressions project {expression, statement as node},
+            };
+    */
     let values = f
         .assignments
         .project(&["expression"])?
@@ -681,6 +1102,21 @@ fn moves(f: &Facts, v: &Variables) -> Result<Relation, Error> {
 
     // A variable's value is needed where some path reads it before anything gives it another.
     // An `out` parameter's value is read when its routine returns.
+    /*
+        const given: Relation {declaration: Integer, node: Integer} = given{v, f};
+
+        const returned: Relation {declaration: Integer, node: Integer} =
+            f.parameters
+            where mode = "out"
+            join f.exits
+            project {declaration, node};
+
+        const uses: Relation {declaration: Integer, node: Integer} =
+            union{reads{v, f} project {declaration, node}, returned};
+
+        const needed: Relation {declaration: Integer, node: Integer} =
+            needed{f, uses, given};
+    */
     let given = v.given(f)?;
     let returned = f
         .parameters
@@ -696,21 +1132,54 @@ fn moves(f: &Facts, v: &Variables) -> Result<Relation, Error> {
 
     // A read can move the value unless a statement after it needs the value, and it always can
     // when its own statement gives the variable a new value.
+    /*
+        const needed_after: Relation {expression: Integer} =
+            candidates
+            join (f.flow rename {from as node})
+            join (needed rename {node as to})
+            project {expression};
+
+        const replaced: Relation {expression: Integer} =
+            candidates matching given project {expression};
+
+        const movable: Relation {expression: Integer} =
+            candidates project {expression} minus (needed_after minus replaced);
+    */
     let needed_after = candidates
         .and(&f.flow.rename("from", "node")?)?
         .and(&needed.rename("node", "to")?)?
         .project(&["expression"])?;
     let replaced = candidates.and(&given)?.project(&["expression"])?;
 
-    candidates
+    let movable = candidates
         .project(&["expression"])?
-        .and_not(&needed_after.and_not(&replaced)?)
+        .and_not(&needed_after.and_not(&replaced)?)?;
+    Ok(movable)
 }
 
 /// `{declaration, node}`: the variables whose values are needed when control reaches each node:
 /// used there, as `uses` says, or needed at a node that follows it, unless it gives the variable
 /// a new value, as `given` says. Worked out backwards along the flow in rounds, until a round
 /// finds no more.
+/*
+    function needed{
+        f: Facts,
+        uses: Relation {declaration: Integer, node: Integer},
+        given: Relation {declaration: Integer, node: Integer},
+    } -> Relation {declaration: Integer, node: Integer} [
+        var needed := uses;
+        var known: Relation {declaration: Integer, node: Integer};
+        loop [
+            known := needed;
+            const before: Relation {declaration: Integer, node: Integer} =
+                needed rename {node as to}
+                join (f.flow rename {from as node})
+                project {declaration, node};
+            needed := union{uses, before minus given};
+        ] while needed <> known;
+        needed
+    ];
+*/
 fn needed(f: &Facts, uses: &Relation, given: &Relation) -> Result<Relation, Error> {
     let edges = f.flow.rename("from", "node")?;
     let mut needed = uses.clone();
@@ -730,6 +1199,41 @@ fn needed(f: &Facts, uses: &Relation, given: &Relation) -> Result<Relation, Erro
 /// A function's body ends with its result, a value of the function's result type, and calls no
 /// procedure, since a function changes nothing and a procedure can.
 fn function_bodies(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const functions: Relation {routine: Integer, name: Text} =
+            f.operators where kind = "function" project {routine, name};
+
+        const resultless: Relation {
+            declaration: Integer, name: Text, type: Text, file: Text, start: Integer,
+            end: Integer,
+        } = functions
+            matching f.bodies
+            not matching f.returned
+            join f.results
+            rename {routine as declaration}
+            join f.declarations
+            where file = f.checked;
+
+        const mistyped: Relation {
+            routine: Integer, expression: Integer, name: Text, result: Text, type: Text,
+            start: Integer, end: Integer,
+        } = join{
+                f.returned,
+                functions,
+                f.results rename {type as result},
+                v.expression_types,
+                f.expression_spans,
+            }
+            where type <> result;
+
+        const calling: Relation {call: Integer, routine: Integer, start: Integer, end: Integer} =
+            f.calls
+            not matching f.function_calls
+            matching (f.operators where kind = "procedure")
+            project {call, caller as routine}
+            matching functions
+            join f.call_spans;
+    */
     let functions = f
         .operators
         .and(&constant("kind", "function"))?
@@ -740,7 +1244,8 @@ fn function_bodies(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Res
         .and_not(&f.returned.project(&["routine"])?)?
         .and(&f.results)?
         .rename("routine", "declaration")?;
-    report(found, &in_checked(&resultless, f)?, |row| {
+    let resultless = in_checked(&resultless, f)?;
+    report(found, &resultless, |row| {
         format!(
             "`{}` must end with its result, a value of type `{}`",
             row.text("name"),
@@ -793,33 +1298,56 @@ fn calls(
     found: &mut Vec<Diagnostic>,
 ) -> Result<(Relation, Relation), Error> {
     // Calls to a name that no operator of their kind has: either it names an operator of the
-    // other kind, or nothing at all.
+    // other kind, or nothing at all. Each `kind` is left out of what the calls are matched with,
+    // since it is the kind they don't have.
+    /*
+        const mismatched: Relation {call: Integer, name: Text, kind: Text} =
+            b.calls not matching f.operators;
+
+        const to_functions: Relation {
+            call: Integer, name: Text, kind: Text, start: Integer, end: Integer,
+        } = mismatched
+            where kind = "procedure"
+            matching (f.operators where kind = "function" project {name})
+            join f.call_spans;
+
+        const to_procedures: Relation {
+            call: Integer, name: Text, kind: Text, start: Integer, end: Integer,
+        } = mismatched
+            where kind = "function"
+            matching (f.operators where kind = "procedure" project {name})
+            join f.call_spans;
+
+        const to_nothing: Relation {
+            call: Integer, name: Text, kind: Text, start: Integer, end: Integer,
+        } = mismatched
+            not matching (f.operators project {name})
+            join f.call_spans;
+    */
     let named = |kind: &str| -> Result<Relation, Error> {
         f.operators.and(&constant("kind", kind))?.project(&["name"])
     };
     let mismatched = b.calls.and_not(&f.operators.project(&["name", "kind"])?)?;
-    let statements = mismatched.and(&constant("kind", "procedure"))?;
-    let expressions = mismatched.and(&constant("kind", "function"))?;
-    report(
-        found,
-        &statements.and(&named("function")?)?.and(&f.call_spans)?,
-        |row| {
-            format!(
-                "`{}` is a function; `call` only works with procedures",
-                row.text("name")
-            )
-        },
-    );
-    report(
-        found,
-        &expressions.and(&named("procedure")?)?.and(&f.call_spans)?,
-        |row| {
-            format!(
-                "`{}` is a procedure, which only a `call` statement can run",
-                row.text("name")
-            )
-        },
-    );
+    let to_functions = mismatched
+        .and(&constant("kind", "procedure"))?
+        .and(&named("function")?)?
+        .and(&f.call_spans)?;
+    report(found, &to_functions, |row| {
+        format!(
+            "`{}` is a function; `call` only works with procedures",
+            row.text("name")
+        )
+    });
+    let to_procedures = mismatched
+        .and(&constant("kind", "function"))?
+        .and(&named("procedure")?)?
+        .and(&f.call_spans)?;
+    report(found, &to_procedures, |row| {
+        format!(
+            "`{}` is a procedure, which only a `call` statement can run",
+            row.text("name")
+        )
+    });
     let to_nothing = mismatched
         .and_not(&f.operators.project(&["name"])?)?
         .and(&f.call_spans)?;
@@ -833,11 +1361,29 @@ fn calls(
 
     passing_to_be_changed(f, v, found)?;
 
-    let wrong_type = b.wrong_type(f, &v.expression_types)?;
-    let fits = b.fits(f, &v.expression_types)?;
-
     // A call that nothing fits. With a single candidate, say exactly what is wrong; with
     // several, that none of them fit.
+    /*
+        const wrong_type: Relation {
+            argument: Integer, call: Integer, candidate: Integer, parameter: Text, type: Text,
+            parameter_type: Text,
+        } = wrong_type{b, f, types: v.expression_types};
+
+        const fits: Relation {call: Integer, candidate: Integer} =
+            fits{b, f, types: v.expression_types};
+
+        const several_candidates: Relation {call: Integer} =
+            b.pairs
+            project {call}
+            where count{b.pairs{call}} > 1;
+
+        const unfit: Relation {call: Integer} = b.pairs project {call} not matching fits;
+
+        const explained: Relation {call: Integer, name: Text, kind: Text} =
+            unfit minus several_candidates join b.calls;
+    */
+    let wrong_type = b.wrong_type(f, &v.expression_types)?;
+    let fits = b.fits(f, &v.expression_types)?;
     let several_candidates = more_than_one(&b.pairs, "candidate", &["call"])?;
     let unfit = b
         .pairs
@@ -845,23 +1391,59 @@ fn calls(
         .and_not(&fits.project(&["call"])?)?;
     let explained = unfit.and_not(&several_candidates)?.and(&b.calls)?;
 
+    // Each reason a single candidate doesn't fit, where the call or the argument is.
+    /*
+        const unknown_names: Relation {
+            argument: Integer, call: Integer, candidate: Integer, parameter: Text, name: Text,
+            kind: Text, start: Integer, end: Integer,
+        } = b.named_unknown join explained join f.argument_spans;
+
+        const unbound: Relation {
+            argument: Integer, call: Integer, candidate: Integer, name: Text, kind: Text,
+            start: Integer, end: Integer,
+        } = b.unbound join explained join f.argument_spans;
+
+        const doubled: Relation {
+            argument: Integer, call: Integer, candidate: Integer, parameter: Text, name: Text,
+            kind: Text, start: Integer, end: Integer,
+        } = b.doubled join explained join f.argument_spans;
+
+        const mistyped: Relation {
+            argument: Integer, call: Integer, candidate: Integer, parameter: Text, type: Text,
+            parameter_type: Text, name: Text, kind: Text, start: Integer, end: Integer,
+        } = wrong_type join explained join f.argument_spans;
+
+        const mispassed: Relation {
+            argument: Integer, call: Integer, candidate: Integer, parameter: Text, mode: Text,
+            parameter_mode: Text, name: Text, kind: Text, start: Integer, end: Integer,
+        } = b.wrong_mode join explained join f.argument_spans;
+
+        const missing: Relation {
+            call: Integer, candidate: Integer, parameter: Text, name: Text, kind: Text,
+            start: Integer, end: Integer,
+        } = b.missing join explained join f.call_spans;
+    */
     let at_argument = |reason: &Relation| -> Result<Relation, Error> {
         reason.and(&explained)?.and(&f.argument_spans)
     };
-    report(found, &at_argument(&b.named_unknown)?, |row| {
+    let unknown_names = at_argument(&b.named_unknown)?;
+    report(found, &unknown_names, |row| {
         format!(
             "`{}` has no parameter named `{}`",
             row.text("name"),
             row.text("parameter")
         )
     });
-    report(found, &at_argument(&b.unbound)?, |_| {
+    let unbound = at_argument(&b.unbound)?;
+    report(found, &unbound, |_| {
         "say which parameter this argument is for, as in `name: value`".to_owned()
     });
-    report(found, &at_argument(&b.doubled)?, |row| {
+    let doubled = at_argument(&b.doubled)?;
+    report(found, &doubled, |row| {
         format!("`{}` is given more than once", row.text("parameter"))
     });
-    report(found, &at_argument(&wrong_type)?, |row| {
+    let mistyped = at_argument(&wrong_type)?;
+    report(found, &mistyped, |row| {
         format!(
             "`{}` takes `{}`, but this argument is `{}`",
             row.text("parameter"),
@@ -869,7 +1451,8 @@ fn calls(
             row.text("type")
         )
     });
-    report(found, &at_argument(&b.wrong_mode)?, |row| {
+    let mispassed = at_argument(&b.wrong_mode)?;
+    report(found, &mispassed, |row| {
         let (parameter, wanted) = (row.text("parameter"), row.text("parameter_mode"));
         if wanted == "const" {
             format!(
@@ -881,21 +1464,36 @@ fn calls(
             format!("`{parameter}` must be passed as `{wanted}`")
         }
     });
-    report(
-        found,
-        &b.missing.and(&explained)?.and(&f.call_spans)?,
-        |row| {
-            format!(
-                "`{}` needs an argument for `{}`",
-                row.text("name"),
-                row.text("parameter")
-            )
-        },
-    );
+    let missing = b.missing.and(&explained)?.and(&f.call_spans)?;
+    report(found, &missing, |row| {
+        format!(
+            "`{}` needs an argument for `{}`",
+            row.text("name"),
+            row.text("parameter")
+        )
+    });
 
+    /*
+        const fitting_none: Relation {
+            call: Integer, name: Text, kind: Text, start: Integer, end: Integer,
+        } = unfit
+            matching several_candidates
+            join b.calls
+            join f.call_spans;
+
+        const ambiguous: Relation {call: Integer} =
+            fits
+            project {call}
+            where count{fits{call}} > 1;
+
+        const ambiguous_calls: Relation {
+            call: Integer, name: Text, kind: Text, start: Integer, end: Integer,
+        } = ambiguous join b.calls join f.call_spans;
+    */
     let at_call =
         |calls: &Relation| -> Result<Relation, Error> { calls.and(&b.calls)?.and(&f.call_spans) };
-    report(found, &at_call(&unfit.and(&several_candidates)?)?, |row| {
+    let fitting_none = at_call(&unfit.and(&several_candidates)?)?;
+    report(found, &fitting_none, |row| {
         format!(
             "none of the `{}` {}s take these arguments",
             row.text("name"),
@@ -903,13 +1501,30 @@ fn calls(
         )
     });
     let ambiguous = more_than_one(&fits, "candidate", &["call"])?;
-    report(found, &at_call(&ambiguous)?, |row| {
+    let ambiguous_calls = at_call(&ambiguous)?;
+    report(found, &ambiguous_calls, |row| {
         format!("this call could mean more than one `{}`", row.text("name"))
     });
 
     // A call that exactly one operator fits resolves to it. The stages after checking find
     // calls and operators in the syntax trees by position, so that is how they are given: a
     // call by where its name is, an operator by its file and where its name is.
+    /*
+        const resolved: Relation {call: Integer, candidate: Integer} =
+            fits not matching ambiguous;
+
+        const located: Relation {call: Integer, file: Text, operator: Integer} =
+            resolved
+            join (f.call_spans project {call, start})
+            join (f.declarations project {declaration as candidate, file, start as operator})
+            project {start as call, file, operator};
+
+        const parameters: Relation {argument: Integer, parameter: Text} =
+            b.bound
+            join resolved
+            join (f.argument_spans project {argument, start})
+            project {start as argument, parameter};
+    */
     let resolved = fits.and_not(&ambiguous)?;
     let located = resolved
         .and(&f.call_spans.project(&["call", "start"])?)?
@@ -970,6 +1585,41 @@ struct Bindings {
 
 impl Bindings {
     fn gather(f: &Facts) -> Result<Bindings, Error> {
+        /*
+            const calls: Relation {call: Integer, name: Text, kind: Text} = union{
+                f.calls
+                    project {call, name}
+                    matching f.function_calls
+                    times Relation{ {kind: "function"} },
+                f.calls
+                    project {call, name}
+                    not matching f.function_calls
+                    times Relation{ {kind: "procedure"} },
+            };
+
+            const pairs: Relation {call: Integer, candidate: Integer} =
+                calls
+                join (f.operators rename {routine as candidate})
+                project {call, candidate};
+
+            const parameters: Relation {
+                candidate: Integer, parameter: Text, parameter_type: Text, parameter_mode: Text,
+            } = f.parameters project {
+                routine as candidate, parameter, type as parameter_type, mode as parameter_mode,
+            };
+
+            const parameter_names: Relation {candidate: Integer, parameter: Text} =
+                parameters project {candidate, parameter};
+
+            const argument_calls: Relation {argument: Integer, call: Integer} =
+                f.arguments project {argument, call};
+
+            const argument_variables: Relation {argument: Integer, variable: Text} =
+                f.arguments join f.references project {argument, variable};
+
+            const tried: Relation {argument: Integer, call: Integer, candidate: Integer} =
+                argument_calls join pairs;
+        */
         let expressions = f.function_calls.project(&["call"])?;
         let names = f.calls.project(&["call", "name"])?;
         let calls = names
@@ -1005,6 +1655,19 @@ impl Bindings {
         let tried = argument_calls.and(&pairs)?;
 
         // A named argument goes to the parameter it names, if there is one.
+        /*
+            const named: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+            } = tried join (f.named rename {name as parameter});
+
+            const named_bound: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+            } = named matching parameter_names;
+
+            const named_unknown: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+            } = named not matching parameter_names;
+        */
         let named = tried.and(&f.named.rename("name", "parameter")?)?;
         let named_bound = named.and(&parameter_names)?;
         let named_unknown = named.and_not(&parameter_names)?;
@@ -1012,6 +1675,37 @@ impl Bindings {
         // An unnamed variable goes to the parameter named like it. Any other unnamed argument
         // goes to the only parameter of a one-parameter heading, if it is the call's only
         // argument.
+        /*
+            const unnamed: Relation {argument: Integer, call: Integer, candidate: Integer} =
+                tried not matching f.named;
+
+            const shorthand_bound: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+            } = unnamed
+                join (argument_variables rename {variable as parameter})
+                matching parameter_names;
+
+            const positional: Relation {argument: Integer, call: Integer, candidate: Integer} =
+                unnamed not matching shorthand_bound;
+
+            const only_parameter: Relation {candidate: Integer, parameter: Text} =
+                parameter_names
+                where count{parameter_names{candidate}} = 1;
+
+            const several_arguments: Relation {call: Integer} =
+                argument_calls
+                project {call}
+                where count{argument_calls{call}} > 1;
+
+            const positional_bound: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+            } = positional
+                join only_parameter
+                not matching several_arguments;
+
+            const unbound: Relation {argument: Integer, call: Integer, candidate: Integer} =
+                positional not matching positional_bound;
+        */
         let unnamed = tried.and_not(&f.named.project(&["argument"])?)?;
         let shorthand_bound = unnamed
             .and(&argument_variables.rename("variable", "parameter")?)?
@@ -1025,6 +1719,28 @@ impl Bindings {
             .and_not(&several_arguments)?;
         let unbound = positional.and_not(&positional_bound.project(&["argument", "candidate"])?)?;
 
+        /*
+            const bound: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+            } = union{named_bound, shorthand_bound, positional_bound};
+
+            const missing: Relation {call: Integer, candidate: Integer, parameter: Text} =
+                pairs join parameter_names not matching bound;
+
+            const doubled: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+            } = bound
+                where count{bound{call, candidate, parameter}} > 1;
+
+            const wrong_mode: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+                mode: Text, parameter_mode: Text,
+            } = bound
+                join parameters
+                join (f.arguments project {argument, mode})
+                where mode <> parameter_mode
+                project {argument, call, candidate, parameter, mode, parameter_mode};
+        */
         let bound = named_bound.or(&shorthand_bound.or(&positional_bound)?)?;
 
         // What can stop a heading from fitting a call, besides the arguments' types.
@@ -1067,6 +1783,19 @@ impl Bindings {
     /// `{argument, call, candidate, parameter, type, parameter_type}`: the arguments whose type,
     /// as `types` (`{expression, type}`) has it, isn't their parameter's.
     fn wrong_type(&self, f: &Facts, types: &Relation) -> Result<Relation, Error> {
+        /*
+            const argument_types: Relation {argument: Integer, type: Text} =
+                f.arguments join types project {argument, type};
+
+            const wrong_type: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+                type: Text, parameter_type: Text,
+            } = self.bound
+                join self.parameters
+                join argument_types
+                where type <> parameter_type
+                project {argument, call, candidate, parameter, type, parameter_type};
+        */
         let argument_types = f
             .arguments
             .project(&["argument", "expression"])?
@@ -1089,6 +1818,18 @@ impl Bindings {
     /// `{call, candidate}`: the operators whose headings each call's arguments fit, with the
     /// arguments' types as `types` (`{expression, type}`) has them.
     fn fits(&self, f: &Facts, types: &Relation) -> Result<Relation, Error> {
+        /*
+            const failed: Relation {call: Integer, candidate: Integer} = union{
+                self.named_unknown project {call, candidate},
+                self.unbound project {call, candidate},
+                self.missing project {call, candidate},
+                self.doubled project {call, candidate},
+                self.wrong_mode project {call, candidate},
+                wrong_type{self, f, types} project {call, candidate},
+            };
+
+            const fits: Relation {call: Integer, candidate: Integer} = self.pairs minus failed;
+        */
         let mut failed = self.named_unknown.project(&["call", "candidate"])?;
         for reason in [
             &self.unbound,
@@ -1111,6 +1852,41 @@ fn passing_to_be_changed(
     v: &Variables,
     found: &mut Vec<Diagnostic>,
 ) -> Result<(), Error> {
+    // The condition needs its parentheses: a `where` condition ends at `or`, a relational
+    // operator, and the union of the arguments passed as `var` with every `out` mode isn't it.
+    /*
+        const changeable: Relation {
+            argument: Integer, call: Integer, mode: Text, expression: Integer,
+        } = f.arguments where (mode = "var" or mode = "out");
+
+        const values: Relation {
+            argument: Integer, mode: Text, expression: Integer, start: Integer, end: Integer,
+        } = changeable
+            project {argument, mode, expression}
+            not matching f.references
+            join f.argument_spans;
+
+        const passed: Relation {
+            argument: Integer, call: Integer, mode: Text, expression: Integer, variable: Text,
+            declaration: Integer, type: Text, variable_mode: Text,
+        } = changeable join v.referenced;
+
+        const unchangeable: Relation {
+            argument: Integer, call: Integer, mode: Text, expression: Integer, variable: Text,
+            declaration: Integer, type: Text, variable_mode: Text, start: Integer, end: Integer,
+        } = passed
+            where variable_mode = "const"
+            join f.argument_spans;
+
+        const changed: Relation {argument: Integer, call: Integer, variable: Text} =
+            passed project {argument, call, variable};
+
+        const twice: Relation {argument: Integer, variable: Text, start: Integer, end: Integer} =
+            changed
+            where count{changed{call, variable}} > 1
+            project {argument, variable}
+            join f.argument_spans;
+    */
     let changeable = f
         .arguments
         .and(&constant("mode", "var"))?
@@ -1137,8 +1913,9 @@ fn passing_to_be_changed(
     });
 
     let changed = passed.project(&["argument", "call", "variable"])?;
-    let twice = more_than_one(&changed, "argument", &["argument", "variable"])?;
-    report(found, &twice.and(&f.argument_spans)?, |row| {
+    let twice =
+        more_than_one(&changed, "argument", &["argument", "variable"])?.and(&f.argument_spans)?;
+    report(found, &twice, |row| {
         format!(
             "`{}` is passed to be changed more than once in this call",
             row.text("variable")
@@ -1179,6 +1956,12 @@ struct Variables {
 
 impl Variables {
     fn work_out(f: &Facts, catalog: &Catalog, bindings: &Bindings) -> Result<Variables, Error> {
+        /*
+            const owned: Relation {declaration: Integer} = union{
+                f.parameters where mode = "out" project {declaration},
+                f.locals project {declaration},
+            };
+        */
         let owned = f
             .parameters
             .and(&constant("mode", "out"))?
@@ -1187,6 +1970,31 @@ impl Variables {
 
         // Scope: a parameter is in scope at every statement of its routine, and a local at
         // every statement with an ancestor after the local's declaration in the same block.
+        /*
+            const names: Relation {variable: Text, declaration: Integer} = union{
+                f.parameters project {parameter as variable, declaration},
+                f.locals project {variable, declaration},
+            };
+
+            const parameters: Relation {declaration: Integer, statement: Integer} =
+                f.parameters join f.statements project {declaration, statement};
+
+            const placed: Relation {statement: Integer, block: Integer, position: Integer} =
+                f.statements project {statement, block, position};
+
+            const declared_at: Relation {declaration: Integer, block: Integer, declared: Integer} =
+                f.locals join placed project {declaration, block, position as declared};
+
+            const locals: Relation {declaration: Integer, statement: Integer} =
+                f.ancestors
+                join (placed rename {statement as ancestor})
+                join declared_at
+                where declared < position
+                project {declaration, statement};
+
+            const visible: Relation {declaration: Integer, statement: Integer, variable: Text} =
+                union{parameters, locals} join names;
+        */
         let names = f
             .parameters
             .project(&["parameter", "declaration"])?
@@ -1213,6 +2021,16 @@ impl Variables {
         let visible = parameters.or(&locals)?.and(&names)?;
 
         // A name refers to the variable of that name in scope at the statement that uses it.
+        /*
+            const bound: Relation {expression: Integer, declaration: Integer} =
+                join{f.references, f.expressions, visible} project {expression, declaration};
+
+            const assigned: Relation {assignment: Integer, declaration: Integer} =
+                f.assignments
+                rename {target as variable}
+                join visible
+                project {assignment, declaration};
+        */
         let bound = f
             .references
             .and(&f.expressions.project(&["expression", "statement"])?)?
@@ -1237,6 +2055,74 @@ impl Variables {
         // function its arguments fit; all depend on the types of other expressions, which may
         // be variables typed that way, so types are worked out in rounds, until a round finds
         // no more.
+        /*
+            var values: Relation {expression: Integer, type: Text} := f.literals;
+
+            const untyped: Relation {declaration: Integer, expression: Integer} =
+                f.initializers matching f.locals not matching f.local_types;
+
+            const copies: Relation {declaration: Integer, source: Integer} =
+                untyped
+                join (bound rename {declaration as source})
+                project {declaration, source}
+                tclose;
+
+            loop [
+                const from_values: Relation {declaration: Integer, type: Text} =
+                    untyped join values project {declaration, type};
+
+                const known: Relation {declaration: Integer, type: Text} = union{
+                    f.parameters project {declaration, type},
+                    f.local_types,
+                    from_values,
+                };
+
+                const from_copies: Relation {declaration: Integer, type: Text} =
+                    copies
+                    join (known rename {declaration as source})
+                    project {declaration, type};
+
+                const local_types: Relation {declaration: Integer, type: Text} =
+                    union{f.local_types, from_values, from_copies};
+
+                const types: Relation {declaration: Integer, type: Text, variable_mode: Text} =
+                    union{
+                        f.parameters project {declaration, type, mode as variable_mode},
+                        local_types
+                            not matching f.constants
+                            times Relation{ {variable_mode: "local"} },
+                        local_types
+                            matching f.constants
+                            times Relation{ {variable_mode: "const"} },
+                    };
+
+                const referenced: Relation {
+                    expression: Integer, variable: Text, declaration: Integer, type: Text,
+                    variable_mode: Text,
+                } = join{f.references, bound, types};
+
+                const expression_types: Relation {expression: Integer, type: Text} =
+                    union{values, referenced project {expression, type}};
+
+                const conditional_types: Relation {expression: Integer, type: Text} =
+                    f.conditionals
+                    join (expression_types rename {expression as then, type as then_type})
+                    join (expression_types rename {expression as otherwise, type as otherwise_type})
+                    where then_type = otherwise_type
+                    project {expression, then_type as type};
+
+                const more: Relation {expression: Integer, type: Text} = union{
+                    values,
+                    conditional_types,
+                    operation_types{f, catalog, types: expression_types},
+                    call_types{f, bindings, types: expression_types},
+                };
+
+                -- The variables are those of the round that finds nothing more.
+                if more = values then [ break; ];
+                values := more;
+            ] while true;
+        */
         let untyped = f
             .locals
             .project(&["declaration"])?
@@ -1304,15 +2190,38 @@ impl Variables {
     /// `{expression, declaration, node}`: every read of a variable, which is any use of it but
     /// as an `out` argument, with the statement that reads it.
     fn reads(&self, f: &Facts) -> Result<Relation, Error> {
-        self.bound
+        /*
+            const reads: Relation {expression: Integer, declaration: Integer, node: Integer} =
+                self.bound
+                not matching out_arguments{f}
+                join f.expressions
+                project {expression, declaration, statement as node};
+        */
+        let reads = self
+            .bound
             .and_not(&out_arguments(f)?)?
             .and(&f.expressions.project(&["expression", "statement"])?)?
-            .rename("statement", "node")
+            .rename("statement", "node")?;
+        Ok(reads)
     }
 
     /// `{declaration, node}`: the statements that give variables values, by `out` arguments, by
     /// assignments, and by the values local variables are declared with.
     fn given(&self, f: &Facts) -> Result<Relation, Error> {
+        /*
+            const given: Relation {declaration: Integer, node: Integer} = union{
+                self.bound
+                    matching out_arguments{f}
+                    join f.expressions
+                    project {declaration, statement as node},
+                self.assigned
+                    join f.assignments
+                    project {declaration, statement as node},
+                f.locals
+                    matching f.initializers
+                    project {declaration, statement as node},
+            };
+        */
         let passed_out = self
             .bound
             .and(&out_arguments(f)?)?
@@ -1327,10 +2236,11 @@ impl Variables {
             .and(&f.initializers.project(&["declaration"])?)?
             .project(&["declaration", "statement"])?;
 
-        passed_out
+        let given = passed_out
             .or(&assigned)?
             .or(&initialized)?
-            .rename("statement", "node")
+            .rename("statement", "node")?;
+        Ok(given)
     }
 }
 
@@ -1365,6 +2275,20 @@ struct Catalog {
 impl Catalog {
     fn new(f: &Facts) -> Result<Catalog, Error> {
         // Every overload of a function the table names might be a signature of its operator.
+        /*
+            const candidates: Relation {
+                signature: Integer, function: Text, operator: Text, arity: Integer,
+            } = f.operators
+                where kind = "function"
+                project {routine as signature, name as function}
+                join f.symbols;
+
+            const parameters: Relation {
+                signature: Integer, function: Text, operator: Text, arity: Integer, role: Text,
+                type: Text,
+            } = candidates
+                join (f.parameters project {routine as signature, parameter as role, type});
+        */
         let candidates = f
             .operators
             .and(&constant("kind", "function"))?
@@ -1379,6 +2303,20 @@ impl Catalog {
 
         // It is one if its parameters are exactly the operator's operands: it has none that
         // isn't one, and lacks none.
+        /*
+            const stray: Relation {
+                signature: Integer, function: Text, operator: Text, arity: Integer, role: Text,
+                type: Text,
+            } = parameters not matching operand_roles;
+
+            const missing: Relation {
+                signature: Integer, function: Text, operator: Text, arity: Integer, role: Text,
+            } = candidates join operand_roles not matching parameters;
+
+            const overloads: Relation {
+                signature: Integer, function: Text, operator: Text, arity: Integer,
+            } = candidates not matching stray not matching missing;
+        */
         let operands = operand_roles()?;
         let stray = parameters.and_not(&operands)?;
         let missing = candidates
@@ -1389,6 +2327,25 @@ impl Catalog {
             .and_not(&missing.project(&["signature"])?)?;
 
         // One the program declares must take a type the program declares.
+        /*
+            const in_program: Relation {declaration: Integer} =
+                f.declarations where file = "program" project {declaration};
+
+            const owning: Relation {signature: Integer} =
+                parameters
+                matching (f.types matching in_program project {type})
+                project {signature};
+
+            const orphans: Relation {
+                signature: Integer, function: Text, operator: Text, arity: Integer,
+            } = overloads
+                matching (in_program rename {declaration as signature})
+                not matching owning;
+
+            const signatures: Relation {
+                signature: Integer, function: Text, operator: Text, arity: Integer,
+            } = overloads not matching orphans;
+        */
         let in_program = f
             .declarations
             .and(&constant("file", PROGRAM))?
@@ -1400,6 +2357,38 @@ impl Catalog {
             .and_not(&owning)?;
         let signatures = overloads.and_not(&orphans.project(&["signature"])?)?;
 
+        /*
+            const own: Tuple {
+                roles: Relation {
+                    operator: Text, arity: Integer, signature: Integer, role: Text, type: Text,
+                },
+                results: Relation {operator: Text, arity: Integer, signature: Integer, type: Text},
+            } = own_operators{f.symbols};
+
+            const roles: Relation {
+                operator: Text, arity: Integer, signature: Integer, role: Text, type: Text,
+            } = union{
+                signatures join parameters project {operator, arity, signature, role, type},
+                own.roles,
+            };
+
+            const results: Relation {
+                operator: Text, arity: Integer, signature: Integer, type: Text,
+            } = union{
+                signatures
+                    join (f.results rename {routine as signature})
+                    project {operator, arity, signature, type},
+                own.results,
+            };
+
+            const signature_ids: Relation {operator: Text, arity: Integer, signature: Integer} =
+                roles project {operator, arity, signature};
+
+            const overloaded: Relation {operator: Text, arity: Integer} =
+                signature_ids
+                project {operator, arity}
+                where count{signature_ids{operator, arity}} > 1;
+        */
         let (own_roles, own_results) = own_operators(&f.symbols)?;
         let roles = signatures
             .and(&parameters)?
@@ -1425,6 +2414,13 @@ impl Catalog {
 }
 
 /// `{arity, role}`: the roles of an operator's operands, by how many it has.
+/*
+    const operand_roles: Relation {arity: Integer, role: Text} = Relation{
+        {arity: 1, role: "operand"},
+        {arity: 2, role: "left"},
+        {arity: 2, role: "right"},
+    };
+*/
 fn operand_roles() -> Result<Relation, Error> {
     Relation::new(
         vec![
@@ -1498,6 +2494,16 @@ fn own_operators(symbols: &Relation) -> Result<(Relation, Relation), Error> {
         results,
     )?;
 
+    // `roles` and `results` are those of every operator the engine has, built above.
+    /*
+        const own_roles: Relation {
+            operator: Text, arity: Integer, signature: Integer, role: Text, type: Text,
+        } = roles not matching symbols;
+
+        const own_results: Relation {
+            operator: Text, arity: Integer, signature: Integer, type: Text,
+        } = results not matching symbols;
+    */
     Ok((roles.and_not(&named)?, results.and_not(&named)?))
 }
 
@@ -1507,6 +2513,32 @@ fn own_operators(symbols: &Relation) -> Result<(Relation, Relation), Error> {
 /// known: one that matches at least one operand's type and is ruled out by none. The type of any
 /// one role determines a signature, so there is at most one.
 fn fitting(f: &Facts, catalog: &Catalog, types: &Relation) -> Result<Relation, Error> {
+    /*
+        const sole: Relation {expression: Integer, signature: Integer} =
+            f.operations
+            not matching catalog.overloaded
+            join catalog.roles
+            project {expression, signature};
+
+        const tried: Relation {
+            expression: Integer, operand: Integer, role: Text, type: Text, operator: Text,
+            arity: Integer, signature: Integer, role_type: Text,
+        } = join{
+            f.operands,
+            types rename {expression as operand},
+            f.operations,
+            catalog.roles rename {type as role_type},
+        };
+
+        const matched: Relation {expression: Integer, signature: Integer} =
+            tried where type = role_type project {expression, signature};
+
+        const ruled_out: Relation {expression: Integer, signature: Integer} =
+            tried where type <> role_type project {expression, signature};
+
+        const fitted: Relation {expression: Integer, signature: Integer} =
+            union{sole, matched minus ruled_out};
+    */
     let sole = f
         .operations
         .and_not(&catalog.overloaded)?
@@ -1525,7 +2557,8 @@ fn fitting(f: &Facts, catalog: &Catalog, types: &Relation) -> Result<Relation, E
         .and_relconst(&Relconst::not_equal("type", "role_type"))?
         .project(&["expression", "signature"])?;
 
-    sole.or(&matched.and_not(&ruled_out)?)
+    let fitted = sole.or(&matched.and_not(&ruled_out)?)?;
+    Ok(fitted)
 }
 
 /// `{expression, type}`: the type of each call expression whose function is known: the only
@@ -1534,24 +2567,50 @@ fn fitting(f: &Facts, catalog: &Catalog, types: &Relation) -> Result<Relation, E
 /// that is the only one of its name gives its result's type even when an argument is wrong, so
 /// that the mistake is reported once.
 fn call_types(f: &Facts, bindings: &Bindings, types: &Relation) -> Result<Relation, Error> {
+    /*
+        const sole: Relation {call: Integer, candidate: Integer} =
+            bindings.pairs
+            where count{bindings.pairs{call}} = 1;
+
+        const fits: Relation {call: Integer, candidate: Integer} = fits{bindings, f, types};
+
+        const only_fit: Relation {call: Integer, candidate: Integer} =
+            fits where count{fits{call}} = 1;
+
+        const typed: Relation {expression: Integer, type: Text} =
+            union{sole, only_fit}
+            join f.function_calls
+            join (f.results rename {routine as candidate})
+            project {expression, type};
+    */
     let pairs = &bindings.pairs;
     let sole = pairs.and_not(&more_than_one(pairs, "candidate", &["call"])?)?;
     let fits = bindings.fits(f, types)?;
     let only_fit = fits.and_not(&more_than_one(&fits, "candidate", &["call"])?)?;
 
-    sole.or(&only_fit)?
+    let typed = sole
+        .or(&only_fit)?
         .and(&f.function_calls)?
         .and(&f.results.rename("routine", "candidate")?)?
-        .project(&["expression", "type"])
+        .project(&["expression", "type"])?;
+    Ok(typed)
 }
 
 /// `{expression, type}`: the type of each operation whose signature is known: that signature's
 /// result.
 fn operation_types(f: &Facts, catalog: &Catalog, types: &Relation) -> Result<Relation, Error> {
-    fitting(f, catalog, types)?
+    /*
+        const typed: Relation {expression: Integer, type: Text} =
+            fitting{f, catalog, types}
+            join f.operations
+            join catalog.results
+            project {expression, type};
+    */
+    let typed = fitting(f, catalog, types)?
         .and(&f.operations)?
         .and(&catalog.results)?
-        .project(&["expression", "type"])
+        .project(&["expression", "type"])?;
+    Ok(typed)
 }
 
 /// The attribute that holds the type of an `if` expression's branch `branch`.
@@ -1564,16 +2623,23 @@ fn branch_type(branch: &str) -> &'static str {
 
 /// `{expression}`: the values of the arguments passed as `out`.
 fn out_arguments(f: &Facts) -> Result<Relation, Error> {
-    f.arguments
+    /*
+        const out: Relation {expression: Integer} =
+            f.arguments where mode = "out" project {expression};
+    */
+    let out = f
+        .arguments
         .and(&constant("mode", "out"))?
-        .project(&["expression"])
+        .project(&["expression"])?;
+    Ok(out)
 }
 
 // Relational helpers.
 
 /// The tuples of `r` whose `distinct` attribute has more than one value for the same values of
 /// the other attributes, projected onto `keep`. For example, with `distinct` being `argument`,
-/// the calls that have more than one argument.
+/// the calls that have more than one argument. The Detour comments count instead, as in
+/// `r project {call} where count{r{call}} > 1`.
 fn more_than_one(r: &Relation, distinct: &str, keep: &[&str]) -> Result<Relation, Error> {
     r.and(&r.rename(distinct, "other")?)?
         .and_relconst(&Relconst::not_equal(distinct, "other"))?
@@ -1581,13 +2647,14 @@ fn more_than_one(r: &Relation, distinct: &str, keep: &[&str]) -> Result<Relation
 }
 
 /// The tuples of `r`, which has a `declaration` attribute, declared in the file being checked,
-/// joined with where they are declared.
+/// joined with where they are declared: `r join f.declarations where file = f.checked`, as the
+/// Detour comments write it out.
 fn in_checked(r: &Relation, f: &Facts) -> Result<Relation, Error> {
     r.and(&f.declarations.and(&constant("file", f.checked))?)
 }
 
 /// The relation with a single attribute and a single tuple. ◄AND► with it restricts to the
-/// tuples where `attribute` has `value`.
+/// tuples where `attribute` has `value`, which the Detour comments write as a `where`.
 fn constant(attribute: &str, value: impl Into<Value>) -> Relation {
     let value = value.into();
     Relation::new(vec![Attribute::new(attribute, value.ty())], [vec![value]])
