@@ -1,5 +1,5 @@
 use detour_algebra::{
-    Attribute, Error, Relation, Relconst, Type, Value, and, and_not, and_not_relconst,
+    Attribute, Error, Heading, Relation, Relconst, Type, Value, and, and_not, and_not_relconst,
     and_relconst, compose, not, or, remove, rename, tclose,
 };
 
@@ -314,6 +314,120 @@ fn display_uses_relation_literal_syntax() {
         rel!({a: Integer, b: Text} [1, "x"]).to_string(),
         r#"Relation {a: Integer, b: Text} { {a: 1, b: "x"} }"#
     );
+}
+
+/// The type of the relations `{pet: Text}`.
+fn pets_type() -> Type {
+    Type::Relation(Heading::new(vec![Attribute::new("pet", Type::Text)]).unwrap())
+}
+
+/// A relation of people, each with a relation of pets.
+fn owners(rows: Vec<(&str, Relation)>) -> Result<Relation, Error> {
+    Relation::new(
+        vec![
+            Attribute::new("name", Type::Text),
+            Attribute::new("pets", pets_type()),
+        ],
+        rows.into_iter()
+            .map(|(name, pets)| vec![Value::from(name), Value::from(pets)])
+            .collect::<Vec<_>>(),
+    )
+}
+
+#[test]
+fn a_heading_is_its_attributes_in_the_order_of_their_names() {
+    let heading = Heading::new(vec![
+        Attribute::new("b", Type::Text),
+        Attribute::new("a", Type::Integer),
+    ])
+    .unwrap();
+    let names: Vec<&str> = heading.attributes().iter().map(|a| &*a.name).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(
+        Type::Relation(heading).to_string(),
+        "Relation {a: Integer, b: Text}"
+    );
+    assert_eq!(
+        Heading::new(vec![
+            Attribute::new("a", Type::Text),
+            Attribute::new("a", Type::Integer),
+        ]),
+        Err(Error::DuplicateAttribute("a".into()))
+    );
+}
+
+#[test]
+fn relations_can_be_attribute_values() {
+    let cats = rel!({pet: Text} ["cat"]);
+    let none = rel!({pet: Text});
+    let table = owners(vec![("Ann", cats), ("Bo", none)]).unwrap();
+    assert_eq!(table.cardinality(), 2);
+    assert_eq!(
+        table.to_string(),
+        r#"Relation {name: Text, pets: Relation {pet: Text}} { {name: "Ann", pets: Relation {pet: Text} { {pet: "cat"} }}, {name: "Bo", pets: Relation {pet: Text} {}} }"#
+    );
+
+    // A relation with another heading is a value of another type.
+    let numbers = rel!({pet: Integer} [1]);
+    assert!(matches!(
+        owners(vec![("Cy", numbers)]),
+        Err(Error::TypeMismatch { .. })
+    ));
+}
+
+#[test]
+fn equal_relations_are_one_value_whatever_their_layouts() {
+    // The same relation, laid out in two ways, is the same value, so the two tuples are one.
+    let one = rel!({pet: Text, legs: Integer} ["cat", 4] ["bird", 2]);
+    let other = one.with_prefix(&["legs"]).unwrap();
+    assert_ne!(names(&one), names(&other));
+    let pets = Value::from(one.clone());
+    assert_eq!(pets, Value::from(other.clone()));
+
+    let heading = Type::Relation(
+        Heading::new(vec![
+            Attribute::new("pet", Type::Text),
+            Attribute::new("legs", Type::Integer),
+        ])
+        .unwrap(),
+    );
+    assert_eq!(pets.ty(), heading);
+    let owners = Relation::new(
+        vec![
+            Attribute::new("name", Type::Text),
+            Attribute::new("pets", heading),
+        ],
+        vec![
+            vec![Value::from("Ann"), Value::from(one)],
+            vec![Value::from("Ann"), Value::from(other)],
+        ],
+    )
+    .unwrap();
+    assert_eq!(owners.cardinality(), 1);
+}
+
+#[test]
+fn relation_values_join_and_project_like_any_values() {
+    let cats = rel!({pet: Text} ["cat"]);
+    let dogs = rel!({pet: Text} ["dog"]);
+    let owners = owners(vec![
+        ("Ann", cats.clone()),
+        ("Bo", dogs),
+        ("Cy", cats.clone()),
+    ])
+    .unwrap();
+
+    // Joining on a relation-valued attribute matches equal relations.
+    let wanted = Relation::new(
+        vec![Attribute::new("pets", pets_type())],
+        vec![vec![Value::from(cats)]],
+    )
+    .unwrap();
+    let cat_owners = and(&owners, &wanted).unwrap();
+    assert_eq!(cat_owners.cardinality(), 2);
+
+    // Projecting onto it keeps each relation once.
+    assert_eq!(remove(&owners, &["name"]).unwrap().cardinality(), 2);
 }
 
 #[test]

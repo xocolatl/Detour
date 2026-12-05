@@ -280,7 +280,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
 fn empty(heading: &[(&str, Type)]) -> Relation {
     let layout = heading
         .iter()
-        .map(|&(name, ty)| Attribute::new(name, ty))
+        .map(|(name, ty)| Attribute::new(name, ty.clone()))
         .collect();
 
     Relation::new(layout, Vec::<Vec<Value>>::new()).expect("a heading without duplicates")

@@ -1282,15 +1282,39 @@ fn rust_type(name: &str) -> Result<String, InternalError> {
 }
 
 /// Whether values of a Detour type are cheap enough to copy that they are passed by value.
-/// The engine's type for an attribute of a relation, which has a type that Detour declares.
-fn engine_type(name: &str) -> Result<&'static str, InternalError> {
-    match name {
-        "Boolean" => Ok("::detour_runtime::Type::Boolean"),
-        "Integer" => Ok("::detour_runtime::Type::Integer"),
-        "Text" => Ok("::detour_runtime::Type::Text"),
-        "Approximate" => Ok("::detour_runtime::Type::Approximate"),
-        _ => internal(format!("no attribute type for `{name}`")),
-    }
+/// The engine's type for an attribute of a relation, by its canonical text: a built-in type, or
+/// a relation type, built from its heading when the program runs. The text is Detour, so it is
+/// parsed back into the type it is.
+fn engine_type(name: &str) -> Result<String, InternalError> {
+    let scalar = match name {
+        "Boolean" => "Boolean",
+        "Integer" => "Integer",
+        "Text" => "Text",
+        "Approximate" => "Approximate",
+        _ => {
+            let Some(TypeExpression::Relation {
+                heading: Some(heading),
+                ..
+            }) = detour_syntax::parser::parse_type(name)
+            else {
+                return internal(format!("no attribute type for `{name}`"));
+            };
+            let mut attributes = Vec::new();
+            for attribute in &heading {
+                attributes.push(format!(
+                    "({:?}, {})",
+                    attribute.name.text,
+                    engine_type(&attribute.ty.text())?
+                ));
+            }
+            return Ok(format!(
+                "::detour_runtime::Type::Relation(::detour_runtime::heading(&[{}]))",
+                attributes.join(", ")
+            ));
+        }
+    };
+
+    Ok(format!("::detour_runtime::Type::{scalar}"))
 }
 
 fn is_copy(name: &str) -> bool {
@@ -1744,6 +1768,17 @@ mod program {
             "::detour_runtime::add(::detour_runtime::count(&r), \
              ::detour_runtime::count(&::detour_runtime::as_relation(false)))"
         ));
+
+        // An attribute whose values are relations has a relation type, built from its heading.
+        let rust = generated(
+            "program {} [ const pets = Relation{ {pet: \"cat\"} }; \
+             const owners = Relation{ {name: \"Ann\", pets} }; ];",
+        );
+        assert!(rust.contains(
+            "(\"pets\", ::detour_runtime::Type::Relation(::detour_runtime::heading(\
+             &[(\"pet\", ::detour_runtime::Type::Text)])))"
+        ));
+        assert!(rust.contains("::detour_runtime::Value::from(pets.clone())"));
 
         // The relations with no attributes are Booleans, held as Booleans are.
         let rust = generated("program {} [ var b := Relation{ {} } and not Relation {} {}; ];");

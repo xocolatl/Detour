@@ -74,6 +74,14 @@ pub fn parse(src: &str) -> Parse {
     }
 }
 
+/// The type that `src` is, if it is exactly a type, such as the canonical text of one (see
+/// [`TypeExpression::text`]).
+pub fn parse_type(src: &str) -> Option<TypeExpression> {
+    let mut parser = Parser::new(src);
+    let ty = parser.type_expression()?;
+    (parser.diagnostics.is_empty() && parser.peek().is_none()).then_some(ty)
+}
+
 /// Words that start a top-level declaration. Skipping past a broken declaration stops at one.
 const DECLARATION_STARTS: [&str; 6] = ["type", "function", "procedure", "program", "var", "const"];
 
@@ -455,7 +463,8 @@ impl<'s> Parser<'s> {
     }
 
     /// `{name: Type, ...}`, the heading of a relation type, where a trailing comma is allowed,
-    /// and where its closing `}` ends. An attribute's type can't be a relation type yet.
+    /// and where its closing `}` ends. An attribute's type can be a relation type, but needs its
+    /// heading: an attribute holds relations of one type, not of any.
     fn attribute_types(&mut self) -> Option<(Vec<AttributeType>, usize)> {
         self.expect_symbol("{")?;
 
@@ -464,9 +473,17 @@ impl<'s> Parser<'s> {
             let name = self.name("an attribute name", Highlight::Parameter)?;
             self.expect_symbol(":")?;
             let ty = self.type_expression()?;
-            if let TypeExpression::Relation { span, .. } = &ty {
-                self.unsupported(span.clone(), "relation-valued attributes");
-                return None;
+            if let TypeExpression::Relation {
+                heading: None,
+                span,
+            } = &ty
+            {
+                self.error(
+                    span.clone(),
+                    "an attribute's relation type needs its heading, as in \
+                     `Relation {name: Text}`"
+                        .to_owned(),
+                );
             }
             if attributes.iter().any(|other| other.name.text == name.text) {
                 self.error(
@@ -2360,13 +2377,23 @@ mod tests {
                 "a"
             )]
         );
+        // An attribute's type can be a relation type, with its heading.
         assert_eq!(
-            problems("procedure p{r: Relation {a: Relation {b: Integer}}};"),
+            types("procedure p{r: Relation {b: Relation {d: Text, c: Integer}, a: Integer}};"),
+            ["Relation {a: Integer, b: Relation {c: Integer, d: Text}}"]
+        );
+        assert_eq!(
+            problems("procedure p{r: Relation {a: Relation}};"),
             [problem(
-                "relation-valued attributes aren't supported yet",
-                "Relation {b: Integer}"
+                "an attribute's relation type needs its heading, as in `Relation {name: Text}`",
+                "Relation"
             )]
         );
+
+        // A type's canonical text parses back as the type.
+        let ty = "Relation {a: Integer, b: Relation {c: Integer, d: Text}}";
+        assert_eq!(parse_type(ty).map(|ty| ty.text()).as_deref(), Some(ty));
+        assert_eq!(parse_type("Integer;"), None);
     }
 
     #[test]

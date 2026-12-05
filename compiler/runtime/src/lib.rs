@@ -17,7 +17,7 @@ use std::process::{self, ExitCode};
 
 use detour_algebra::{Attribute, Undefined, operators};
 
-pub use detour_algebra::{Approximate, Relation, Text, Type, Value};
+pub use detour_algebra::{Approximate, Heading, Relation, Text, Type, Value};
 
 /// What the runtime supplies to a program: one field for each attribute of the heading of the
 /// prelude's `program` declaration. A program's own `program` takes whichever of them it asks
@@ -116,12 +116,24 @@ pub fn concatenate(left: &Text, right: &Text) -> Text {
 pub fn relation(heading: &[(&str, Type)], tuples: Vec<Vec<Value>>) -> Relation {
     let layout = heading
         .iter()
-        .map(|&(name, ty)| Attribute::new(name, ty))
+        .map(|(name, ty)| Attribute::new(name, ty.clone()))
         .collect();
 
     // The checker makes sure every tuple has the heading's attributes, with values of their
     // types, which is all the engine requires of a relation.
     Relation::new(layout, tuples).expect("a relation literal that the checker accepted")
+}
+
+/// The heading of a relation type with these attributes, in any order, for the type of an
+/// attribute whose values are relations.
+pub fn heading(attributes: &[(&str, Type)]) -> Heading {
+    let attributes = attributes
+        .iter()
+        .map(|(name, ty)| Attribute::new(name, ty.clone()))
+        .collect();
+
+    // The checker makes sure no two of a heading's attributes have the same name.
+    Heading::new(attributes).expect("a heading that the checker accepted")
 }
 
 /// The relation a Boolean is, where any relation is taken: TABLE_DEE, whose one tuple has no

@@ -1,9 +1,13 @@
-//! Scalar types and values.
+//! Types and values.
 //!
-//! Only a few built-in types exist so far. User-defined types with possreps, and relation- or
-//! tuple-valued attributes, will come later. Values of different types are never
-//! compared with each other, because every attribute has a single type; the derived ordering
-//! across variants exists only so that tuples can be sorted.
+//! A value is a scalar, of one of a few built-in types, or a relation, whose type is its heading.
+//! User-defined types with possreps, and tuple-valued attributes, will come later. Values of
+//! different types are never compared with each other, because every attribute has a single
+//! type; the derived ordering across variants exists only so that tuples can be sorted.
+//!
+//! A relation that is a value is held laid out with its attributes in the order of their names
+//! (see [`RelationValue`]), as a heading's are (see [`Heading`]), so that equal relations have
+//! equal tuples, and compare and hash by them without being laid out again.
 //!
 //! These are the representations of Detour's values everywhere: in relations, and in the Rust
 //! that the compiler generates for a program, so that a value moves between the two without
@@ -15,53 +19,185 @@ use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::sync::Arc;
 
-/// The scalar types the algebra knows about so far.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+use crate::{Attribute, Error, Relation};
+
+/// The types the algebra knows: the built-in scalar types, and the relation types.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Type {
     Boolean,
     Integer,
     Text,
     Approximate,
+    /// The relations with this heading.
+    Relation(Heading),
 }
 
 impl Type {
-    /// Every value of this type, if there are finitely many.
-    pub fn values(self) -> Option<Vec<Value>> {
+    /// Every value of this type, if there are finitely many and they can be listed.
+    pub fn values(&self) -> Option<Vec<Value>> {
         match self {
             Type::Boolean => Some(vec![Value::Boolean(false), Value::Boolean(true)]),
-            Type::Integer | Type::Text | Type::Approximate => None,
+            Type::Integer | Type::Text | Type::Approximate | Type::Relation(_) => None,
         }
     }
 }
 
+/// Written as Detour writes types: a scalar type's name, or `Relation {a: A, b: B}`.
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Type::Boolean => "Boolean",
-            Type::Integer => "Integer",
-            Type::Text => "Text",
-            Type::Approximate => "Approximate",
-        })
+        match self {
+            Type::Boolean => f.write_str("Boolean"),
+            Type::Integer => f.write_str("Integer"),
+            Type::Text => f.write_str("Text"),
+            Type::Approximate => f.write_str("Approximate"),
+            Type::Relation(heading) => {
+                f.write_str("Relation {")?;
+                for (i, attribute) in heading.attributes().iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{}: {}", attribute.name, attribute.ty)?;
+                }
+                f.write_str("}")
+            }
+        }
     }
 }
 
-/// A scalar value.
+/// A relation type's heading: its attributes, in the order of their names, no two alike. Two
+/// headings are equal when they have the same attributes, with the same types.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Heading(Arc<[Attribute]>);
+
+impl Heading {
+    /// The heading with these attributes, in any order.
+    pub fn new(mut attributes: Vec<Attribute>) -> Result<Heading, Error> {
+        attributes.sort_by(|a, b| a.name.cmp(&b.name));
+        if let Some(pair) = attributes
+            .windows(2)
+            .find(|pair| pair[0].name == pair[1].name)
+        {
+            return Err(Error::DuplicateAttribute(pair[0].name.clone()));
+        }
+
+        Ok(Heading(attributes.into()))
+    }
+
+    /// The attributes, in the order of their names.
+    pub fn attributes(&self) -> &[Attribute] {
+        &self.0
+    }
+}
+
+/// A value: a scalar, or a relation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Value {
     Boolean(bool),
     Integer(i64),
     Text(Text),
     Approximate(Approximate),
+    Relation(RelationValue),
 }
 
 impl Value {
+    /// Whether the value is of type `ty`, which is quicker to tell than to work out its type.
+    #[inline]
+    pub fn is_of(&self, ty: &Type) -> bool {
+        match (self, ty) {
+            (Value::Boolean(_), Type::Boolean)
+            | (Value::Integer(_), Type::Integer)
+            | (Value::Text(_), Type::Text)
+            | (Value::Approximate(_), Type::Approximate) => true,
+            (Value::Relation(relation), Type::Relation(heading)) => {
+                relation.relation().layout() == heading.attributes()
+            }
+            _ => false,
+        }
+    }
+
     pub fn ty(&self) -> Type {
         match self {
             Value::Boolean(_) => Type::Boolean,
             Value::Integer(_) => Type::Integer,
             Value::Text(_) => Type::Text,
             Value::Approximate(_) => Type::Approximate,
+            Value::Relation(relation) => Type::Relation(relation.heading()),
         }
+    }
+}
+
+/// A relation as a value, laid out with its attributes in the order of their names. Equal
+/// relations then have the same layout and the same tuples in the same order, so they compare
+/// and hash by those, without being laid out again. They are ordered first by heading, and then
+/// by their tuples, in order, which only matters so that tuples holding them can be sorted.
+///
+/// The relation is behind a pointer of its own, so that a value of any type stays as small as a
+/// Text, which a tuple's values all pay for.
+#[derive(Clone, Debug)]
+pub struct RelationValue(Arc<Relation>);
+
+impl RelationValue {
+    /// The value that `relation` is.
+    pub fn new(relation: Relation) -> RelationValue {
+        let mut names: Vec<&str> = relation.layout().iter().map(|a| &*a.name).collect();
+        names.sort_unstable();
+        let canonical = relation
+            .with_prefix(&names)
+            .expect("a relation's own attributes, each once");
+
+        RelationValue(Arc::new(canonical))
+    }
+
+    /// The relation.
+    pub fn relation(&self) -> &Relation {
+        &self.0
+    }
+
+    /// The relation's heading, which its layout already is.
+    pub fn heading(&self) -> Heading {
+        Heading(self.0.layout_arc())
+    }
+}
+
+// Comparing relations compares their values, so these are recursive through `Value`'s own
+// comparisons. They are kept out of line, so that the recursion doesn't stop `Value`'s
+// comparisons from being inlined where scalars are compared, as when tuples are sorted.
+
+impl PartialEq for RelationValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.layout() == other.0.layout() && self.0.tuples() == other.0.tuples()
+    }
+}
+
+impl Eq for RelationValue {}
+
+impl Ord for RelationValue {
+    #[inline(never)]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0
+            .layout()
+            .cmp(other.0.layout())
+            .then_with(|| self.0.tuples().cmp(other.0.tuples()))
+    }
+}
+
+impl PartialOrd for RelationValue {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Hash for RelationValue {
+    #[inline(never)]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.layout().hash(state);
+        self.0.tuples().hash(state);
+    }
+}
+
+impl From<Relation> for Value {
+    fn from(relation: Relation) -> Self {
+        Value::Relation(RelationValue::new(relation))
     }
 }
 
@@ -108,6 +244,7 @@ impl fmt::Display for Value {
             Value::Integer(i) => write!(f, "{i}"),
             Value::Text(text) => write!(f, "{text:?}"),
             Value::Approximate(approximate) => write!(f, "{approximate}"),
+            Value::Relation(relation) => write!(f, "{}", relation.relation()),
         }
     }
 }

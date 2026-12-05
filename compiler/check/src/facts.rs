@@ -456,7 +456,7 @@ fn spans(key: &str) -> [(&str, Type); 3] {
 fn relation(attributes: &[(&str, Type)], rows: Vec<Vec<Value>>) -> Result<Relation, Error> {
     let layout = attributes
         .iter()
-        .map(|&(name, ty)| Attribute::new(name, ty))
+        .map(|(name, ty)| Attribute::new(name, ty.clone()))
         .collect();
 
     Relation::new(layout, rows)

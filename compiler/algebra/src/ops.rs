@@ -390,8 +390,8 @@ fn common_attributes(a: &Relation, b: &Relation) -> Result<Vec<Name>, Error> {
             if other.ty != attr.ty {
                 return Err(Error::ConflictingTypes {
                     attribute: attr.name.clone(),
-                    left: attr.ty,
-                    right: other.ty,
+                    left: attr.ty.clone(),
+                    right: other.ty.clone(),
                 });
             }
 

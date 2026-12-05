@@ -1213,11 +1213,8 @@ fn needed(f: &Facts, uses: &Relation, given: &Relation) -> Result<Relation, Erro
 }
 
 /// Relation literals: every tuple has the literal's attributes, which are those of its heading if
-/// it is written with one, and otherwise those of all its tuples together; each attribute's
-/// values have the heading's type, or else agree on one; and no value is a relation, since
-/// relation-valued attributes aren't handled yet. A type is a relation type exactly when it
-/// isn't the name of a declared type, so Boolean, which is declared, is the exception: a Boolean
-/// attribute is relation-valued, of degree zero, but is handled as the single value it is.
+/// it is written with one, and otherwise those of all its tuples together; and each attribute's
+/// values have the heading's type, or else agree on one, which can be a relation type.
 fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     /*
         const literal_attributes: Relation {expression: Integer, attribute: Text} = union{
@@ -1294,13 +1291,6 @@ fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> R
             join (typed rename {type as other})
             where type < other
             join f.expression_spans;
-
-        const relation_valued: Relation {
-            tuple: Integer, attribute: Text, value: Integer, expression: Integer, type: Text,
-            start: Integer, end: Integer,
-        } = values
-            not matching f.types
-            join (f.expression_spans rename {expression as value});
     */
     let values = f
         .tuple_attributes
@@ -1334,20 +1324,13 @@ fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> R
             row.text("other")
         )
     });
-    let relation_valued = values
-        .and_not(&f.types.project(&["type"])?)?
-        .and(&value_spans)?;
-    report(found, &relation_valued, |_| {
-        "relation-valued attributes aren't supported yet".to_owned()
-    });
-
     Ok(())
 }
 
 /// `{expression, type}`: the type of each relation literal written without a heading, once its
 /// attributes' values have types, with `types` as the types known so far. It is the relation
 /// type of its attributes, each with its values' type. A literal whose values disagree on an
-/// attribute's type, or give one a relation type, has none.
+/// attribute's type has none.
 ///
 /// This is the one step of working out types that isn't relational: the algebra can't build a
 /// type's text from its parts, so the attributes and their types are gathered here in Rust.
@@ -1373,13 +1356,6 @@ fn literal_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
         Value::Text(text) => text.to_string(),
         other => unreachable!("`{name}` is {other}"),
     };
-    let declared: BTreeSet<String> = f
-        .types
-        .tuples()
-        .iter()
-        .map(|t| text(&f.types, t, "type"))
-        .collect();
-
     // Each literal's attributes, and the types their values have.
     let mut literals: BTreeMap<i64, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
     for t in unheaded.tuples() {
@@ -1403,14 +1379,14 @@ fn literal_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
             .insert(text(&typed, t, "type"));
     }
 
-    // A literal has a type when each of its attributes has exactly one, a declared type.
+    // A literal has a type when each of its attributes has exactly one.
     let mut rows: Vec<Vec<Value>> = Vec::new();
     for (expression, attributes) in literals {
         let heading: Option<Vec<(String, String)>> = attributes
             .into_iter()
             .map(
                 |(attribute, types)| match types.iter().collect::<Vec<_>>()[..] {
-                    [ty] if declared.contains(ty) => Some((attribute, ty.clone())),
+                    [ty] => Some((attribute, ty.clone())),
                     _ => None,
                 },
             )
@@ -2722,7 +2698,7 @@ fn own_operators(symbols: &Relation) -> Result<(Relation, Relation), Error> {
     let attributes = |heading: &[(&str, Type)]| -> Vec<Attribute> {
         heading
             .iter()
-            .map(|&(name, ty)| Attribute::new(name, ty))
+            .map(|(name, ty)| Attribute::new(name, ty.clone()))
             .collect()
     };
     let named = symbols.project(&["operator", "arity"])?;

@@ -548,6 +548,24 @@ program {var exit_code: Integer} [
     let output = detour(&["run", &file]);
     assert_eq!(output.status.code(), Some(15), "{}", stderr(&output));
 
+    // An attribute's values can be relations; equal ones are the same value, however they were
+    // written, so Ann's two tuples are one.
+    let file = program(
+        "relation-valued.detour",
+        r#"program {var exit_code: Integer} [
+    const cats = Relation{ {pet: "cat"} };
+    const owners = Relation{
+        {name: "Ann", pets: cats},
+        {name: "Ann", pets: Relation{ {pet: "cat"} }},
+        {name: "Bo", pets: Relation {pet: Text} {}},
+    };
+    exit_code := count{owners};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+
     // A tuple's values are evaluated in the order they are written, so when two of them fail,
     // the error is the first one's.
     let file = program(

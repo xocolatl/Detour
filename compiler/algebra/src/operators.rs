@@ -542,7 +542,7 @@ mod tests {
     fn the_type_of_any_role_determines_the_signature() {
         for operator in Operator::ALL {
             for role in 0..operator.roles().len() {
-                let types: Vec<Type> = operator.signatures().iter().map(|s| s[role]).collect();
+                let types: Vec<&Type> = operator.signatures().iter().map(|s| &s[role]).collect();
                 for (i, ty) in types.iter().enumerate() {
                     assert!(!types[..i].contains(ty), "{operator:?} role {role}");
                 }
@@ -609,7 +609,7 @@ mod tests {
 
         for operator in Operator::ALL {
             for signature in operator.signatures() {
-                let samples = |ty: Type| -> Vec<Value> {
+                let samples = |ty: &Type| -> Vec<Value> {
                     match ty {
                         Type::Boolean => vec![Value::Boolean(false), Value::Boolean(true)],
                         Type::Integer => integers.iter().map(|&i| Value::Integer(i)).collect(),
@@ -618,12 +618,13 @@ mod tests {
                             .iter()
                             .map(|&a| Value::from(Approximate::new(a).unwrap()))
                             .collect(),
+                        Type::Relation(_) => unreachable!("no operator takes a relation"),
                     }
                 };
 
                 // Every tuple of sample values, one value per role.
                 let mut tuples: Vec<Vec<Value>> = vec![Vec::new()];
-                for &ty in *signature {
+                for ty in *signature {
                     tuples = tuples
                         .into_iter()
                         .flat_map(|tuple| {

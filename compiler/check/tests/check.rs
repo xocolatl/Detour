@@ -568,13 +568,25 @@ fn a_relation_literals_tuples_agree() {
         )]
     );
 
-    // A value can't be a relation yet.
-    let src = in_program("const r = Relation{ {a: 1} }; const s = Relation{ {r} };");
+    // A value can be a relation, which a heading types like any other value.
+    let src = in_program(
+        r#"const pets = Relation{ {pet: "cat"} };
+           const owners = Relation{ {name: "Ann", pets}, {name: "Bo", pets: Relation {pet: Text} {}} };"#,
+    );
+    let checked = check(&src);
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(
+        checked.local_type(position(&src, "owners =", 0)).as_deref(),
+        Some("Relation {name: Text, pets: Relation {pet: Text}}")
+    );
+    let src = in_program(
+        "const r = Relation {pets: Relation {pet: Text}} { {pets: Relation{ {pet: 1} }} };",
+    );
     assert_eq!(
         problems(&src),
         [problem(
-            "relation-valued attributes aren't supported yet",
-            "r"
+            "`pets` takes `Relation {pet: Text}`, but this value is `Relation {pet: Integer}`",
+            "Relation{ {pet: 1} }"
         )]
     );
 }

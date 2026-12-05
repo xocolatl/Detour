@@ -164,7 +164,7 @@ pub fn and_relconst(r: &Relation, c: &Relconst) -> Result<Relation, Error> {
         .cloned()
         .chain(missing.iter().map(|&role| Attribute {
             name: c.attributes[role].clone(),
-            ty: types[role],
+            ty: types[role].clone(),
         }))
         .collect();
 
@@ -267,18 +267,18 @@ fn signature(
         });
     }
 
-    let given = |role: usize| positions[role].map(|p| r.layout()[p].ty);
+    let given = |role: usize| positions[role].map(|p| &r.layout()[p].ty);
     c.operator
         .signatures()
         .iter()
         .find(|signature| {
-            (0..positions.len()).all(|role| given(role).is_none_or(|ty| ty == signature[role]))
+            (0..positions.len()).all(|role| given(role).is_none_or(|ty| *ty == signature[role]))
         })
         .copied()
         .ok_or_else(|| Error::Signature {
             operator: c.operator.symbol(),
             types: (0..positions.len())
-                .filter_map(|role| given(role).map(|ty| (c.attributes[role].clone(), ty)))
+                .filter_map(|role| given(role).map(|ty| (c.attributes[role].clone(), ty.clone())))
                 .collect(),
         })
 }

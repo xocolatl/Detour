@@ -22,7 +22,7 @@ use crate::{Error, Name, Type, Value};
 /// A tuple's values, in the layout of the relation that holds it.
 pub type Tuple = Box<[Value]>;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Attribute {
     pub name: Name,
     pub ty: Type,
@@ -71,10 +71,10 @@ impl Relation {
                 });
             }
             for (attr, value) in layout.iter().zip(&tuple) {
-                if value.ty() != attr.ty {
+                if !value.is_of(&attr.ty) {
                     return Err(Error::TypeMismatch {
                         attribute: attr.name.clone(),
-                        expected: attr.ty,
+                        expected: attr.ty.clone(),
                         found: value.ty(),
                     });
                 }
@@ -177,6 +177,7 @@ impl Relation {
         Relation::from_sorted(layout, body)
     }
 
+    /// The layout, shared.
     pub(crate) fn layout_arc(&self) -> Arc<[Attribute]> {
         self.layout.clone()
     }

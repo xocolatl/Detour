@@ -233,6 +233,7 @@ program {var exit_code: Integer} [
 count{Relation{ {name: "Ann", age: 3}, {name: "Bo", age: 5} }}   -- 2
 count{Relation{ {a: 1}, {a: 2}, {a: 1} }}                         -- 2
 count{Relation {name: Text} {}}                                   -- 0
+count{Relation{ {name: "Ann", pets: Relation{ {pet: "cat"} }}, {name: "Ann", pets: Relation{ {pet: "cat"} }} }}   -- 1
 count{Relation{ {} }}                                             -- 1
 count{Relation {} {}}                                             -- 0
 Relation{ {} } = true                                             -- true
