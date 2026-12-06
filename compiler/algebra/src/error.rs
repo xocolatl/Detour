@@ -32,6 +32,8 @@ pub enum Error {
     },
     /// ◄TCLOSE► needs exactly two attributes of the same type.
     TCloseHeading,
+    /// UNGROUP named an attribute whose values aren't relations.
+    NotRelationValued(Name),
     /// No signature of a relconst's operator takes the types the relation gives its attributes.
     Signature {
         operator: &'static str,
@@ -83,6 +85,9 @@ impl fmt::Display for Error {
                     .map(|(name, ty)| format!("{name}: {ty}"))
                     .collect();
                 write!(f, "`{operator}` doesn't take {{{}}}", types.join(", "))
+            }
+            Error::NotRelationValued(name) => {
+                write!(f, "attribute `{name}` doesn't hold relations")
             }
         }
     }

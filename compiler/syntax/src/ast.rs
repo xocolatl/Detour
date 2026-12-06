@@ -318,6 +318,21 @@ pub enum Expression {
     Name(Name),
     /// `name{arguments}`, a call of a function.
     Call(Call),
+    /// `operand group {a, b} as name`: the relation `operand` with its attributes `attributes`
+    /// gathered into a relation-valued attribute `name`.
+    Group {
+        operand: Box<Expression>,
+        attributes: Vec<Name>,
+        name: Name,
+        span: Span,
+    },
+    /// `operand ungroup name`: the relation `operand` with its relation-valued attribute
+    /// `attribute` spread out into its tuples' attributes.
+    Ungroup {
+        operand: Box<Expression>,
+        attribute: Name,
+        span: Span,
+    },
     /// `Relation{ {a: 1}, ... }`, the relation of the tuples written, whose heading is inferred
     /// from them, or `Relation {a: Integer} { ... }`, with its heading given, as an empty one
     /// needs.
@@ -481,7 +496,9 @@ impl Expression {
             | Expression::Binary { span, .. }
             | Expression::If { span, .. }
             | Expression::Call(Call { span, .. })
-            | Expression::Relation { span, .. } => span.clone(),
+            | Expression::Relation { span, .. }
+            | Expression::Group { span, .. }
+            | Expression::Ungroup { span, .. } => span.clone(),
             Expression::Name(name) => name.span.clone(),
         }
     }

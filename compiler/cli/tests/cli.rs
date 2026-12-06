@@ -566,6 +566,23 @@ program {var exit_code: Integer} [
     let output = detour(&["run", &file]);
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
 
+    // Grouping gathers each owner's pets into one relation, and ungrouping spreads them out
+    // again, which gives back the relation grouped.
+    let file = program(
+        "regrouped.detour",
+        r#"function same{a: Relation {name: Text, pet: Text}, b: Relation {name: Text, pet: Text}} -> Integer [
+    count{a} * 10 + count{b}
+];
+program {var exit_code: Integer} [
+    const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Ann", pet: "dog"}, {name: "Bo", pet: "cat"} };
+    const owners = owned group {pet} as pets;
+    exit_code := count{owners} * 100 + same{a: owned, b: owners ungroup pets};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(233), "{}", stderr(&output));
+
     // A tuple's values are evaluated in the order they are written, so when two of them fail,
     // the error is the first one's.
     let file = program(

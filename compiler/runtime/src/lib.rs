@@ -143,6 +143,25 @@ pub fn as_relation(value: bool) -> Relation {
     Relation::new(Vec::new(), tuples).expect("a relation with no attributes")
 }
 
+/// `relation group {names} as name`: `relation` with the attributes `names` gathered into the
+/// relation-valued attribute `name`.
+pub fn group(relation: &Relation, names: &[&str], name: &str) -> Relation {
+    // The checker makes sure `relation` has every attribute in `names`, and keeps none called
+    // `name`, which is all the engine requires.
+    relation
+        .group(names, name)
+        .expect("a grouping that the checker accepted")
+}
+
+/// `relation ungroup name`: `relation` with its relation-valued attribute `name` spread out.
+pub fn ungroup(relation: &Relation, name: &str) -> Relation {
+    // The checker makes sure `name` is an attribute of `relation` whose values are relations,
+    // none of whose attributes `relation` keeps, which is all the engine requires.
+    relation
+        .ungroup(name)
+        .expect("an ungrouping that the checker accepted")
+}
+
 /// `count{relation}`: the number of tuples in `relation`.
 pub fn count(relation: &Relation) -> i64 {
     relation.cardinality() as i64

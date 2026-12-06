@@ -13,7 +13,8 @@
 //! form of `a ◄AND► (◄NOT► b)`. Restriction and extension are ◄AND► with a [`Relconst`], a
 //! relation that stands for an operator: see [`and_relconst`] and [`and_not_relconst`]. The
 //! operators themselves, comparisons and arithmetic alike, are defined once, as relations, in
-//! [`operators`], which also evaluates them on single values. Each
+//! [`operators`], which also evaluates them on single values. Beyond Algebra A, [`group`] and
+//! [`ungroup`] build and flatten relation-valued attributes. Each
 //! operator but ◄NOT► is also a method of [`Relation`], so that expressions can be written in
 //! the order they are worked out: `a.and(&b)?.project(&["x"])?`.
 
@@ -29,7 +30,7 @@ use std::sync::Arc;
 
 pub use error::Error;
 pub use operators::{Operator, Undefined};
-pub use ops::{and, and_not, compose, not, or, remove, rename, tclose};
+pub use ops::{and, and_not, compose, group, not, or, remove, rename, tclose, ungroup};
 pub use relation::{Attribute, Relation, Tuple};
 pub use relconst::{Relconst, and_not_relconst, and_relconst};
 pub use value::{Approximate, Heading, RelationValue, Text, Type, Value};

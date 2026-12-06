@@ -893,6 +893,7 @@ impl<'s> Parser<'s> {
     /// | `*`, `/`, `div`, `mod`                      | left          |
     /// | `+`, `-`                                    | left          |
     /// | `||`                                        | left          |
+    /// | `group`, `ungroup`, the relational chain    | left          |
     /// | `=`, `<>`, `<`, `<=`, `>`, `>=`             | none          |
     /// | `not`                                       | right         |
     /// | `and`                                       | left          |
@@ -1035,11 +1036,11 @@ impl<'s> Parser<'s> {
 
     /// A comparison of two operands, or just one operand.
     fn comparison(&mut self) -> Option<Expression> {
-        let left = self.binary(0)?;
+        let left = self.relational()?;
         let Some(operator) = self.binary_operator(&Self::COMPARISONS) else {
             return Some(left);
         };
-        let right = self.binary(0)?;
+        let right = self.relational()?;
 
         if self.peek().is_some_and(|token| {
             let text = self.text(token);
@@ -1074,6 +1075,56 @@ impl<'s> Parser<'s> {
     ];
 
     /// The operators of precedence `level` and tighter, each level grouping to the left.
+    /// The relational chain: operators on relations, applied from left to right, each to
+    /// everything before it. `group` is a keyword where `{` follows it, `ungroup` where a name
+    /// does, and `as` where it follows the braces of `group`.
+    fn relational(&mut self) -> Option<Expression> {
+        let mut operand = self.binary(0)?;
+        loop {
+            operand = match self.word_at(0) {
+                Some("group") if self.symbol_at(1, "{") => {
+                    self.keyword();
+                    self.expect_symbol("{")?;
+                    let mut attributes: Vec<Name> = Vec::new();
+                    loop {
+                        let attribute = self.name("an attribute name", Highlight::Parameter)?;
+                        if attributes.iter().any(|other| other.text == attribute.text) {
+                            self.error(
+                                attribute.span.clone(),
+                                format!("`{}` is grouped more than once", attribute.text),
+                            );
+                        }
+                        attributes.push(attribute);
+                        if !self.eat_symbol(",") || self.at_symbol("}") {
+                            break;
+                        }
+                    }
+                    self.expect_symbol("}")?;
+                    self.expect_keyword("as")?;
+                    let name = self.name("an attribute name", Highlight::Parameter)?;
+                    Expression::Group {
+                        span: operand.span().start..name.span.end,
+                        operand: Box::new(operand),
+                        attributes,
+                        name,
+                    }
+                }
+                Some("ungroup")
+                    if self.tokens.get(self.pos + 1).map(|t| t.kind) == Some(TokenKind::Word) =>
+                {
+                    self.keyword();
+                    let attribute = self.name("an attribute name", Highlight::Parameter)?;
+                    Expression::Ungroup {
+                        span: operand.span().start..attribute.span.end,
+                        operand: Box::new(operand),
+                        attribute,
+                    }
+                }
+                _ => return Some(operand),
+            };
+        }
+    }
+
     fn binary(&mut self, level: usize) -> Option<Expression> {
         let Some(&operators) = Self::LEVELS.get(level) else {
             return self.unary();
@@ -1703,6 +1754,24 @@ mod tests {
                 Expression::Text { value, .. } => format!("{value:?}"),
                 Expression::Boolean { value, .. } => value.to_string(),
                 Expression::Name(name) => name.text.clone(),
+                Expression::Group {
+                    operand,
+                    attributes,
+                    name,
+                    ..
+                } => {
+                    let attributes: Vec<&str> =
+                        attributes.iter().map(|a| a.text.as_str()).collect();
+                    format!(
+                        "({} group {{{}}} as {})",
+                        show(operand),
+                        attributes.join(", "),
+                        name.text
+                    )
+                }
+                Expression::Ungroup {
+                    operand, attribute, ..
+                } => format!("({} ungroup {})", show(operand), attribute.text),
                 Expression::Relation { tuples, .. } => {
                     let tuples: Vec<String> = tuples
                         .iter()
@@ -2450,6 +2519,37 @@ mod tests {
                 "1"
             )]
         );
+    }
+
+    #[test]
+    fn group_and_ungroup_chain_from_left_to_right() {
+        assert_eq!(
+            grouped("r group {a, b} as c ungroup d"),
+            "((r group {a, b} as c) ungroup d)"
+        );
+
+        // The chain is looser than `||` and tighter than the comparisons.
+        assert_eq!(
+            grouped("x || y group {a} as b = s"),
+            "(((x || y) group {a} as b) = s)"
+        );
+
+        // `group` and `ungroup` are keywords only where their operator can be.
+        assert_eq!(grouped("group + ungroup"), "(group + ungroup)");
+
+        assert_eq!(
+            problems("procedure p{} [ x := r group {a, a} as b; ];"),
+            [problem("`a` is grouped more than once", "a")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := r group {a} b; ];"),
+            [problem("expected `as`, found `b`", "b")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := r group {} as b; ];"),
+            [problem("expected an attribute name, found `}`", "}")]
+        );
+        assert_eq!(grouped("r group {a, b,} as c"), "(r group {a, b} as c)");
     }
 
     #[test]

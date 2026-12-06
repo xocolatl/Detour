@@ -24,8 +24,8 @@ use std::time::Duration;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use detour_algebra::{
-    Attribute, Heading, Relation, Relconst, Type, Value, and, and_not, and_relconst, or, remove,
-    tclose,
+    Attribute, Heading, Relation, Relconst, Type, Value, and, and_not, and_relconst, group, or,
+    remove, tclose, ungroup,
 };
 
 /// Input sizes, in tuples, for the operations that scale linearly or close to it.
@@ -386,10 +386,28 @@ fn relation_values(c: &mut Criterion) {
     group.finish();
 }
 
+/// GROUP of `{a, b}` by `a`, with about ten tuples to a group, and UNGROUP of the result.
+fn groupings(c: &mut Criterion) {
+    let mut group_bench = c.benchmark_group("group");
+    for n in SIZES {
+        let r = relation(&["a", "b"], &random_rows(n, 2, n / 10));
+        let grouped = group(&r, &["b"], "bs").unwrap();
+
+        group_bench.throughput(Throughput::Elements(n as u64));
+        group_bench.bench_with_input(BenchmarkId::new("group", n), &r, |bench, r| {
+            bench.iter(|| black_box(group(r, &["b"], "bs").unwrap()));
+        });
+        group_bench.bench_with_input(BenchmarkId::new("ungroup", n), &grouped, |bench, r| {
+            bench.iter(|| black_box(ungroup(r, "bs").unwrap()));
+        });
+    }
+    group_bench.finish();
+}
+
 criterion_group! {
     name = benches;
     config = config();
     targets = construction, layouts, removal, joins, skewed_joins, join_chains, unions,
-        semidifferences, closures, relconsts, relation_values
+        semidifferences, closures, relconsts, relation_values, groupings
 }
 criterion_main!(benches);

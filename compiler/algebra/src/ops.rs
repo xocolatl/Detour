@@ -10,6 +10,10 @@
 //! `Boolean`); otherwise they return [`Error::Infinite`]. Most practical uses of ◄NOT► have the
 //! form `a ◄AND► (◄NOT► b)`, which [`and_not`] computes without ever building `◄NOT► b`.
 //!
+//! GROUP and UNGROUP aren't part of Algebra A, which *The Third Manifesto* defines them on top
+//! of. They are here so that relation-valued attributes can be built and flattened a relation at a
+//! time; see [`group`] and [`ungroup`].
+//!
 //! The binary operators work by merging. Each one first lays out its inputs with the attributes
 //! they share at the front (see [`Relation::with_prefix`]). Because every relation keeps its
 //! tuples sorted in layout order, tuples that agree on the shared attributes are then adjacent
@@ -19,7 +23,98 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use crate::{Attribute, Error, Name, Relation, Tuple, Value};
+use crate::{Attribute, Error, Heading, Name, Relation, Tuple, Type, Value};
+
+/// GROUP: the tuples of `r` gathered by the values of its attributes other than `names`, each
+/// group as one tuple whose attribute `name` holds the group's values of `names`, as a relation.
+/// A group has at least one tuple, so no `name` is empty. With no other attributes, every tuple
+/// is in one group, so `r` is one tuple holding all of it, unless it is empty.
+///
+/// `r` is laid out with the other attributes first, so that each group is a run of adjacent
+/// tuples, and within a run, the values of `names` are already in order, so each group's relation
+/// is built without sorting.
+pub fn group<S: AsRef<str>>(r: &Relation, names: &[S], name: &str) -> Result<Relation, Error> {
+    let mut grouped = vec![false; r.degree()];
+    for attribute in names {
+        let attribute = attribute.as_ref();
+        let pos = r
+            .position(attribute)
+            .ok_or_else(|| Error::UnknownAttribute(attribute.into()))?;
+        if grouped[pos] {
+            return Err(Error::DuplicateAttribute(attribute.into()));
+        }
+        grouped[pos] = true;
+    }
+    let kept: Vec<&str> = r
+        .layout()
+        .iter()
+        .zip(&grouped)
+        .filter(|(_, grouped)| !**grouped)
+        .map(|(attribute, _)| &*attribute.name)
+        .collect();
+    if kept.contains(&name) {
+        return Err(Error::DuplicateAttribute(name.into()));
+    }
+
+    let r = r.with_prefix(&kept)?;
+    let width = kept.len();
+    let inner_layout: Arc<[Attribute]> = r.layout()[width..].into();
+    let heading = Heading::new(inner_layout.to_vec())?;
+    let mut layout = r.layout()[..width].to_vec();
+    layout.push(Attribute::new(name, Type::Relation(heading)));
+
+    let mut body: Vec<Tuple> = Vec::new();
+    for run in r.tuples().chunk_by(|a, b| a[..width] == b[..width]) {
+        let members: Vec<Tuple> = run.iter().map(|tuple| tuple[width..].into()).collect();
+        let members = Relation::from_sorted(inner_layout.clone(), members);
+        let mut tuple = run[0][..width].to_vec();
+        tuple.push(Value::from(members));
+        body.push(tuple.into());
+    }
+
+    // The runs are in order of their values of the kept attributes, which are distinct, so the
+    // grouped tuples are in order too.
+    Ok(Relation::from_sorted(layout.into(), body))
+}
+
+/// UNGROUP: each tuple of `r` with its attribute `name`, whose values are relations, replaced by
+/// each tuple of that relation in turn. A tuple whose relation is empty pairs with nothing, so it
+/// goes. Ungrouping what GROUP grouped gives back the relation it grouped.
+pub fn ungroup(r: &Relation, name: &str) -> Result<Relation, Error> {
+    let pos = r
+        .position(name)
+        .ok_or_else(|| Error::UnknownAttribute(name.into()))?;
+    let Type::Relation(heading) = &r.layout()[pos].ty else {
+        return Err(Error::NotRelationValued(name.into()));
+    };
+
+    let mut layout: Vec<Attribute> = r.layout().to_vec();
+    layout.remove(pos);
+    for attribute in heading.attributes() {
+        if layout.iter().any(|other| other.name == attribute.name) {
+            return Err(Error::DuplicateAttribute(attribute.name.clone()));
+        }
+    }
+    layout.extend(heading.attributes().iter().cloned());
+
+    // A relation that is a value is laid out in the order of its attributes' names, which is the
+    // heading's, so its tuples' values go on in that order.
+    let mut body: Vec<Tuple> = Vec::new();
+    for tuple in r.tuples() {
+        let Value::Relation(members) = &tuple[pos] else {
+            unreachable!("a value of a relation-valued attribute that isn't a relation");
+        };
+        for member in members.relation().tuples() {
+            let mut values: Vec<Value> = Vec::with_capacity(layout.len());
+            values.extend(tuple[..pos].iter().cloned());
+            values.extend(tuple[pos + 1..].iter().cloned());
+            values.extend(member.iter().cloned());
+            body.push(values.into());
+        }
+    }
+
+    Ok(Relation::from_unsorted(layout.into(), body))
+}
 
 /// ◄RENAME►: `r` with attribute `from` renamed to `to`.
 ///

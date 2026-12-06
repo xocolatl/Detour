@@ -1,6 +1,6 @@
 use detour_algebra::{
     Attribute, Error, Heading, Relation, Relconst, Type, Value, and, and_not, and_not_relconst,
-    and_relconst, compose, not, or, remove, rename, tclose,
+    and_relconst, compose, group, not, or, remove, rename, tclose, ungroup,
 };
 
 /// `rel!({a: Integer, b: Text} [1, "x"] [2, "y"])` builds a relation in the given layout.
@@ -428,6 +428,75 @@ fn relation_values_join_and_project_like_any_values() {
 
     // Projecting onto it keeps each relation once.
     assert_eq!(remove(&owners, &["name"]).unwrap().cardinality(), 2);
+}
+
+#[test]
+fn group_gathers_tuples_by_their_other_attributes() {
+    let owned = rel!({name: Text, pet: Text} ["Ann", "cat"] ["Ann", "dog"] ["Bo", "cat"]);
+    let grouped = group(&owned, &["pet"], "pets").unwrap();
+    assert_eq!(names(&grouped), ["name", "pets"]);
+    assert_eq!(grouped.cardinality(), 2);
+    assert_eq!(
+        grouped.to_string(),
+        r#"Relation {name: Text, pets: Relation {pet: Text}} { {name: "Ann", pets: Relation {pet: Text} { {pet: "cat"}, {pet: "dog"} }}, {name: "Bo", pets: Relation {pet: Text} { {pet: "cat"} }} }"#
+    );
+
+    // Grouping every attribute makes one tuple holding the whole relation, unless it is empty.
+    let all = group(&owned, &["name", "pet"], "everything").unwrap();
+    assert_eq!(all.cardinality(), 1);
+    assert_eq!(
+        group(
+            &rel!({name: Text, pet: Text}),
+            &["name", "pet"],
+            "everything"
+        )
+        .unwrap()
+        .cardinality(),
+        0
+    );
+
+    // The new attribute can't take a name the relation keeps, nor group one it lacks.
+    assert_eq!(
+        group(&owned, &["pet"], "name"),
+        Err(Error::DuplicateAttribute("name".into()))
+    );
+    assert_eq!(
+        group(&owned, &["legs"], "pets"),
+        Err(Error::UnknownAttribute("legs".into()))
+    );
+}
+
+#[test]
+fn ungroup_undoes_group() {
+    let owned = rel!({name: Text, pet: Text} ["Ann", "cat"] ["Ann", "dog"] ["Bo", "cat"]);
+    let grouped = group(&owned, &["pet"], "pets").unwrap();
+    assert_eq!(ungroup(&grouped, "pets").unwrap(), owned);
+
+    // A tuple whose relation is empty pairs with nothing, so it goes.
+    let with_none = owners(vec![
+        ("Ann", rel!({pet: Text} ["cat"])),
+        ("Bo", rel!({pet: Text})),
+    ])
+    .unwrap();
+    let flat = ungroup(&with_none, "pets").unwrap();
+    assert_eq!(flat, rel!({name: Text, pet: Text} ["Ann", "cat"]));
+
+    // And grouping what was ungrouped gives back the groups that had tuples.
+    assert_eq!(
+        group(&flat, &["pet"], "pets").unwrap(),
+        owners(vec![("Ann", rel!({pet: Text} ["cat"]))]).unwrap()
+    );
+
+    assert_eq!(
+        ungroup(&owned, "pet"),
+        Err(Error::NotRelationValued("pet".into()))
+    );
+    let clash = owners(vec![("Ann", rel!({pet: Text} ["cat"]))]).unwrap();
+    let clash = rename(&clash, "name", "pet").unwrap();
+    assert_eq!(
+        ungroup(&clash, "pets"),
+        Err(Error::DuplicateAttribute("pet".into()))
+    );
 }
 
 #[test]

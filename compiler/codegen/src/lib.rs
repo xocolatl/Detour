@@ -770,6 +770,9 @@ impl<'c> Generator<'c> {
             Expression::Relation {
                 heading, tuples, ..
             } => return self.relation_literal(scope, heading.as_deref(), tuples),
+            Expression::Group { .. } | Expression::Ungroup { .. } => {
+                return self.regrouping(scope, value);
+            }
             Expression::If {
                 condition,
                 then,
@@ -845,6 +848,11 @@ impl<'c> Generator<'c> {
                 "&{}",
                 self.relation_literal(scope, heading.as_deref(), tuples)?
             )),
+            // A grouping's or an ungrouping's result always has attributes, so it is never a
+            // Boolean, which is the one relation type cheap to copy.
+            Expression::Group { .. } | Expression::Ungroup { .. } => {
+                Ok(format!("&{}", self.regrouping(scope, value)?))
+            }
             Expression::If { .. } if is_copy(ty) => self.value(scope, value, ty),
             Expression::If {
                 condition,
@@ -882,6 +890,47 @@ impl<'c> Generator<'c> {
             "{temporary} = {}; &{temporary}",
             self.value(scope, branch, ty)?
         ))
+    }
+
+    /// A `group` or an `ungroup`, as a Rust expression whose value is its result.
+    fn regrouping(&self, scope: &Scope, regrouping: &Expression) -> Result<String, InternalError> {
+        // The relation regrouped, passed by reference.
+        let operand = |operand: &Expression| -> Result<String, InternalError> {
+            let Some(ty) = self.checked.expression_type(&operand.span()) else {
+                return internal("a regrouped relation without a type");
+            };
+            self.argument(scope, operand, &ty)
+        };
+
+        match regrouping {
+            Expression::Group {
+                operand: relation,
+                attributes,
+                name,
+                ..
+            } => {
+                let attributes: Vec<String> = attributes
+                    .iter()
+                    .map(|attribute| format!("{:?}", attribute.text))
+                    .collect();
+                Ok(format!(
+                    "::detour_runtime::group({}, &[{}], {:?})",
+                    operand(relation)?,
+                    attributes.join(", "),
+                    name.text
+                ))
+            }
+            Expression::Ungroup {
+                operand: relation,
+                attribute,
+                ..
+            } => Ok(format!(
+                "::detour_runtime::ungroup({}, {:?})",
+                operand(relation)?,
+                attribute.text
+            )),
+            _ => internal("a regrouping that is neither a `group` nor an `ungroup`"),
+        }
     }
 
     /// An operation or a call of a function, as a Rust expression whose value is its result.

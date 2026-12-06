@@ -99,6 +99,18 @@ impl Relation {
         crate::ops::remove(self, &others)
     }
 
+    /// GROUP: see [`crate::group`].
+    #[inline]
+    pub fn group<S: AsRef<str>>(&self, names: &[S], name: &str) -> Result<Relation, Error> {
+        crate::ops::group(self, names, name)
+    }
+
+    /// UNGROUP: see [`crate::ungroup`].
+    #[inline]
+    pub fn ungroup(&self, name: &str) -> Result<Relation, Error> {
+        crate::ops::ungroup(self, name)
+    }
+
     /// ◄TCLOSE►: see [`crate::tclose`].
     #[inline]
     pub fn tclose(&self) -> Result<Relation, Error> {

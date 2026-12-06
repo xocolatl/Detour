@@ -592,6 +592,87 @@ fn a_relation_literals_tuples_agree() {
 }
 
 #[test]
+fn group_and_ungroup_regroup_relations() {
+    let src = in_program(
+        r#"const owned = Relation{ {name: "Ann", pet: "cat", legs: 4}, {name: "Bo", pet: "cat", legs: 4} };
+           const owners = owned group {pet, legs} as pets;
+           const flat = owners ungroup pets;
+           const named = owned group {name} as name;
+           const counted = count{owned group {pet} as pets};"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        (
+            "owners =",
+            "Relation {name: Text, pets: Relation {legs: Integer, pet: Text}}",
+        ),
+        ("flat =", "Relation {legs: Integer, name: Text, pet: Text}"),
+        // The new attribute can take the name of one it gathers.
+        (
+            "named =",
+            "Relation {legs: Integer, name: Relation {name: Text}, pet: Text}",
+        ),
+        ("counted =", "Integer"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    // What each one takes.
+    let owned = r#"const owned = Relation{ {name: "Ann", pet: "cat"} };"#;
+    let in_owned = |line: &str| in_program(&format!("{owned} {line}"));
+    assert_eq!(
+        problems(&in_program("const r = 1 group {a} as b;")),
+        [problem(
+            "`group` takes a relation, but this is `Integer`",
+            "1"
+        )]
+    );
+    assert_eq!(
+        problems(&in_program("const r = true ungroup b;")),
+        [problem("there is no `b` to ungroup", "b")]
+    );
+    assert_eq!(
+        problems(&in_owned("const r = owned group {age} as ages;")),
+        [problem("there is no `age` to group", "age")]
+    );
+    assert_eq!(
+        problems(&in_owned("const r = owned group {pet} as name;")),
+        [problem(
+            "the result already has an attribute `name`",
+            "name"
+        )]
+    );
+    assert_eq!(
+        problems(&in_owned("const r = owned ungroup pet;")),
+        [problem(
+            "`pet` is `Text`, not a relation with attributes",
+            "pet"
+        )]
+    );
+    assert_eq!(
+        problems(&in_program("const r = Relation{ {b: true} } ungroup b;")),
+        [problem(
+            "`b` is `Boolean`, not a relation with attributes",
+            "b"
+        )]
+    );
+    assert_eq!(
+        problems(&in_owned(
+            r#"const r = Relation{ {name: "Ann", pets: owned} } ungroup pets;"#
+        )),
+        [problem(
+            "ungrouping `pets` would give two attributes named `name`",
+            "pets"
+        )]
+    );
+}
+
+#[test]
 fn only_the_prelude_takes_any_relation() {
     let src = format!("{PROGRAM}procedure p{{r: Relation}} [ ];");
     assert_eq!(

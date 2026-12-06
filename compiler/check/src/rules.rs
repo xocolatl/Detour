@@ -55,9 +55,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use detour_algebra::{Attribute, Error, Operator, Relation, Relconst, Tuple, Type, Value};
-use detour_syntax::ast::Span;
-use detour_syntax::ast::relation_type;
-use detour_syntax::parser::Diagnostic;
+use detour_syntax::ast::{Span, TypeExpression, relation_type};
+use detour_syntax::parser::{Diagnostic, parse_type};
 
 use crate::facts::{Facts, PRELUDE, PROGRAM};
 
@@ -96,6 +95,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     definite_assignment(f, &v, &mut found)?;
     function_bodies(f, &v, &mut found)?;
     relation_literals(f, &v, &mut found)?;
+    groupings(f, &v, &mut found)?;
     let (calls, arguments) = calls(f, &v, &bindings, &mut found)?;
 
     // The stages after checking find local variables and expressions in the syntax trees by
@@ -1327,75 +1327,438 @@ fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> R
     Ok(())
 }
 
+/// `group` and `ungroup` take relations. `group` gathers attributes its operand has, into one it
+/// doesn't keep; `ungroup` spreads out an attribute its operand has, whose values are relations
+/// with attributes, none of which the operand keeps.
+fn groupings(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const headings: Relation {type: Text, attribute: Text, attribute_type: Text} =
+            headings_of_types{v.expression_types};
+
+        const relation_types: Relation {type: Text} = union{
+            v.expression_types project {type} not matching f.types,
+            Relation{ {type: "Boolean"} },
+        };
+
+        const operands: Relation {
+            expression: Integer, operand: Integer, operator: Text, type: Text,
+        } = union{
+                f.groupings project {expression, operand} times Relation{ {operator: "group"} },
+                f.ungroupings
+                    project {expression, operand}
+                    times Relation{ {operator: "ungroup"} },
+            }
+            join (v.expression_types rename {expression as operand});
+
+        const not_relations: Relation {
+            expression: Integer, operand: Integer, operator: Text, type: Text, start: Integer,
+            end: Integer,
+        } = operands
+            not matching relation_types
+            join (f.expression_spans rename {expression as operand});
+    */
+    let headings = headings_of_types(&v.expression_types)?;
+    let relation_types = v
+        .expression_types
+        .project(&["type"])?
+        .and_not(&f.types.project(&["type"])?)?
+        .or(&constant("type", "Boolean"))?;
+    let operands = f
+        .groupings
+        .project(&["expression", "operand"])?
+        .and(&constant("operator", "group"))?
+        .or(&f
+            .ungroupings
+            .project(&["expression", "operand"])?
+            .and(&constant("operator", "ungroup"))?)?
+        .and(&v.expression_types.rename("expression", "operand")?)?;
+    let not_relations = operands
+        .and_not(&relation_types)?
+        .and(&f.expression_spans.rename("expression", "operand")?)?;
+    report(found, &not_relations, |row| {
+        format!(
+            "`{}` takes a relation, but this is `{}`",
+            row.text("operator"),
+            row.text("type")
+        )
+    });
+
+    // The attributes named must be the operand's.
+    /*
+        const attributes: Relation {expression: Integer, attribute: Text, attribute_type: Text} =
+            operands
+            matching relation_types
+            join headings
+            project {expression, attribute, attribute_type};
+
+        const ungathered: Relation {
+            expression: Integer, attribute: Text, start: Integer, end: Integer,
+        } = f.grouped_spans
+            matching (operands matching relation_types)
+            not matching attributes;
+
+        const missing: Relation {
+            expression: Integer, operand: Integer, attribute: Text, start: Integer, end: Integer,
+        } = f.ungroupings
+            matching (operands matching relation_types)
+            not matching attributes
+            join f.ungrouping_spans;
+    */
+    let relation_operands = operands.and(&relation_types)?.project(&["expression"])?;
+    let attributes = operands.and(&relation_types)?.and(&headings)?.project(&[
+        "expression",
+        "attribute",
+        "attribute_type",
+    ])?;
+    let named = attributes.project(&["expression", "attribute"])?;
+    let ungathered = f.grouped_spans.and(&relation_operands)?.and_not(&named)?;
+    report(found, &ungathered, |row| {
+        format!("there is no `{}` to group", row.text("attribute"))
+    });
+    let missing = f
+        .ungroupings
+        .and(&relation_operands)?
+        .and_not(&named)?
+        .and(&f.ungrouping_spans)?;
+    report(found, &missing, |row| {
+        format!("there is no `{}` to ungroup", row.text("attribute"))
+    });
+
+    // `group`'s new attribute can't be one it keeps.
+    /*
+        const clashing: Relation {
+            expression: Integer, operand: Integer, name: Text, start: Integer, end: Integer,
+        } = f.groupings
+            matching (
+                attributes
+                not matching f.grouped
+                join f.groupings
+                where attribute = name
+            )
+            join f.grouping_spans;
+    */
+    let clashing = f
+        .groupings
+        .and(
+            &named
+                .and_not(&f.grouped)?
+                .and(&f.groupings)?
+                .and_relconst(&Relconst::equal("attribute", "name"))?
+                .project(&["expression"])?,
+        )?
+        .and(&f.grouping_spans)?;
+    report(found, &clashing, |row| {
+        format!("the result already has an attribute `{}`", row.text("name"))
+    });
+
+    // `ungroup`'s attribute must hold relations with attributes, and none that it keeps.
+    /*
+        const flat: Relation {
+            expression: Integer, operand: Integer, attribute: Text, attribute_type: Text,
+            start: Integer, end: Integer,
+        } = f.ungroupings
+            join attributes
+            not matching (headings project {type as attribute_type})
+            join f.ungrouping_spans;
+
+        const doubled: Relation {
+            expression: Integer, attribute: Text, inner: Text, start: Integer, end: Integer,
+        } = join{
+                f.ungroupings,
+                attributes,
+                headings project {type as attribute_type, attribute as inner},
+            }
+            where inner <> attribute
+            join (attributes project {expression, attribute as inner})
+            join f.ungrouping_spans
+            project {expression, attribute, inner, start, end};
+    */
+    let flat = f
+        .ungroupings
+        .and(&attributes)?
+        .and_not(
+            &headings
+                .project(&["type"])?
+                .rename("type", "attribute_type")?,
+        )?
+        .and(&f.ungrouping_spans)?;
+    report(found, &flat, |row| {
+        format!(
+            "`{}` is `{}`, not a relation with attributes",
+            row.text("attribute"),
+            row.text("attribute_type")
+        )
+    });
+    let doubled = f
+        .ungroupings
+        .and(&attributes)?
+        .and(
+            &headings
+                .project(&["type", "attribute"])?
+                .rename_all(&[("type", "attribute_type"), ("attribute", "inner")])?,
+        )?
+        .and_relconst(&Relconst::not_equal("inner", "attribute"))?
+        .and(&named.rename("attribute", "inner")?)?
+        .and(&f.ungrouping_spans)?
+        .project(&["expression", "attribute", "inner", "start", "end"])?;
+    report(found, &doubled, |row| {
+        format!(
+            "ungrouping `{}` would give two attributes named `{}`",
+            row.text("attribute"),
+            row.text("inner")
+        )
+    });
+
+    Ok(())
+}
+
 /// `{expression, type}`: the type of each relation literal written without a heading, once its
 /// attributes' values have types, with `types` as the types known so far. It is the relation
 /// type of its attributes, each with its values' type. A literal whose values disagree on an
 /// attribute's type has none.
-///
-/// This is the one step of working out types that isn't relational: the algebra can't build a
-/// type's text from its parts, so the attributes and their types are gathered here in Rust.
 fn literal_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
+    /*
+        const unheaded: Relation {expression: Integer} = f.relation_literals not matching f.headed;
+
+        const attributes: Relation {expression: Integer, attribute: Text} =
+            f.tuples
+            matching unheaded
+            join f.tuple_attributes
+            project {expression, attribute};
+
+        const typed: Relation {expression: Integer, attribute: Text, type: Text} =
+            join{f.tuples, f.tuple_attributes, types rename {expression as value}}
+            matching unheaded
+            project {expression, attribute, type};
+
+        -- A literal has a type once each of its attributes has exactly one.
+        const unsettled: Relation {expression: Integer} = union{
+            attributes not matching typed project {expression},
+            typed join (typed rename {type as other}) where type <> other project {expression},
+        };
+
+        const literal_types: Relation {expression: Integer, type: Text} = types_of_headings{
+            attributes: typed,
+            expressions: unheaded not matching unsettled,
+        };
+    */
     let unheaded = f.relation_literals.and_not(&f.headed)?;
-    let attributes = f
-        .tuples
-        .and(&unheaded)?
-        .and(&f.tuple_attributes)?
-        .project(&["expression", "attribute"])?;
-    let typed = f
-        .tuples
-        .and(&f.tuple_attributes)?
+    let members = f.tuples.and(&unheaded)?.and(&f.tuple_attributes)?;
+    let attributes = members.project(&["expression", "attribute"])?;
+    let typed = members
         .and(&types.rename("expression", "value")?)?
-        .and(&attributes)?
         .project(&["expression", "attribute", "type"])?;
+    let unsettled = attributes
+        .and_not(&typed.project(&["expression", "attribute"])?)?
+        .project(&["expression"])?
+        .or(&typed
+            .and(&typed.rename("type", "other")?)?
+            .and_relconst(&Relconst::not_equal("type", "other"))?
+            .project(&["expression"])?)?;
+    types_of_headings(&typed, &unheaded.and_not(&unsettled)?)
+}
 
-    let integer = |r: &Relation, t: &Tuple, name: &str| match &t[r.position(name).unwrap()] {
-        Value::Integer(i) => *i,
-        other => unreachable!("`{name}` is {other}"),
-    };
-    let text = |r: &Relation, t: &Tuple, name: &str| match &t[r.position(name).unwrap()] {
-        Value::Text(text) => text.to_string(),
-        other => unreachable!("`{name}` is {other}"),
-    };
-    // Each literal's attributes, and the types their values have.
-    let mut literals: BTreeMap<i64, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
-    for t in unheaded.tuples() {
-        literals
-            .entry(integer(&unheaded, t, "expression"))
-            .or_default();
-    }
-    for t in attributes.tuples() {
-        literals
-            .entry(integer(&attributes, t, "expression"))
-            .or_default()
-            .entry(text(&attributes, t, "attribute"))
-            .or_default();
-    }
-    for t in typed.tuples() {
-        literals
-            .entry(integer(&typed, t, "expression"))
-            .or_default()
-            .entry(text(&typed, t, "attribute"))
-            .or_default()
-            .insert(text(&typed, t, "type"));
-    }
+/// `{expression, type}`: the type of each `group` expression whose operand is a relation, as
+/// `types` (`{expression, type}`) has its type, that has every attribute it gathers, and doesn't
+/// keep one named like the attribute it gathers them into. The result keeps the operand's other
+/// attributes, and has that one, whose type is the relation type of the attributes gathered.
+/// `headings` is the [`headings_of_types`] of `types`.
+fn grouping_types(f: &Facts, types: &Relation, headings: &Relation) -> Result<Relation, Error> {
+    /*
+        const attributes: Relation {expression: Integer, attribute: Text, type: Text} =
+            join{f.groupings, types rename {expression as operand}, headings}
+            project {expression, attribute, attribute_type as type};
 
-    // A literal has a type when each of its attributes has exactly one.
+        const gathered: Relation {expression: Integer, attribute: Text, type: Text} =
+            attributes matching f.grouped;
+
+        const kept: Relation {expression: Integer, attribute: Text, type: Text} =
+            attributes not matching f.grouped;
+
+        const fit: Relation {expression: Integer} =
+            f.groupings
+            matching (types rename {expression as operand})
+            not matching (f.grouped not matching attributes)
+            not matching (kept join f.groupings where attribute = name)
+            project {expression};
+
+        const grouping_types: Relation {expression: Integer, type: Text} = types_of_headings{
+            attributes: union{
+                kept,
+                f.groupings
+                    join types_of_headings{attributes: gathered, expressions: fit}
+                    project {expression, name as attribute, type},
+            },
+            expressions: fit,
+        };
+    */
+    let attributes = f
+        .groupings
+        .and(&types.rename("expression", "operand")?)?
+        .and(headings)?
+        .project(&["expression", "attribute", "attribute_type"])?
+        .rename("attribute_type", "type")?;
+    let gathered = attributes.and(&f.grouped)?;
+    let kept = attributes.and_not(&f.grouped)?;
+    let fit = f
+        .groupings
+        .and(
+            &types
+                .project(&["expression"])?
+                .rename("expression", "operand")?,
+        )?
+        .and_not(
+            &f.grouped
+                .and_not(&attributes.project(&["expression", "attribute"])?)?
+                .project(&["expression"])?,
+        )?
+        .and_not(
+            &kept
+                .and(&f.groupings)?
+                .and_relconst(&Relconst::equal("attribute", "name"))?
+                .project(&["expression"])?,
+        )?
+        .project(&["expression"])?;
+    let gathered_types = f
+        .groupings
+        .and(&types_of_headings(&gathered, &fit)?)?
+        .project(&["expression", "name", "type"])?
+        .rename("name", "attribute")?;
+    types_of_headings(&kept.or(&gathered_types)?, &fit)
+}
+
+/// `{expression, type}`: the type of each `ungroup` expression whose operand is a relation, as
+/// `types` (`{expression, type}`) has its type, whose attribute it ungroups is a relation with
+/// attributes, none of which the operand's other attributes are named like. The result has those
+/// other attributes, and the attributes of the relations ungrouped. `headings` is the
+/// [`headings_of_types`] of `types`.
+fn ungrouping_types(f: &Facts, types: &Relation, headings: &Relation) -> Result<Relation, Error> {
+    /*
+        const attributes: Relation {expression: Integer, attribute: Text, type: Text} =
+            join{f.ungroupings project {expression, operand}, types rename {expression as operand}, headings}
+            project {expression, attribute, attribute_type as type};
+
+        const spread: Relation {expression: Integer, attribute: Text, type: Text} =
+            f.ungroupings
+            join attributes
+            project {expression, type}
+            join headings
+            project {expression, attribute, attribute_type as type};
+
+        const kept: Relation {expression: Integer, attribute: Text, type: Text} =
+            attributes not matching f.ungroupings;
+
+        const fit: Relation {expression: Integer} =
+            spread project {expression}
+            not matching (spread project {expression, attribute} matching kept);
+
+        const ungrouping_types: Relation {expression: Integer, type: Text} =
+            types_of_headings{attributes: union{kept, spread}, expressions: fit};
+    */
+    let attributes = f
+        .ungroupings
+        .project(&["expression", "operand"])?
+        .and(&types.rename("expression", "operand")?)?
+        .and(headings)?
+        .project(&["expression", "attribute", "attribute_type"])?
+        .rename("attribute_type", "type")?;
+    let spread = f
+        .ungroupings
+        .and(&attributes)?
+        .project(&["expression", "type"])?
+        .and(headings)?
+        .project(&["expression", "attribute", "attribute_type"])?
+        .rename("attribute_type", "type")?;
+    let kept = attributes.and_not(&f.ungroupings.project(&["expression", "attribute"])?)?;
+    let fit = spread.project(&["expression"])?.and_not(
+        &spread
+            .project(&["expression", "attribute"])?
+            .and(&kept.project(&["expression", "attribute"])?)?
+            .project(&["expression"])?,
+    )?;
+    types_of_headings(&kept.or(&spread)?, &fit)
+}
+
+/// `{type, attribute, attribute_type}`: the attributes of each relation type among the `type`s of
+/// `types`, and of the relation types those attributes have in turn.
+///
+/// This and [`types_of_headings`] are the steps of working out types that aren't relational: a
+/// type is its text, which the algebra can't take apart or build from its parts.
+fn headings_of_types(types: &Relation) -> Result<Relation, Error> {
+    let mut pending: Vec<String> = types
+        .tuples()
+        .iter()
+        .map(|tuple| {
+            let row = Row {
+                relation: types,
+                tuple,
+            };
+            row.text("type").to_owned()
+        })
+        .collect();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut rows: Vec<Vec<Value>> = Vec::new();
-    for (expression, attributes) in literals {
-        let heading: Option<Vec<(String, String)>> = attributes
-            .into_iter()
-            .map(
-                |(attribute, types)| match types.iter().collect::<Vec<_>>()[..] {
-                    [ty] => Some((attribute, ty.clone())),
-                    _ => None,
-                },
-            )
-            .collect();
-        if let Some(heading) = heading {
-            rows.push(vec![expression.into(), relation_type(heading).into()]);
+    while let Some(ty) = pending.pop() {
+        if !seen.insert(ty.clone()) {
+            continue;
+        }
+        let Some(TypeExpression::Relation {
+            heading: Some(heading),
+            ..
+        }) = parse_type(&ty)
+        else {
+            continue;
+        };
+        for attribute in heading {
+            let attribute_type = attribute.ty.text();
+            rows.push(vec![
+                ty.as_str().into(),
+                attribute.name.text.as_str().into(),
+                attribute_type.as_str().into(),
+            ]);
+            pending.push(attribute_type);
         }
     }
 
+    Relation::new(
+        vec![
+            Attribute::new("type", Type::Text),
+            Attribute::new("attribute", Type::Text),
+            Attribute::new("attribute_type", Type::Text),
+        ],
+        rows,
+    )
+}
+
+/// `{expression, type}`: for each of `expressions` (`{expression}`), the relation type of its
+/// attributes in `attributes` (`{expression, attribute, type}`), which must give each attribute
+/// one type. An expression without attributes is a Boolean. See [`headings_of_types`].
+fn types_of_headings(attributes: &Relation, expressions: &Relation) -> Result<Relation, Error> {
+    let mut headings: BTreeMap<i64, Vec<(String, String)>> = BTreeMap::new();
+    for tuple in expressions.tuples() {
+        let row = Row {
+            relation: expressions,
+            tuple,
+        };
+        headings.entry(row.integer("expression")).or_default();
+    }
+    for tuple in attributes.tuples() {
+        let row = Row {
+            relation: attributes,
+            tuple,
+        };
+        if let Some(heading) = headings.get_mut(&row.integer("expression")) {
+            heading.push((
+                row.text("attribute").to_owned(),
+                row.text("type").to_owned(),
+            ));
+        }
+    }
+
+    let rows: Vec<Vec<Value>> = headings
+        .into_iter()
+        .map(|(expression, heading)| vec![expression.into(), relation_type(heading).into()])
+        .collect();
     Relation::new(
         vec![
             Attribute::new("expression", Type::Integer),
@@ -2277,8 +2640,10 @@ impl Variables {
         // operation, or a call, or the type of the variable it is a copy of. That variable may be a
         // copy in turn, so the closure of the copies leads from each such variable to one whose
         // type is known. An `if` expression has its branches' type when they agree, an operation
-        // the result type of the signature its operands fit, and a call the result type of the
-        // function its arguments fit; all depend on the types of other expressions, which may
+        // the result type of the signature its operands fit, a call the result type of the
+        // function its arguments fit, a relation literal without a heading the type its values
+        // give it, and a grouping or an ungrouping the type it makes of its operand's; all
+        // depend on the types of other expressions, which may
         // be variables typed that way, so types are worked out in rounds, until a round finds
         // no more.
         /*
@@ -2337,12 +2702,17 @@ impl Variables {
                     where then_type = otherwise_type
                     project {expression, then_type as type};
 
+                const headings: Relation {type: Text, attribute: Text, attribute_type: Text} =
+                    headings_of_types{expression_types};
+
                 const more: Relation {expression: Integer, type: Text} = union{
                     values,
                     conditional_types,
                     operation_types{f, catalog, types: expression_types},
                     call_types{f, bindings, types: expression_types},
                     literal_types{f, types: expression_types},
+                    grouping_types{f, types: expression_types, headings},
+                    ungrouping_types{f, types: expression_types, headings},
                 };
 
                 -- The variables are those of the round that finds nothing more.
@@ -2395,11 +2765,14 @@ impl Variables {
                 .and_relconst(&Relconst::equal("then_type", "otherwise_type"))?
                 .project(&["expression", "then_type"])?
                 .rename("then_type", "type")?;
+            let headings = headings_of_types(&expression_types)?;
             let more = values
                 .or(&conditional_types)?
                 .or(&operation_types(f, catalog, &expression_types)?)?
                 .or(&call_types(f, bindings, &expression_types)?)?
-                .or(&literal_types(f, &expression_types)?)?;
+                .or(&literal_types(f, &expression_types)?)?
+                .or(&grouping_types(f, &expression_types, &headings)?)?
+                .or(&ungrouping_types(f, &expression_types, &headings)?)?;
 
             if more == values {
                 return Ok(Variables {

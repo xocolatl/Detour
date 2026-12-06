@@ -43,7 +43,8 @@
 //! the value a function's body ends with, which is evaluated at a node of its own, after the
 //! body's statements, as if it were one more. Each expression is numbered too, and records the
 //! routine it is in and the statement that evaluates it. What an expression is, a literal, a
-//! variable, an operation, or a call of a function, is in relations of its own. An operation's
+//! variable, an operation, a call of a function, or a grouping or ungrouping of a relation, is in
+//! relations of its own. An operation's
 //! operands and a call's arguments are expressions too, evaluated by the same statement.
 
 use detour_algebra::{Approximate, Attribute, Error, Relation, Type, Value};
@@ -223,6 +224,21 @@ pub(crate) struct Facts {
     pub tuple_attributes: Relation,
     /// `{tuple, attribute, start, end}`: the span of each attribute's name in each tuple.
     pub attribute_spans: Relation,
+    /// `{expression, operand, name}`: the `group` expressions, the expression each one groups,
+    /// and the name of the relation-valued attribute it gathers the grouped attributes into.
+    pub groupings: Relation,
+    /// `{expression, start, end}`: the span of the name of each `group`'s new attribute.
+    pub grouping_spans: Relation,
+    /// `{expression, attribute}`: the attributes each `group` gathers.
+    pub grouped: Relation,
+    /// `{expression, attribute, start, end}`: where each `group` names each attribute it
+    /// gathers.
+    pub grouped_spans: Relation,
+    /// `{expression, operand, attribute}`: the `ungroup` expressions, the expression each one
+    /// ungroups, and the relation-valued attribute it spreads out.
+    pub ungroupings: Relation,
+    /// `{expression, start, end}`: the span of the attribute each `ungroup` names.
+    pub ungrouping_spans: Relation,
 }
 
 impl Facts {
@@ -425,6 +441,37 @@ impl Facts {
                 ],
                 rows.attribute_spans,
             )?,
+            groupings: relation(
+                &[
+                    ("expression", Integer),
+                    ("operand", Integer),
+                    ("name", Text),
+                ],
+                rows.groupings,
+            )?,
+            grouping_spans: relation(&spans("expression"), rows.grouping_spans)?,
+            grouped: relation(
+                &[("expression", Integer), ("attribute", Text)],
+                rows.grouped,
+            )?,
+            grouped_spans: relation(
+                &[
+                    ("expression", Integer),
+                    ("attribute", Text),
+                    ("start", Integer),
+                    ("end", Integer),
+                ],
+                rows.grouped_spans,
+            )?,
+            ungroupings: relation(
+                &[
+                    ("expression", Integer),
+                    ("operand", Integer),
+                    ("attribute", Text),
+                ],
+                rows.ungroupings,
+            )?,
+            ungrouping_spans: relation(&spans("expression"), rows.ungrouping_spans)?,
         })
     }
 }
@@ -514,6 +561,12 @@ struct Rows {
     tuple_spans: Vec<Vec<Value>>,
     tuple_attributes: Vec<Vec<Value>>,
     attribute_spans: Vec<Vec<Value>>,
+    groupings: Vec<Vec<Value>>,
+    grouping_spans: Vec<Vec<Value>>,
+    grouped: Vec<Vec<Value>>,
+    grouped_spans: Vec<Vec<Value>>,
+    ungroupings: Vec<Vec<Value>>,
+    ungrouping_spans: Vec<Vec<Value>>,
 }
 
 impl Rows {
@@ -991,6 +1044,33 @@ impl Rows {
             Expression::Relation {
                 heading, tuples, ..
             } => self.relation_literal(id, routine, statement, heading.as_deref(), tuples),
+            Expression::Group {
+                operand,
+                attributes,
+                name,
+                ..
+            } => {
+                let operand = self.expression(routine, statement, operand);
+                self.groupings
+                    .push(vec![id.into(), operand.into(), text(name)]);
+                let [start, end] = span(&name.span);
+                self.grouping_spans.push(vec![id.into(), start, end]);
+                for attribute in attributes {
+                    self.grouped.push(vec![id.into(), text(attribute)]);
+                    let [start, end] = span(&attribute.span);
+                    self.grouped_spans
+                        .push(vec![id.into(), text(attribute), start, end]);
+                }
+            }
+            Expression::Ungroup {
+                operand, attribute, ..
+            } => {
+                let operand = self.expression(routine, statement, operand);
+                self.ungroupings
+                    .push(vec![id.into(), operand.into(), text(attribute)]);
+                let [start, end] = span(&attribute.span);
+                self.ungrouping_spans.push(vec![id.into(), start, end]);
+            }
             Expression::Unary {
                 operator, operand, ..
             } => {

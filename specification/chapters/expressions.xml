@@ -12,7 +12,8 @@
     <production name="disjunction"><nt>conjunction</nt> ( <t>or</t> <nt>conjunction</nt> )*</production>
     <production name="conjunction"><nt>negation</nt> ( <t>and</t> <nt>negation</nt> )*</production>
     <production name="negation"><t>not</t> <nt>negation</nt> | <nt>comparison</nt></production>
-    <production name="comparison"><nt>concatenation</nt> ( <nt>comparison-operator</nt> <nt>concatenation</nt> )?</production>
+    <production name="comparison"><nt>relational</nt> ( <nt>comparison-operator</nt> <nt>relational</nt> )?</production>
+    <production name="relational"><nt>concatenation</nt> ( <nt>grouping</nt> | <nt>ungrouping</nt> )*</production>
     <production name="comparison-operator"><t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t></production>
     <production name="concatenation"><nt>sum</nt> ( <t>||</t> <nt>sum</nt> )*</production>
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
@@ -28,7 +29,8 @@
   <p>The grammar gives the operators their precedence. From the tightest to the loosest, they
   are unary <code>+</code> and <code>-</code>; then <code>*</code>, <code>/</code>,
   <code>div</code>, and <code>mod</code>; then binary <code>+</code> and <code>-</code>; then
-  <code>||</code>; then the comparisons; then <code>not</code>; then <code>and</code>; then
+  <code>||</code>; then <code>group</code> and <code>ungroup</code>; then the comparisons; then
+  <code>not</code>; then <code>and</code>; then
   <code>or</code>; then <code>implies</code>. Binary operators of the same precedence group to
   the left, except the comparisons and <code>implies</code>, which don't group at all: neither
   can be an operand of another of its kind without parentheses, so <code>a &lt; b &lt;
@@ -245,6 +247,47 @@ count{true} + count{false}                                        -- 1
     <code>Relation{ {} }</code> is <code>true</code>, and <code>Relation {} {}</code> is
     <code>false</code>.</p>
 
+  </section>
+
+  <section id="grouping">
+    <title>Grouping and ungrouping</title>
+
+    <grammar>
+      <production name="grouping"><t>group</t> <t>{</t> <nt>name</nt> ( <t>,</t> <nt>name</nt> )* <t>,</t>? <t>}</t> <t>as</t> <nt>name</nt></production>
+      <production name="ungrouping"><t>ungroup</t> <nt>name</nt></production>
+    </grammar>
+
+    <p><code>group</code> and <code>ungroup</code> make relations whose attributes' values are
+    relations, and spread them out again (see <ref to="relation-types"/>). Each applies to the
+    relation before it, so a chain of them applies them in the order they are written, each to
+    the result of the ones before.</p>
+
+    <p><var>r</var> <code>group {</code><var>a</var>, <var>b</var><code>} as</code>
+    <var>n</var> gathers the attributes <var>a</var> and <var>b</var> into one,
+    <var>n</var>. Its result has a tuple for each combination of values that the tuples of
+    <var>r</var> have for their other attributes, and that tuple's <var>n</var> is the relation
+    of the values those tuples have for <var>a</var> and <var>b</var>. The attributes gathered
+    must be <var>r</var>'s, each named once, and <var>n</var> can't be one of the attributes it
+    keeps, though it can be one it gathers. No <var>n</var> is empty, since each comes from at
+    least one tuple. Gathering every attribute gives one tuple, whose <var>n</var> is all of
+    <var>r</var>, unless <var>r</var> is empty.</p>
+
+    <p><var>r</var> <code>ungroup</code> <var>n</var> does the opposite. <var>n</var> must be
+    an attribute of <var>r</var> whose values are relations with attributes, none of which is
+    one of <var>r</var>'s other attributes. Each tuple of <var>r</var> gives one tuple for each
+    tuple of its <var>n</var>, with that tuple's attributes in place of <var>n</var>, so a tuple
+    whose <var>n</var> is empty gives none. Ungrouping what <code>group</code> gathered gives
+    back the relation that was grouped.</p>
+
+    <example kind="expressions" given='const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Ann", pet: "dog"}, {name: "Bo", pet: "cat"} };'>
+count{owned group {pet} as pets}                   -- 2: Ann's pets, and Bo's
+count{owned group {pet} as pets ungroup pets}      -- 3, as owned
+count{owned group {name, pet} as everything}       -- 1
+count{owned group {name} as name}                  -- 2: the cat's owners, and the dog's
+    </example>
+
+    <p><code>group</code> is a keyword only where <code>{</code> follows it, and
+    <code>ungroup</code> only where a name does.</p>
   </section>
 
   <section id="integer-operations">
