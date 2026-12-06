@@ -192,6 +192,29 @@ pub fn rename(relation: &Relation, attributes: &[(&str, &str)]) -> Relation {
         .expect("a renaming that the checker accepted")
 }
 
+/// `left join right`, `times`, and `intersect`, and their forms in braces: ◄AND► of
+/// `relations`, at least two, which join on the attributes they share.
+pub fn join(relations: &[&Relation]) -> Relation {
+    // The checker makes sure the relations give each attribute they share the same type, which
+    // is all the engine requires.
+    let (first, rest) = relations
+        .split_first()
+        .expect("a combination with operands");
+    rest.iter().fold((*first).clone(), |joined, next| {
+        joined
+            .and(next)
+            .expect("a combination that the checker accepted")
+    })
+}
+
+/// `left compose right`: ◄COMPOSE►, which joins the relations on the attributes they share and
+/// drops those.
+pub fn compose(left: &Relation, right: &Relation) -> Relation {
+    // The checker makes sure the relations give each attribute they share the same type.
+    left.compose(right)
+        .expect("a composition that the checker accepted")
+}
+
 /// `relation extend {a := value}`: each tuple of `relation` with the attributes `heading`
 /// added, with the values that `values` computes from it. `values` is given the tuple's values,
 /// and where in them the attributes `reads` are, in that order.

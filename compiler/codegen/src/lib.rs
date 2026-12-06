@@ -69,7 +69,7 @@ use std::fmt;
 
 use detour_check::{Checked, Declaration, Source};
 use detour_syntax::ast::{
-    Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Computed, Constant,
+    Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed, Constant,
     Expression, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, Parameter, Program,
     Renaming, Statement, TupleLiteral, TypeExpression, UnaryOperator,
 };
@@ -780,6 +780,7 @@ impl<'c> Generator<'c> {
             | Expression::Replace { .. } => {
                 return self.chained(scope, value);
             }
+            Expression::Combination { .. } => return self.combination(scope, value),
             Expression::If {
                 condition,
                 then,
@@ -873,6 +874,8 @@ impl<'c> Generator<'c> {
             | Expression::Rename { .. }
             | Expression::Extend { .. }
             | Expression::Replace { .. } => Ok(format!("&{}", self.chained(scope, value)?)),
+            Expression::Combination { .. } if is_copy(ty) => self.combination(scope, value),
+            Expression::Combination { .. } => Ok(format!("&{}", self.combination(scope, value)?)),
             Expression::If { .. } if is_copy(ty) => self.value(scope, value, ty),
             Expression::If {
                 condition,
@@ -991,6 +994,54 @@ impl<'c> Generator<'c> {
                 self.extension(scope, "replace", &relation, &operand_type, attributes)?
             }
             _ => return internal("an operation of the relational chain that isn't one"),
+        };
+
+        // A result with no attributes is a Boolean.
+        Ok(if ty == "Boolean" {
+            format!("::detour_runtime::as_boolean(&{result})")
+        } else {
+            result
+        })
+    }
+
+    /// A combination of relations, as a Rust expression whose value is its result. Its
+    /// operands are evaluated in the order they are written.
+    fn combination(
+        &self,
+        scope: &Scope,
+        combination: &Expression,
+    ) -> Result<String, InternalError> {
+        let Expression::Combination {
+            operator, operands, ..
+        } = combination
+        else {
+            return internal("a combination that isn't one");
+        };
+        let Some(ty) = self.checked.expression_type(&combination.span()) else {
+            return internal("a combination without a type");
+        };
+
+        // Each operand by reference, with a Boolean taken as the relation it is.
+        let mut relations = Vec::new();
+        for operand in operands {
+            let Some(operand_type) = self.checked.expression_type(&operand.span()) else {
+                return internal("a combination's operand without a type");
+            };
+            relations.push(if operand_type == "Boolean" {
+                format!(
+                    "&::detour_runtime::as_relation({})",
+                    self.value(scope, operand, "Boolean")?
+                )
+            } else {
+                self.argument(scope, operand, &operand_type)?
+            });
+        }
+        let result = match (operator, &relations[..]) {
+            (Combiner::Compose, [left, right]) => {
+                format!("::detour_runtime::compose({left}, {right})")
+            }
+            (Combiner::Compose, _) => return internal("`compose` without two operands"),
+            _ => format!("::detour_runtime::join(&[{}])", relations.join(", ")),
         };
 
         // A result with no attributes is a Boolean.

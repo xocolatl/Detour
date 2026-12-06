@@ -44,7 +44,7 @@
 //! body's statements, as if it were one more. Each expression is numbered too, and records the
 //! routine it is in and the statement that evaluates it. What an expression is, a literal, a
 //! variable, an operation, a call of a function, or an operation of the relational chain, such as
-//! `group` or `project`, is in relations of its own. An operation's
+//! `project` or `join`, is in relations of its own. An operation's
 //! operands and a call's arguments are expressions too, evaluated by the same statement.
 
 use detour_algebra::{Approximate, Attribute, Error, Relation, Type, Value};
@@ -248,6 +248,14 @@ pub(crate) struct Facts {
     /// compute, each with every such operation it is in, whose operand's tuple is in scope
     /// there: its attributes can be named like variables.
     pub in_row: Relation,
+    /// `{expression, operator}`: the combinations of relations, with their operators as
+    /// written: `"join"`, `"times"`, `"intersect"`, or `"compose"`.
+    pub combinations: Relation,
+    /// `{expression, operand}`: the operands of each combination, in no order, since none of the
+    /// operators depends on one.
+    pub combination_operands: Relation,
+    /// `{expression, start, end}`: where each combination's operator is written.
+    pub combination_spans: Relation,
     /// `{expression, name}`: the `group` expressions, and the name of the relation-valued
     /// attribute each gathers its attributes into.
     pub groupings: Relation,
@@ -510,6 +518,15 @@ impl Facts {
                 &[("expression", Integer), ("operation", Integer)],
                 rows.in_row,
             )?,
+            combinations: relation(
+                &[("expression", Integer), ("operator", Text)],
+                rows.combinations,
+            )?,
+            combination_operands: relation(
+                &[("expression", Integer), ("operand", Integer)],
+                rows.combination_operands,
+            )?,
+            combination_spans: relation(&spans("expression"), rows.combination_spans)?,
             groupings: relation(&[("expression", Integer), ("name", Text)], rows.groupings)?,
             grouping_spans: relation(&spans("expression"), rows.grouping_spans)?,
         })
@@ -608,6 +625,9 @@ struct Rows {
     computed: Vec<Vec<Value>>,
     computed_spans: Vec<Vec<Value>>,
     in_row: Vec<Vec<Value>>,
+    combinations: Vec<Vec<Value>>,
+    combination_operands: Vec<Vec<Value>>,
+    combination_spans: Vec<Vec<Value>>,
     /// The `extend` and `replace` operations whose values are being gathered, outermost first:
     /// the operations whose tuples are in scope in the expressions being gathered.
     rows: Vec<i64>,
@@ -1143,6 +1163,22 @@ impl Rows {
                 self.chained(id, routine, statement, operand, "rename");
                 for renaming in attributes {
                     self.listed(id, &renaming.attribute, &renaming.name);
+                }
+            }
+            Expression::Combination {
+                operator,
+                operands,
+                keyword,
+                ..
+            } => {
+                self.combinations
+                    .push(vec![id.into(), operator.keyword().into()]);
+                let [start, end] = span(keyword);
+                self.combination_spans.push(vec![id.into(), start, end]);
+                for operand in operands {
+                    let operand = self.expression(routine, statement, operand);
+                    self.combination_operands
+                        .push(vec![id.into(), operand.into()]);
                 }
             }
             Expression::Extend {

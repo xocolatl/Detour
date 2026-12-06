@@ -33,7 +33,7 @@
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
-    Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Computed, Constant,
+    Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed, Constant,
     Expression, File, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind,
     Parameter, Program, Renaming, Span, Statement, TupleAttribute, TupleLiteral, TypeDeclaration,
     TypeExpression, UnaryOperator,
@@ -1086,7 +1086,9 @@ impl<'s> Parser<'s> {
     /// The operators of precedence `level` and tighter, each level grouping to the left.
     /// The relational chain: operators on relations, applied from left to right, each to
     /// everything before it. Each operator's word is a keyword only where what follows it can
-    /// continue the operator: a name for `ungroup`, and `{` for the others.
+    /// continue the operator: an operand for `join`, `times`, `intersect`, and `compose`, whose
+    /// right operand is everything up to the next operator of the chain, a name for `ungroup`,
+    /// and `{` for the others.
     fn relational(&mut self) -> Option<Expression> {
         let mut operand = self.binary(0)?;
         loop {
@@ -1142,6 +1144,17 @@ impl<'s> Parser<'s> {
                         span: start..close.end,
                         operand: Box::new(operand),
                         attributes,
+                    }
+                }
+                Some(word) if Combiner::written(word).is_some() && self.operand_follows() => {
+                    let operator = Combiner::written(word).expect("a combiner's keyword");
+                    let keyword = self.keyword();
+                    let right = self.binary(0)?;
+                    Expression::Combination {
+                        operator,
+                        keyword,
+                        span: start..right.span().end,
+                        operands: vec![operand, right],
                     }
                 }
                 Some(word @ ("extend" | "replace")) if braces => {
@@ -1304,6 +1317,38 @@ impl<'s> Parser<'s> {
         })
     }
 
+    /// `join{a, b, c}`, or the same with `times` or `intersect`: the operands in the braces,
+    /// combined.
+    fn braced_combination(&mut self) -> Option<Expression> {
+        let keyword = self.keyword();
+        let operator = Combiner::written(&self.src[keyword.clone()]).expect("a combiner's keyword");
+        self.expect_symbol("{")?;
+        let mut operands: Vec<Expression> = Vec::new();
+        while !self.at_symbol("}") {
+            operands.push(self.expression()?);
+            if !self.eat_symbol(",") {
+                break;
+            }
+        }
+        let close = self.expect_symbol("}")?;
+        if operands.len() < 2 {
+            self.error(
+                keyword.clone(),
+                format!(
+                    "`{}` in braces needs at least two operands",
+                    operator.keyword()
+                ),
+            );
+        }
+
+        Some(Expression::Combination {
+            operator,
+            span: keyword.start..close.end,
+            keyword,
+            operands,
+        })
+    }
+
     /// A literal, a name, or an expression in parentheses.
     fn primary(&mut self) -> Option<Expression> {
         if self.eat_symbol("(") {
@@ -1340,6 +1385,15 @@ impl<'s> Parser<'s> {
             // `Relation` followed by `{` starts a relation literal.
             TokenKind::Word if &self.src[span.clone()] == "Relation" && self.symbol_at(1, "{") => {
                 self.relation_literal()
+            }
+            // `join`, `times`, or `intersect` followed by `{` combines the operands in the braces,
+            // at least two.
+            TokenKind::Word
+                if self.symbol_at(1, "{")
+                    && Combiner::written(&self.src[span.clone()])
+                        .is_some_and(Combiner::has_braces) =>
+            {
+                self.braced_combination()
             }
             // A name followed by `{` is a call of a function, such as `area{width: 3, height: 4}`.
             TokenKind::Word if self.symbol_at(1, "{") => {
@@ -1938,6 +1992,12 @@ mod tests {
                     attributes,
                     ..
                 } => format!("({} extend {{{}}})", show(operand), computed(attributes)),
+                Expression::Combination {
+                    operator, operands, ..
+                } => {
+                    let operands: Vec<String> = operands.iter().map(show).collect();
+                    format!("({} {})", operator.keyword(), operands.join(", "))
+                }
                 Expression::Replace {
                     operand,
                     attributes,
@@ -2784,6 +2844,38 @@ mod tests {
         assert_eq!(
             problems("procedure p{} [ x := r extend {a = 1}; ];"),
             [problem("expected `:=`, found `=`", "=")]
+        );
+    }
+
+    #[test]
+    fn joins_chain_with_the_other_relational_operators() {
+        // A combination shows as its keyword and its operands, whichever form it is written in.
+        assert_eq!(
+            grouped("r join s project {a} times t"),
+            "(times ((join r, s) project {a}), t)"
+        );
+        assert_eq!(
+            grouped("r compose s || t intersect join{u, v, w,} = x"),
+            "((intersect (compose r, (s || t)), (join u, v, w)) = x)"
+        );
+        assert_eq!(grouped("times{a, b} join c"), "(join (times a, b), c)");
+        // Where no operand follows, the words are names, and `compose{}` is a call.
+        assert_eq!(grouped("join + times"), "(join + times)");
+        assert_eq!(grouped("compose{r, s}"), "compose{r, s}");
+
+        assert_eq!(
+            problems("procedure p{} [ x := join{r}; ];"),
+            [problem(
+                "`join` in braces needs at least two operands",
+                "join"
+            )]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := times{}; ];"),
+            [problem(
+                "`times` in braces needs at least two operands",
+                "times"
+            )]
         );
     }
 

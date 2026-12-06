@@ -383,6 +383,14 @@ pub enum Expression {
         attributes: Vec<Computed>,
         span: Span,
     },
+    /// `left join right`, or `join{a, b, c}`: the operands combined as `operator` combines
+    /// them, which is the same in any order. `keyword` is where the operator's keyword is.
+    Combination {
+        operator: Combiner,
+        operands: Vec<Expression>,
+        keyword: Span,
+        span: Span,
+    },
     /// `Relation{ {a: 1}, ... }`, the relation of the tuples written, whose heading is inferred
     /// from them, or `Relation {a: Integer} { ... }`, with its heading given, as an empty one
     /// needs.
@@ -411,6 +419,52 @@ pub enum Expression {
         otherwise: Box<Expression>,
         span: Span,
     },
+}
+
+/// How an [`Expression::Combination`] combines its operands, which it does in every case by
+/// joining their tuples on the attributes they share. The operators differ in what they require
+/// of the operands' headings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Combiner {
+    /// The operands are connected by shared attributes.
+    Join,
+    /// The operands share no attributes.
+    Times,
+    /// The operands have the same attributes.
+    Intersect,
+    /// The two operands share at least one attribute, which the result doesn't keep.
+    Compose,
+}
+
+impl Combiner {
+    /// The keyword the operator is written with.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Combiner::Join => "join",
+            Combiner::Times => "times",
+            Combiner::Intersect => "intersect",
+            Combiner::Compose => "compose",
+        }
+    }
+
+    /// The operator written with `keyword`, if one is.
+    pub fn written(keyword: &str) -> Option<Combiner> {
+        [
+            Combiner::Join,
+            Combiner::Times,
+            Combiner::Intersect,
+            Combiner::Compose,
+        ]
+        .into_iter()
+        .find(|combiner| combiner.keyword() == keyword)
+    }
+
+    /// Whether the operator also has a form in braces, of two or more operands, which it has
+    /// when it is associative as well as commutative, so that neither the operands' grouping
+    /// nor their order matters.
+    pub fn has_braces(self) -> bool {
+        self != Combiner::Compose
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -553,7 +607,8 @@ impl Expression {
             | Expression::Remove { span, .. }
             | Expression::Rename { span, .. }
             | Expression::Extend { span, .. }
-            | Expression::Replace { span, .. } => span.clone(),
+            | Expression::Replace { span, .. }
+            | Expression::Combination { span, .. } => span.clone(),
             Expression::Name(name) => name.span.clone(),
         }
     }

@@ -96,6 +96,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     function_bodies(f, &v, &mut found)?;
     relation_literals(f, &v, &mut found)?;
     relational_chain(f, &v, &mut found)?;
+    combinations(f, &v, &mut found)?;
     let (calls, arguments) = calls(f, &v, &bindings, &mut found)?;
 
     // The stages after checking find local variables and expressions in the syntax trees by
@@ -1575,6 +1576,103 @@ fn relational_chain(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Re
     Ok(())
 }
 
+/// The combinations of relations take relations, which must give each attribute they share the
+/// same type. `join` needs its operands connected by shared attributes, `compose` its two to
+/// share one, `times` its operands to share none, and `intersect` them to have the same
+/// attributes.
+fn combinations(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const c: Combinations = combinations{f, v.chain, v.expression_types};
+
+        const not_relations: Relation {
+            expression: Integer, operator: Text, operand: Integer, type: Text, start: Integer,
+            end: Integer,
+        } = c.operands
+            not matching v.chain.relation_types
+            join (f.expression_spans rename {expression as operand});
+
+        const conflicting: Relation {
+            expression: Integer, attribute: Text, type: Text, other: Text, start: Integer,
+            end: Integer,
+        } = c.conflicts join f.combination_spans;
+
+        -- The rules about sharing apply where the operands agree on the types of what they share.
+        const agreeing: Relation {
+            expression: Integer, operator: Text, start: Integer, end: Integer,
+        } = join{f.combinations, c.typed, f.combination_spans} not matching c.conflicts;
+
+        const disconnected: Relation {
+            expression: Integer, operator: Text, start: Integer, end: Integer,
+        } = agreeing
+            matching Relation{ {operator: "join"}, {operator: "compose"} }
+            matching c.disconnected;
+
+        const multiplied: Relation {
+            expression: Integer, operator: Text, attribute: Text, start: Integer, end: Integer,
+        } = agreeing where operator = "times" join c.shared;
+
+        const intersected: Relation {
+            expression: Integer, operator: Text, attribute: Text, start: Integer, end: Integer,
+        } = agreeing where operator = "intersect" join c.uneven;
+    */
+    let c = Combinations::new(f, &v.chain, &v.expression_types)?;
+    let not_relations = c
+        .operands
+        .and_not(&v.chain.relation_types)?
+        .and(&f.expression_spans.rename("expression", "operand")?)?;
+    report(found, &not_relations, |row| {
+        format!(
+            "`{}` takes relations, but this is `{}`",
+            row.text("operator"),
+            row.text("type")
+        )
+    });
+    let conflicting = c.conflicts.and(&f.combination_spans)?;
+    report(found, &conflicting, |row| {
+        format!(
+            "`{}` is `{}` in one operand and `{}` in another",
+            row.text("attribute"),
+            row.text("type"),
+            row.text("other")
+        )
+    });
+
+    let agreeing = f
+        .combinations
+        .and(&c.typed)?
+        .and(&f.combination_spans)?
+        .and_not(&c.conflicts.project(&["expression"])?)?;
+    let disconnected = agreeing
+        .and(&constant("operator", "join").or(&constant("operator", "compose"))?)?
+        .and(&c.disconnected)?;
+    report(found, &disconnected, |row| match row.text("operator") {
+        "join" => "`join` needs its operands connected by shared attributes; `times` is for \
+                   relations that share none"
+            .to_owned(),
+        _ => "`compose` needs its operands to share an attribute".to_owned(),
+    });
+    let multiplied = agreeing
+        .and(&constant("operator", "times"))?
+        .and(&c.shared)?;
+    report(found, &multiplied, |row| {
+        format!(
+            "`times` takes relations that share no attributes, but these share `{}`",
+            row.text("attribute")
+        )
+    });
+    let intersected = agreeing
+        .and(&constant("operator", "intersect"))?
+        .and(&c.uneven)?;
+    report(found, &intersected, |row| {
+        format!(
+            "`intersect` takes relations with the same attributes, but `{}` isn't in every one",
+            row.text("attribute")
+        )
+    });
+
+    Ok(())
+}
+
 /// `{expression, type}`: the type of each relation literal written without a heading, once its
 /// attributes' values have types, with `types` as the types known so far. It is the relation
 /// type of its attributes, each with its values' type. A literal whose values disagree on an
@@ -1626,6 +1724,8 @@ fn literal_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
 struct Chain {
     /// `{type, attribute, attribute_type}`: the [`headings_of_types`] of the types.
     headings: Relation,
+    /// `{type}`: the types that are relation types.
+    relation_types: Relation,
     /// `{expression, operator, type}`: the operations whose operands are relations, with the
     /// operands' types.
     relations: Relation,
@@ -1674,6 +1774,7 @@ impl Chain {
             .rename("attribute_type", "type")?;
         Ok(Chain {
             headings,
+            relation_types,
             relations,
             attributes,
         })
@@ -1986,6 +2087,208 @@ fn extension_types(f: &Facts, chain: &Chain, types: &Relation) -> Result<Relatio
         .and(&computations.project(&["expression"])?)?
         .and_not(&computed)?;
     types_of_headings(&kept.or(&values)?, &fit)
+}
+
+/// The operands of the combinations of relations, `join`, `times`, `intersect`, and `compose`,
+/// taken apart, as the types known so far have them.
+struct Combinations {
+    /// `{expression, operator, operand, type}`: each combination's operands whose types are
+    /// known, with their types.
+    operands: Relation,
+    /// `{expression}`: the combinations whose operands are all relations whose types are known.
+    typed: Relation,
+    /// `{expression, attribute, type}`: the attributes of those combinations' operands, with
+    /// their types.
+    attributes: Relation,
+    /// `{expression, attribute, type, other}`: the attributes that two operands of a combination
+    /// give different types, which are `type` and `other`.
+    conflicts: Relation,
+    /// `{expression, attribute}`: the attributes that more than one operand of a combination
+    /// has.
+    shared: Relation,
+    /// `{expression}`: the combinations with operands that aren't connected by shared
+    /// attributes, either directly or through other operands.
+    disconnected: Relation,
+    /// `{expression, attribute}`: the attributes that some of a combination's operands have
+    /// and others don't.
+    uneven: Relation,
+}
+
+impl Combinations {
+    /// The combinations' operands, with `types` (`{expression, type}`) the types known so far,
+    /// and `chain` those types taken apart.
+    fn new(f: &Facts, chain: &Chain, types: &Relation) -> Result<Combinations, Error> {
+        /*
+            const operands: Relation {
+                expression: Integer, operator: Text, operand: Integer, type: Text,
+            } = join{f.combinations, f.combination_operands, types rename {expression as operand}};
+
+            const typed: Relation {expression: Integer} =
+                f.combinations
+                not matching (
+                    f.combination_operands
+                    not matching (operands matching chain.relation_types)
+                )
+                project {expression};
+
+            const operand_attributes: Relation {
+                expression: Integer, operand: Integer, attribute: Text, type: Text,
+            } = operands
+                matching typed
+                join chain.headings
+                project {expression, operand, attribute, attribute_type as type};
+
+            const attributes: Relation {expression: Integer, attribute: Text, type: Text} =
+                operand_attributes project {expression, attribute, type};
+
+            const conflicts: Relation {
+                expression: Integer, attribute: Text, type: Text, other: Text,
+            } = attributes
+                join (attributes rename {type as other})
+                where type < other;
+
+            const sharing: Relation {
+                expression: Integer, operand: Integer, other: Integer, attribute: Text,
+            } = operand_attributes
+                project {expression, operand, attribute}
+                join (operand_attributes project {expression, operand as other, attribute})
+                where operand <> other;
+
+            const shared: Relation {expression: Integer, attribute: Text} =
+                sharing project {expression, attribute};
+
+            -- Operands are numbered across the whole program, so the closure of every
+            -- combination's operands at once connects only each one's own.
+            const disconnected: Relation {expression: Integer} =
+                f.combination_operands
+                join (f.combination_operands rename {operand as other})
+                where operand <> other
+                not matching (sharing project {operand, other} tclose)
+                project {expression};
+
+            const uneven: Relation {expression: Integer, attribute: Text} =
+                f.combination_operands
+                join (attributes project {expression, attribute})
+                not matching operand_attributes
+                project {expression, attribute};
+        */
+        let operands = f
+            .combinations
+            .and(&f.combination_operands)?
+            .and(&types.rename("expression", "operand")?)?;
+        let typed = f.combinations.project(&["expression"])?.and_not(
+            &f.combination_operands
+                .and_not(&operands.and(&chain.relation_types)?.project(&["operand"])?)?
+                .project(&["expression"])?,
+        )?;
+        let operand_attributes = operands
+            .and(&typed)?
+            .project(&["expression", "operand", "type"])?
+            .and(&chain.headings)?
+            .project(&["expression", "operand", "attribute", "attribute_type"])?
+            .rename("attribute_type", "type")?;
+        let attributes = operand_attributes.project(&["expression", "attribute", "type"])?;
+        let conflicts = attributes
+            .and(&attributes.rename("type", "other")?)?
+            .and_relconst(&Relconst::less("type", "other"))?;
+        let owned = operand_attributes.project(&["expression", "operand", "attribute"])?;
+        let sharing = owned
+            .and(&owned.rename("operand", "other")?)?
+            .and_relconst(&Relconst::not_equal("operand", "other"))?;
+        let shared = sharing.project(&["expression", "attribute"])?;
+        let operand_pairs = f
+            .combination_operands
+            .and(&f.combination_operands.rename("operand", "other")?)?
+            .and_relconst(&Relconst::not_equal("operand", "other"))?;
+        let disconnected = operand_pairs
+            .and_not(&sharing.project(&["operand", "other"])?.tclose()?)?
+            .project(&["expression"])?;
+        let uneven = f
+            .combination_operands
+            .and(&attributes.project(&["expression", "attribute"])?)?
+            .and_not(&owned)?
+            .project(&["expression", "attribute"])?;
+        Ok(Combinations {
+            operands,
+            typed,
+            attributes,
+            conflicts,
+            shared,
+            disconnected,
+            uneven,
+        })
+    }
+
+    /// `{expression}`: the combinations whose operands' headings break their operators' rules.
+    /// `join` needs its operands connected by shared attributes, `compose` its two to share
+    /// one, `times` its operands to share none, and `intersect` them to have the same
+    /// attributes; and every operand must give a shared attribute the same type.
+    fn broken(&self, f: &Facts) -> Result<Relation, Error> {
+        /*
+            const broken: Relation {expression: Integer} = union{
+                self.conflicts project {expression},
+                f.combinations
+                    matching Relation{ {operator: "join"}, {operator: "compose"} }
+                    matching self.disconnected
+                    project {expression},
+                f.combinations
+                    where operator = "times"
+                    matching self.shared
+                    project {expression},
+                f.combinations
+                    where operator = "intersect"
+                    matching self.uneven
+                    project {expression},
+            };
+        */
+        let operator = |name: &str| -> Result<Relation, Error> {
+            f.combinations
+                .and(&constant("operator", name))?
+                .project(&["expression"])
+        };
+        let shared = self.shared.project(&["expression"])?;
+        let uneven = self.uneven.project(&["expression"])?;
+        self.conflicts
+            .project(&["expression"])?
+            .or(&operator("join")?
+                .or(&operator("compose")?)?
+                .and(&self.disconnected)?)?
+            .or(&operator("times")?.and(&shared)?)?
+            .or(&operator("intersect")?.and(&uneven)?)
+    }
+}
+
+/// `{expression, type}`: the type of each combination of relations whose operands' types are
+/// known, and whose operands' headings keep its operator's rules (see [`Combinations::broken`]).
+/// The result has every operand's attributes, but for `compose`, which drops the attributes its
+/// operands share.
+fn combination_types(f: &Facts, chain: &Chain, types: &Relation) -> Result<Relation, Error> {
+    /*
+        const c: Combinations = combinations{f, chain, types};
+
+        const fit: Relation {expression: Integer} = c.typed minus broken{c, f};
+
+        const combination_types: Relation {expression: Integer, type: Text} = types_of_headings{
+            attributes: union{
+                c.attributes not matching (f.combinations where operator = "compose"),
+                c.attributes
+                    matching (f.combinations where operator = "compose")
+                    not matching c.shared,
+            },
+            expressions: fit,
+        };
+    */
+    let c = Combinations::new(f, chain, types)?;
+    let fit = c.typed.and_not(&c.broken(f)?)?;
+    let composed = f
+        .combinations
+        .and(&constant("operator", "compose"))?
+        .project(&["expression"])?;
+    let attributes = c
+        .attributes
+        .and_not(&composed)?
+        .or(&c.attributes.and(&composed)?.and_not(&c.shared)?)?;
+    types_of_headings(&attributes, &fit)
 }
 
 /// `{expression, operation, variable, type}`: the names in the values that `extend` and
@@ -3004,7 +3307,7 @@ impl Variables {
         // type is known. An `if` expression has its branches' type when they agree, an operation
         // the result type of the signature its operands fit, a call the result type of the
         // function its arguments fit, a relation literal without a heading the type its values
-        // give it, an operation of the relational chain the type it makes of its operand's, and
+        // give it, an operation of the relational chain the type it makes of its operands', and
         // a name in a value that `extend` or `replace` computes the type of the attribute it
         // names; all depend on the types of other expressions, which may
         // be variables typed that way, so types are worked out in rounds, until a round finds
@@ -3080,6 +3383,11 @@ impl Variables {
                         types: expression_types,
                     },
                     attribute_types{f, chain: chain{f, types: expression_types}, bound},
+                    combination_types{
+                        f,
+                        chain: chain{f, types: expression_types},
+                        types: expression_types,
+                    },
                 };
 
                 -- The variables are those of the round that finds nothing more.
@@ -3142,6 +3450,7 @@ impl Variables {
                 .or(&ungrouping_types(f, &chain)?)?
                 .or(&projection_types(f, &chain)?)?
                 .or(&extension_types(f, &chain, &expression_types)?)?
+                .or(&combination_types(f, &chain, &expression_types)?)?
                 .or(&attribute_types(f, &chain, &bound)?)?;
 
             if more == values {

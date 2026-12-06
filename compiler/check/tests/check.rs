@@ -840,6 +840,129 @@ fn extend_and_replace_compute_attributes_from_each_tuple() {
 }
 
 #[test]
+fn combinations_of_relations_keep_their_heading_rules() {
+    let src = in_program(
+        r#"const owned = Relation{ {name: "Ann", pet: "cat"} };
+           const legs = Relation{ {pet: "cat", legs: 4} };
+           const ages = Relation{ {name: "Ann", age: 3} };
+           const colours = Relation{ {colour: "red"} };
+           const joined = owned join legs;
+           const all = join{legs, owned, ages};
+           const composed = owned compose legs;
+           const product = owned times colours;
+           const both = owned intersect Relation{ {pet: "dog", name: "Bo"} };
+           const flags = true times false;
+           const chained = owned join legs project {name, legs} join ages;"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        (
+            "joined =",
+            "Relation {legs: Integer, name: Text, pet: Text}",
+        ),
+        (
+            "all =",
+            "Relation {age: Integer, legs: Integer, name: Text, pet: Text}",
+        ),
+        ("composed =", "Relation {legs: Integer, name: Text}"),
+        (
+            "product =",
+            "Relation {colour: Text, name: Text, pet: Text}",
+        ),
+        ("both =", "Relation {name: Text, pet: Text}"),
+        ("flags =", "Boolean"),
+        (
+            "chained =",
+            "Relation {age: Integer, legs: Integer, name: Text}",
+        ),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    let given = r#"const owned = Relation{ {name: "Ann", pet: "cat"} };
+                   const colours = Relation{ {colour: "red"} };"#;
+    let in_given = |line: &str| in_program(&format!("{given} {line}"));
+    assert_eq!(
+        problems(&in_given("const r = owned join 1;")),
+        [problem(
+            "`join` takes relations, but this is `Integer`",
+            "1"
+        )]
+    );
+    assert_eq!(
+        problems(&in_given("const r = owned join colours;")),
+        [problem(
+            "`join` needs its operands connected by shared attributes; `times` is for \
+             relations that share none",
+            "join"
+        )]
+    );
+    // In braces, each operand must connect to the others through shared attributes.
+    assert_eq!(
+        problems(&in_given(
+            r#"const r = join{owned, Relation{ {pet: "cat", legs: 4} }, colours};"#
+        )),
+        [problem(
+            "`join` needs its operands connected by shared attributes; `times` is for \
+             relations that share none",
+            "join"
+        )]
+    );
+    assert_eq!(
+        problems(&in_given("const r = owned compose colours;")),
+        [problem(
+            "`compose` needs its operands to share an attribute",
+            "compose"
+        )]
+    );
+    assert_eq!(
+        problems(&in_given("const r = owned times owned;")),
+        [
+            problem(
+                "`times` takes relations that share no attributes, but these share `name`",
+                "times"
+            ),
+            problem(
+                "`times` takes relations that share no attributes, but these share `pet`",
+                "times"
+            ),
+        ]
+    );
+    assert_eq!(
+        problems(&in_given("const r = owned intersect colours;")),
+        [
+            problem(
+                "`intersect` takes relations with the same attributes, but `colour` isn't in \
+                 every one",
+                "intersect"
+            ),
+            problem(
+                "`intersect` takes relations with the same attributes, but `name` isn't in \
+                 every one",
+                "intersect"
+            ),
+            problem(
+                "`intersect` takes relations with the same attributes, but `pet` isn't in \
+                 every one",
+                "intersect"
+            ),
+        ]
+    );
+    assert_eq!(
+        problems(&in_given("const r = owned join Relation{ {pet: 1} };")),
+        [problem(
+            "`pet` is `Integer` in one operand and `Text` in another",
+            "join"
+        )]
+    );
+}
+
+#[test]
 fn only_the_prelude_takes_any_relation() {
     let src = format!("{PROGRAM}procedure p{{r: Relation}} [ ];");
     assert_eq!(

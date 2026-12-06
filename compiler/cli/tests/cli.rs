@@ -652,6 +652,38 @@ program {var exit_code: Integer} [
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(stderr(&output), "error: division by zero\n");
 
+    // Joins match tuples on the attributes their operands share: the fish has no owner, and
+    // only Ann has an age. `compose` drops what it joins on, so both owners' cats have 4 legs.
+    let file = program(
+        "joined.detour",
+        r#"program {var exit_code: Integer} [
+    const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Bo", pet: "cat"} };
+    const legs = Relation{ {pet: "cat", legs: 4}, {pet: "fish", legs: 0} };
+    const ages = Relation{ {name: "Ann", age: 30} };
+    exit_code := count{owned join legs} * 100 + count{join{legs, owned, ages}} * 10
+        + count{owned compose legs};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(212), "{}", stderr(&output));
+
+    // `times` pairs every tuple with every other, `intersect` keeps the tuples in both, and
+    // Booleans combine as the relations they are.
+    let file = program(
+        "multiplied.detour",
+        r#"program {var exit_code: Integer} [
+    const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Bo", pet: "cat"} };
+    const product = owned times Relation{ {x: 1}, {x: 2} };
+    const both = owned intersect Relation{ {name: "Bo", pet: "cat"}, {name: "Cy", pet: "cat"} };
+    const booleans = not true times false and true intersect true;
+    exit_code := count{product} * 10 + count{both} + (if booleans then 100 else 0);
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(141), "{}", stderr(&output));
+
     // A tuple's values are evaluated in the order they are written, so when two of them fail,
     // the error is the first one's.
     let file = program(

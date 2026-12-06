@@ -13,13 +13,13 @@
     <production name="conjunction"><nt>negation</nt> ( <t>and</t> <nt>negation</nt> )*</production>
     <production name="negation"><t>not</t> <nt>negation</nt> | <nt>comparison</nt></production>
     <production name="comparison"><nt>relational</nt> ( <nt>comparison-operator</nt> <nt>relational</nt> )?</production>
-    <production name="relational"><nt>concatenation</nt> ( <nt>projection</nt> | <nt>removal</nt> | <nt>renaming</nt> | <nt>extension</nt> | <nt>replacement</nt> | <nt>grouping</nt> | <nt>ungrouping</nt> )*</production>
+    <production name="relational"><nt>concatenation</nt> ( <nt>projection</nt> | <nt>removal</nt> | <nt>renaming</nt> | <nt>extension</nt> | <nt>replacement</nt> | <nt>combination</nt> | <nt>grouping</nt> | <nt>ungrouping</nt> )*</production>
     <production name="comparison-operator"><t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t></production>
     <production name="concatenation"><nt>sum</nt> ( <t>||</t> <nt>sum</nt> )*</production>
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
     <production name="product"><nt>factor</nt> ( ( <t>*</t> | <t>/</t> | <t>div</t> | <t>mod</t> ) <nt>factor</nt> )*</production>
     <production name="factor">( <t>+</t> | <t>-</t> ) <nt>factor</nt> | <nt>primary</nt></production>
-    <production name="primary"><nt>integer-literal</nt> | <nt>approximate-literal</nt> | <nt>text-literal</nt> | <nt>boolean-literal</nt> | <nt>relation-literal</nt> | <nt>function-call</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
+    <production name="primary"><nt>integer-literal</nt> | <nt>approximate-literal</nt> | <nt>text-literal</nt> | <nt>boolean-literal</nt> | <nt>relation-literal</nt> | <nt>braced-combination</nt> | <nt>function-call</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
   </grammar>
 
   <p>A name denotes the value of the variable or constant it names, which must be in scope
@@ -260,12 +260,14 @@ count{true} + count{false}                                        -- 1
       <production name="renaming"><t>rename</t> <t>{</t> <nt>name</nt> <t>as</t> <nt>name</nt> ( <t>,</t> <nt>name</nt> <t>as</t> <nt>name</nt> )* <t>,</t>? <t>}</t></production>
     </grammar>
 
-    <p>The operations on relations, <code>project</code>, <code>remove</code>,
-    <code>rename</code>, <code>extend</code> and <code>replace</code> (see
-    <ref to="extension"/>), and <code>group</code> and <code>ungroup</code> (see
-    <ref to="grouping"/>), each follow the relation they apply to, so a chain of them applies
-    them in the order they are written, each to the result of the ones before. Each takes a
-    relation, and the attributes it names must be that relation's, each named once.</p>
+    <p>The operations on relations each follow the relation they apply to, so a chain of them
+    applies them in the order they are written, each to the result of the ones before. They are
+    <code>project</code>, <code>remove</code>, and <code>rename</code>; <code>extend</code> and
+    <code>replace</code> (see <ref to="extension"/>); <code>join</code>, <code>times</code>,
+    <code>intersect</code>, and <code>compose</code>, which combine it with the relation after
+    them (see <ref to="joins"/>); and <code>group</code> and <code>ungroup</code> (see
+    <ref to="grouping"/>). Each takes relations, and the attributes it names must be its
+    operand's, each named once.</p>
 
     <p><var>r</var> <code>project {</code><var>a</var>, <var>b</var> <code>as</code>
     <var>c</var><code>}</code> keeps only the attributes named, here <var>a</var> and
@@ -302,7 +304,8 @@ Relation {name: Text} {} project {}                -- false
 
     <p><code>project</code>, <code>remove</code>, <code>rename</code>, <code>extend</code>,
     <code>replace</code>, and <code>group</code> are keywords only where <code>{</code> follows
-    them, and <code>ungroup</code> only where a name does.</p>
+    them, and <code>ungroup</code> only where a name does. For <code>join</code> and the others
+    that combine relations, see <ref to="joins"/>.</p>
   </section>
 
   <section id="extension">
@@ -344,6 +347,64 @@ count{owned replace {legs := legs div 4} project {legs}}    -- 2: 1 and 0
 count{owned replace {legs := "some"} project {legs}}        -- 1: one Text, "some"
 count{true extend {a := 1}}                                 -- 1
     </example>
+  </section>
+
+  <section id="joins">
+    <title>Joins</title>
+
+    <grammar>
+      <production name="combination"><nt>combiner</nt> <nt>concatenation</nt></production>
+      <production name="combiner"><t>join</t> | <t>times</t> | <t>intersect</t> | <t>compose</t></production>
+      <production name="braced-combination">( <t>join</t> | <t>times</t> | <t>intersect</t> ) <t>{</t> <nt>expression</nt> ( <t>,</t> <nt>expression</nt> )+ <t>,</t>? <t>}</t></production>
+    </grammar>
+
+    <p><code>join</code>, <code>times</code>, <code>intersect</code>, and <code>compose</code>
+    all join their operands' tuples on the attributes the operands share. The result has every
+    operand's attributes, and a tuple for each combination of the operands' tuples, one from each,
+    that agree on the attributes they share. An attribute that more than one operand has must
+    have the same type in each.</p>
+
+    <p>They differ in what they require of the operands' headings, so that a mistake about a
+    heading is an error rather than a different relation:</p>
+
+    <list>
+      <item><code>join</code> requires its operands to be connected by shared attributes: each
+      shares an attribute with another, directly or through others. So two relations that
+      share nothing, whose join would pair every tuple of one with every tuple of the other, are
+      an error.</item>
+      <item><code>times</code> requires its operands to share no attributes, and pairs every
+      tuple of one with every tuple of the other.</item>
+      <item><code>intersect</code> requires its operands to have the same attributes, and keeps
+      the tuples that are in all of them.</item>
+      <item><code>compose</code> requires its two operands to share at least one attribute, and
+      drops the attributes they share from the result.</item>
+    </list>
+
+    <p>The right operand of one written between two operands is everything up to the next
+    operation on relations, so <code>r join s project {a}</code> is <code>(r join s) project
+    {a}</code>. <code>join</code>, <code>times</code>, and <code>intersect</code> can also take
+    two or more operands in braces, as in <code>join{r, s, t}</code>: none depends on the order
+    of its operands or how they are grouped, so the braces show neither. <code>compose</code>
+    has no such form, since <code>(r compose s) compose t</code> and <code>r compose (s compose
+    t)</code> can differ. The operands are evaluated in the order they are written.</p>
+
+    <p>A Boolean shares no attributes, so it can be an operand of <code>times</code>, and of
+    <code>intersect</code> with other Booleans: <code>r times true</code> is <code>r</code>, and
+    <code>r times false</code> has no tuples.</p>
+
+    <example kind="expressions" given='const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Bo", pet: "cat"} }; const legs = Relation{ {pet: "cat", legs: 4}, {pet: "fish", legs: 0} };'>
+count{owned join legs}                                          -- 2: the fish has no owner
+count{owned compose legs}                                       -- 2: Ann and Bo, with 4 each
+count{owned times Relation{ {x: 1}, {x: 2} }}                   -- 4
+count{owned intersect Relation{ {name: "Bo", pet: "cat"} }}     -- 1
+count{join{legs, owned, Relation{ {name: "Ann", age: 30} }}}    -- 1
+true times false                                                -- false
+    </example>
+
+    <p><code>join</code>, <code>times</code>, <code>intersect</code>, and <code>compose</code>
+    are keywords between two operands only where an operand follows them, and
+    <code>join</code>, <code>times</code>, and <code>intersect</code> before braces only where
+    <code>{</code> follows them.</p>
   </section>
 
   <section id="grouping">
