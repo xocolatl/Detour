@@ -1266,6 +1266,73 @@ fn functions_are_values() {
 }
 
 #[test]
+fn unions_take_relations_with_the_same_attributes() {
+    // The unions keep their operands' heading, and `xor`, like `or`, joins the headings. Each
+    // of them gives its operands what the join around it gives it, as `or` does.
+    let src = in_program(
+        r#"const a = Relation{ {n: 1}, {n: 2} };
+           const b = Relation{ {n: 2}, {n: 3} };
+           const flags = Relation{ {f: true} };
+           const either = a union b;
+           const all = union{a, b, a};
+           const apart = a d_union Relation{ {n: 5} };
+           const odd = xunion{a, b, a};
+           const different = a xor b;
+           const kept = a and (a xor b);
+           const paired = a and (flags xor Relation{ {f: false} });
+           const neither = true xor false;"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        ("either =", "Relation {n: Integer}"),
+        ("all =", "Relation {n: Integer}"),
+        ("apart =", "Relation {n: Integer}"),
+        ("odd =", "Relation {n: Integer}"),
+        ("different =", "Relation {n: Integer}"),
+        ("kept =", "Relation {n: Integer}"),
+        ("paired =", "Relation {f: Boolean, n: Integer}"),
+        ("neither =", "Boolean"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    let src = in_program(
+        r#"const lopsided = Relation{ {n: 1} } union Relation{ {m: 1} };
+           const mixed = d_union{Relation{ {n: 1} }, Relation{ {n: "x"} }};
+           const number = Relation{ {n: 1} } xunion 3;
+           const loose = Relation{ {n: 1} } xor Relation{ {f: true} };"#,
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "`union` takes relations with the same attributes, but `m` isn't in every one",
+                "union"
+            ),
+            problem(
+                "`union` takes relations with the same attributes, but `n` isn't in every one",
+                "union"
+            ),
+            problem(
+                "`n` is `Integer` in one operand and `Text` in another",
+                "d_union"
+            ),
+            problem("`xunion` takes relations, but this is `Integer`", "3"),
+            problem(
+                "nothing gives `xor` its `n`, which not every operand has, so it may have \
+                 infinitely many tuples",
+                "Relation{ {n: 1} } xor Relation{ {f: true} }"
+            ),
+        ]
+    );
+}
+
+#[test]
 fn tclose_takes_two_attributes_of_one_type() {
     let src = in_program(
         r#"const parent = Relation{ {up: "Ann", down: "Bo"} };

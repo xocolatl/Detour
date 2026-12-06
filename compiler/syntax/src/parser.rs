@@ -89,6 +89,9 @@ const DECLARATION_STARTS: [&str; 6] = ["type", "function", "procedure", "program
 /// Words that start statements the parser doesn't handle yet.
 const UNSUPPORTED_STATEMENTS: [&str; 2] = ["transaction", "return"];
 
+/// The loosest operators but `implies`, which share their precedence: `or` and `xor`.
+const DISJUNCTIONS: &[BinaryOperator] = &[BinaryOperator::Or, BinaryOperator::Xor];
+
 /// Whether an attribute that a relational operator names can be given a new name with `as`.
 #[derive(Clone, Copy)]
 enum As {
@@ -906,7 +909,7 @@ impl<'s> Parser<'s> {
     /// | `=`, `<>`, `<`, `<=`, `>`, `>=`             | none          |
     /// | `not`                                       | right         |
     /// | `and`                                       | left          |
-    /// | `or`                                        | left          |
+    /// | `or`, `xor`                                 | left          |
     /// | `implies`                                   | none          |
     ///
     /// A comparison takes no other comparison as an operand without parentheses, since
@@ -920,11 +923,11 @@ impl<'s> Parser<'s> {
             return self.conditional();
         }
 
-        let left = self.logical(&[BinaryOperator::Or])?;
+        let left = self.logical(DISJUNCTIONS)?;
         let Some(operator) = self.binary_operator(&[BinaryOperator::Implies]) else {
             return Some(left);
         };
-        let right = self.logical(&[BinaryOperator::Or])?;
+        let right = self.logical(DISJUNCTIONS)?;
 
         if self.word_at(0) == Some("implies") {
             let span = self.here();
@@ -977,12 +980,15 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// The `or` operations, made of `and` operations, or the `and` operations, made of
-    /// negations: `operators` is `or` or `and`.
+    /// The `or` and `xor` operations, made of `and` operations, or the `and` operations, made of
+    /// negations: `operators` is [`DISJUNCTIONS`] or `and`.
     fn logical(&mut self, operators: &[BinaryOperator]) -> Option<Expression> {
-        let operand = |parser: &mut Self| match operators {
-            [BinaryOperator::Or] => parser.logical(&[BinaryOperator::And]),
-            _ => parser.negation(),
+        let operand = |parser: &mut Self| {
+            if operators == DISJUNCTIONS {
+                parser.logical(&[BinaryOperator::And])
+            } else {
+                parser.negation()
+            }
         };
 
         let mut left = operand(self)?;
@@ -1474,15 +1480,16 @@ impl<'s> Parser<'s> {
             TokenKind::Word if &self.src[span.clone()] == "Relation" && self.symbol_at(1, "{") => {
                 self.relation_literal()
             }
-            // `and` or `or` followed by `{` applies to the operands in the braces, and `||`
-            // followed by `[` to those in the brackets, at least two.
+            // `and`, `or`, or `xor` followed by `{` applies to the operands in the braces, and
+            // `||` followed by `[` to those in the brackets, at least two.
             TokenKind::Word
-                if self.symbol_at(1, "{") && matches!(&self.src[span.clone()], "and" | "or") =>
+                if self.symbol_at(1, "{")
+                    && matches!(&self.src[span.clone()], "and" | "or" | "xor") =>
             {
-                let operator = if &self.src[span.clone()] == "and" {
-                    BinaryOperator::And
-                } else {
-                    BinaryOperator::Or
+                let operator = match &self.src[span.clone()] {
+                    "and" => BinaryOperator::And,
+                    "or" => BinaryOperator::Or,
+                    _ => BinaryOperator::Xor,
                 };
                 self.nary(operator)
             }
@@ -1500,8 +1507,8 @@ impl<'s> Parser<'s> {
             TokenKind::Symbol if &self.src[span.clone()] == "||" && self.symbol_at(1, "[") => {
                 self.nary(BinaryOperator::Concatenate)
             }
-            // `join`, `times`, or `intersect` followed by `{` combines the operands in the braces,
-            // at least two.
+            // `join`, `times`, `intersect`, `union`, `d_union`, or `xunion` followed by `{`
+            // combines the operands in the braces, at least two.
             TokenKind::Word
                 if self.symbol_at(1, "{")
                     && Combiner::written(&self.src[span.clone()])
@@ -2877,6 +2884,29 @@ mod tests {
                 "1"
             )]
         );
+    }
+
+    #[test]
+    fn unions_and_xor() {
+        // The unions are in the relational chain, between two operands or in braces.
+        assert_eq!(
+            grouped("r union s project {a}"),
+            "((union r, s) project {a})"
+        );
+        assert_eq!(
+            grouped("r d_union s xunion t"),
+            "(xunion (d_union r, s), t)"
+        );
+        assert_eq!(grouped("union{r, s, t}"), "(union r, s, t)");
+        assert_eq!(grouped("d_union{r, s}"), "(d_union r, s)");
+        assert_eq!(grouped("xunion{r, s}"), "(xunion r, s)");
+
+        // `xor` has the precedence of `or`, and its own braces.
+        assert_eq!(grouped("a or b xor c and d"), "((a or b) xor (c and d))");
+        assert_eq!(grouped("xor{a, b, c}"), "(xor a, b, c)");
+
+        // Each is a keyword only where its operator can be.
+        assert_eq!(grouped("union + xor"), "(union + xor)");
     }
 
     #[test]

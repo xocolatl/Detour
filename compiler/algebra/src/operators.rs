@@ -61,12 +61,14 @@ pub enum Operator {
     Not,
     And,
     Or,
+    /// `xor`: `a xor b` is `a <> b`.
+    Xor,
     /// `implies`: `a implies b` is `not a or b`.
     Implies,
 }
 
 impl Operator {
-    pub const ALL: [Operator; 19] = [
+    pub const ALL: [Operator; 20] = [
         Operator::Equal,
         Operator::NotEqual,
         Operator::Less,
@@ -85,6 +87,7 @@ impl Operator {
         Operator::Not,
         Operator::And,
         Operator::Or,
+        Operator::Xor,
         Operator::Implies,
     ];
 
@@ -108,6 +111,7 @@ impl Operator {
             Operator::Not => "not",
             Operator::And => "and",
             Operator::Or => "or",
+            Operator::Xor => "xor",
             Operator::Implies => "implies",
         }
     }
@@ -134,6 +138,7 @@ impl Operator {
             Operator::Not => "not",
             Operator::And => "and",
             Operator::Or => "or",
+            Operator::Xor => "xor",
             Operator::Implies => "implies",
         }
     }
@@ -168,6 +173,7 @@ impl Operator {
             Operator::Concatenate => &["left", "right", "concatenate"],
             Operator::And => &["left", "right", "and"],
             Operator::Or => &["left", "right", "or"],
+            Operator::Xor => &["left", "right", "xor"],
             Operator::Implies => &["left", "right", "implies"],
         }
     }
@@ -207,7 +213,9 @@ impl Operator {
             Operator::Quotient => &[&[Approximate, Approximate, Approximate]],
             Operator::Concatenate => &[&[Text, Text, Text]],
             Operator::Not => &[&[Boolean, Boolean]],
-            Operator::And | Operator::Or | Operator::Implies => &[&[Boolean, Boolean, Boolean]],
+            Operator::And | Operator::Or | Operator::Xor | Operator::Implies => {
+                &[&[Boolean, Boolean, Boolean]]
+            }
         }
     }
 
@@ -235,9 +243,9 @@ impl Operator {
             | Operator::LessOrEqual
             | Operator::Greater
             | Operator::GreaterOrEqual => &[&[0, 1]],
-            // A sum, a difference, or a concatenation and either of its operands determine the
-            // other operand.
-            Operator::Add | Operator::Subtract | Operator::Concatenate => {
+            // A sum, a difference, a concatenation, or an exclusive or and either of its operands
+            // determine the other operand.
+            Operator::Add | Operator::Subtract | Operator::Concatenate | Operator::Xor => {
                 &[&[0, 1], &[0, 2], &[1, 2]]
             }
             // `0 * x`, `x div 2`, and `x mod 2` give the same result for many `x`, and so do
@@ -324,6 +332,8 @@ impl Operator {
             (Operator::Not, [_], [B(x)]) => Some(B(!x)),
             (Operator::And, [0, 1], [B(l), B(r)]) => Some(B(*l && *r)),
             (Operator::Or, [0, 1], [B(l), B(r)]) => Some(B(*l || *r)),
+            // Each of two Booleans and their exclusive or is the exclusive or of the other two.
+            (Operator::Xor, _, [B(x), B(y)]) => Some(B(x != y)),
             (Operator::Implies, [0, 1], [B(l), B(r)]) => Some(B(!l || *r)),
 
             _ => match self.evaluate_integers(key, known) {
@@ -377,6 +387,7 @@ impl Operator {
             (Operator::Not, [B(x), B(y)]) => x != y,
             (Operator::And, [B(l), B(r), B(result)]) => *result == (*l && *r),
             (Operator::Or, [B(l), B(r), B(result)]) => *result == (*l || *r),
+            (Operator::Xor, [B(l), B(r), B(result)]) => *result == (l != r),
             (Operator::Implies, [B(l), B(r), B(result)]) => *result == (!l || *r),
             _ => match self.contains_integers(values) {
                 Some(holds) => holds,

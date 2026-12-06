@@ -447,9 +447,10 @@ pub enum Expression {
     },
 }
 
-/// How an [`Expression::Combination`] combines its operands, which it does in every case by
-/// joining their tuples on the attributes they share. The operators differ in what they require
-/// of the operands' headings.
+/// How an [`Expression::Combination`] combines its operands: the joins by joining their tuples
+/// on the attributes they share, and the unions by keeping the tuples of operands with the same
+/// attributes. The operators differ in what they require of the operands' headings, and the
+/// unions in which tuples they keep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combiner {
     /// The operands are connected by shared attributes.
@@ -460,6 +461,14 @@ pub enum Combiner {
     Intersect,
     /// The two operands share at least one attribute, which the result doesn't keep.
     Compose,
+    /// Every tuple of each operand.
+    Union,
+    /// Every tuple of each operand, where no two operands have a tuple in common, as they must
+    /// not.
+    DisjointUnion,
+    /// The tuples that an odd number of the operands have, which for two is those that one has
+    /// and the other doesn't.
+    ExclusiveUnion,
 }
 
 impl Combiner {
@@ -470,6 +479,9 @@ impl Combiner {
             Combiner::Times => "times",
             Combiner::Intersect => "intersect",
             Combiner::Compose => "compose",
+            Combiner::Union => "union",
+            Combiner::DisjointUnion => "d_union",
+            Combiner::ExclusiveUnion => "xunion",
         }
     }
 
@@ -480,6 +492,9 @@ impl Combiner {
             Combiner::Times,
             Combiner::Intersect,
             Combiner::Compose,
+            Combiner::Union,
+            Combiner::DisjointUnion,
+            Combiner::ExclusiveUnion,
         ]
         .into_iter()
         .find(|combiner| combiner.keyword() == keyword)
@@ -490,6 +505,15 @@ impl Combiner {
     /// nor their order matters.
     pub fn has_braces(self) -> bool {
         self != Combiner::Compose
+    }
+
+    /// Whether the operator is one of the unions, which keep the tuples of operands with the
+    /// same attributes, rather than a join.
+    pub fn is_union(self) -> bool {
+        matches!(
+            self,
+            Combiner::Union | Combiner::DisjointUnion | Combiner::ExclusiveUnion
+        )
     }
 }
 
@@ -561,6 +585,7 @@ pub enum BinaryOperator {
     GreaterOrEqual,
     And,
     Or,
+    Xor,
     Implies,
 }
 
@@ -593,7 +618,7 @@ impl UnaryOperator {
 }
 
 impl BinaryOperator {
-    pub const ALL: [BinaryOperator; 16] = [
+    pub const ALL: [BinaryOperator; 17] = [
         BinaryOperator::Add,
         BinaryOperator::Subtract,
         BinaryOperator::Multiply,
@@ -609,6 +634,7 @@ impl BinaryOperator {
         BinaryOperator::GreaterOrEqual,
         BinaryOperator::And,
         BinaryOperator::Or,
+        BinaryOperator::Xor,
         BinaryOperator::Implies,
     ];
 
@@ -630,14 +656,15 @@ impl BinaryOperator {
             BinaryOperator::GreaterOrEqual => ">=",
             BinaryOperator::And => "and",
             BinaryOperator::Or => "or",
+            BinaryOperator::Xor => "xor",
             BinaryOperator::Implies => "implies",
         }
     }
 
     /// The function the operator calls, as the language's table of symbols gives it, with its
     /// operands as the parameters `left` and `right`. The names keep clear of the relational
-    /// operators, which is why `*` isn't `times` and `-` isn't `minus`. `and`, `or`, and
-    /// `implies` call none: they are the language's own operators on relations, which no
+    /// operators, which is why `*` isn't `times` and `-` isn't `minus`. `and`, `or`, `xor`,
+    /// and `implies` call none: they are the language's own operators on relations, which no
     /// single function heading could declare.
     pub fn function(self) -> Option<&'static str> {
         match self {
@@ -654,16 +681,20 @@ impl BinaryOperator {
             BinaryOperator::LessOrEqual => Some("less_or_equal"),
             BinaryOperator::Greater => Some("greater"),
             BinaryOperator::GreaterOrEqual => Some("greater_or_equal"),
-            BinaryOperator::And | BinaryOperator::Or | BinaryOperator::Implies => None,
+            BinaryOperator::And
+            | BinaryOperator::Or
+            | BinaryOperator::Xor
+            | BinaryOperator::Implies => None,
         }
     }
 
     /// The lists of operands the operator takes.
     pub fn list_form(self) -> ListForm {
         match self {
-            BinaryOperator::And | BinaryOperator::Or | BinaryOperator::Concatenate => {
-                ListForm::Folded
-            }
+            BinaryOperator::And
+            | BinaryOperator::Or
+            | BinaryOperator::Xor
+            | BinaryOperator::Concatenate => ListForm::Folded,
             BinaryOperator::Add | BinaryOperator::Multiply => {
                 ListForm::Exact(&["Integer", "Approximate"])
             }
@@ -682,6 +713,7 @@ impl BinaryOperator {
                 | BinaryOperator::NotEqual
                 | BinaryOperator::And
                 | BinaryOperator::Or
+                | BinaryOperator::Xor
         )
     }
 }

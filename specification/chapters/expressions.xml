@@ -9,7 +9,7 @@
     <production name="expression"><nt>conditional</nt> | <nt>implication</nt></production>
     <production name="conditional"><t>if</t> <nt>expression</nt> <t>then</t> <nt>expression</nt> <t>else</t> <nt>expression</nt></production>
     <production name="implication"><nt>disjunction</nt> ( <t>implies</t> <nt>disjunction</nt> )?</production>
-    <production name="disjunction"><nt>conjunction</nt> ( <t>or</t> <nt>conjunction</nt> )*</production>
+    <production name="disjunction"><nt>conjunction</nt> ( ( <t>or</t> | <t>xor</t> ) <nt>conjunction</nt> )*</production>
     <production name="conjunction"><nt>negation</nt> ( <t>and</t> <nt>negation</nt> )*</production>
     <production name="negation"><t>not</t> <nt>negation</nt> | <nt>comparison</nt></production>
     <production name="comparison"><nt>relational</nt> ( <nt>comparison-operator</nt> <nt>relational</nt> )?</production>
@@ -34,7 +34,7 @@
   <code>||</code>; then the operations on relations (see <ref to="projection"/>); then the
   comparisons; then
   <code>not</code>; then <code>and</code>; then
-  <code>or</code>; then <code>implies</code>. Binary operators of the same precedence group to
+  <code>or</code> and <code>xor</code>; then <code>implies</code>. Binary operators of the same precedence group to
   the left, except the comparisons and <code>implies</code>, which don't group at all: neither
   can be an operand of another of its kind without parentheses, so <code>a &lt; b &lt;
   c</code> and <code>a implies b implies c</code> are errors.</p>
@@ -66,7 +66,7 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
     <title>Operators and functions</title>
 
     <p>Each operator calls a function, except <code>not</code>, <code>and</code>,
-    <code>or</code>, and <code>implies</code>, which are the language's own. Which function each
+    <code>or</code>, <code>xor</code>, and <code>implies</code>, which are the language's own. Which function each
     operator calls is part of the language:</p>
 
     <table>
@@ -169,7 +169,7 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
     is <code>1.0000000000000002e16</code>.</p>
 
     <grammar>
-      <production name="braced-operation">( <t>and</t> | <t>or</t> | <t>+</t> | <t>*</t> ) <t>{</t> <nt>expression</nt> ( <t>,</t> <nt>expression</nt> )+ <t>,</t>? <t>}</t></production>
+      <production name="braced-operation">( <t>and</t> | <t>or</t> | <t>xor</t> | <t>+</t> | <t>*</t> ) <t>{</t> <nt>expression</nt> ( <t>,</t> <nt>expression</nt> )+ <t>,</t>? <t>}</t></production>
       <production name="bracketed-operation"><t>||</t> <t>[</t> <nt>expression</nt> ( <t>,</t> <nt>expression</nt> )+ <t>,</t>? <t>]</t></production>
     </grammar>
 
@@ -384,8 +384,8 @@ count{true} + count{false}                                        -- 1
     <code>rename</code> name at least one, since with none they would change nothing.</p>
 
     <example kind="expressions" given='const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Ann", pet: "dog"}, {name: "Bo", pet: "cat"} };'>
-count{owned project {name}}                        -- 2: Ann and Bo
-count{owned project {pet as kind}}                 -- 2: cats and dogs
+count{owned project {name}}                        -- 2, Ann and Bo
+count{owned project {pet as kind}}                 -- 2, cats and dogs
 count{owned remove {pet}}                          -- 2, as owned project {name}
 count{owned rename {name as pet, pet as name}}     -- 3
 owned project {}                                   -- true
@@ -433,9 +433,9 @@ Relation {name: Text} {} project {}                -- false
 
     <example kind="expressions" given='const owned = Relation{ {name: "Ann", legs: 4}, {name: "Bo", legs: 2} };'>
 count{owned extend {arms := legs - 2}}                      -- 2
-count{owned extend {twice := legs * 2} project {twice}}     -- 2: 8 and 4
-count{owned replace {legs := legs div 4} project {legs}}    -- 2: 1 and 0
-count{owned replace {legs := "some"} project {legs}}        -- 1: one Text, "some"
+count{owned extend {twice := legs * 2} project {twice}}     -- 2, 8 and 4
+count{owned replace {legs := legs div 4} project {legs}}    -- 2, 1 and 0
+count{owned replace {legs := "some"} project {legs}}        -- 1, one Text, "some"
 count{true extend {a := 1}}                                 -- 1
     </example>
   </section>
@@ -445,8 +445,8 @@ count{true extend {a := 1}}                                 -- 1
 
     <grammar>
       <production name="combination"><nt>combiner</nt> <nt>concatenation</nt></production>
-      <production name="combiner"><t>join</t> | <t>times</t> | <t>intersect</t> | <t>compose</t></production>
-      <production name="braced-combination">( <t>join</t> | <t>times</t> | <t>intersect</t> ) <t>{</t> <nt>expression</nt> ( <t>,</t> <nt>expression</nt> )+ <t>,</t>? <t>}</t></production>
+      <production name="combiner"><t>join</t> | <t>times</t> | <t>intersect</t> | <t>compose</t> | <nt>uniter</nt></production>
+      <production name="braced-combination">( <t>join</t> | <t>times</t> | <t>intersect</t> | <nt>uniter</nt> ) <t>{</t> <nt>expression</nt> ( <t>,</t> <nt>expression</nt> )+ <t>,</t>? <t>}</t></production>
     </grammar>
 
     <p><code>join</code>, <code>times</code>, <code>intersect</code>, and <code>compose</code>
@@ -479,16 +479,17 @@ count{true extend {a := 1}}                                 -- 1
     of its operands or how they are grouped, so the braces show neither. <code>compose</code>
     has no such form, since <code>(r compose s) compose t</code> and <code>r compose (s compose
     t)</code> can differ. The operands are evaluated in the order they are written, but for
-    functions used as values, <code>not</code>, and <code>or</code>, which wait for what the
-    other operands give them (see <ref to="infinite-relations"/>).</p>
+    functions used as values, <code>not</code>, <code>or</code>, <code>xor</code>, and the
+    unions, which wait for what the other operands give them (see
+    <ref to="infinite-relations"/>).</p>
 
     <p>A Boolean shares no attributes, so it can be an operand of <code>times</code>, and of
     <code>intersect</code> with other Booleans: <code>r times true</code> is <code>r</code>, and
     <code>r times false</code> has no tuples.</p>
 
     <example kind="expressions" given='const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Bo", pet: "cat"} }; const legs = Relation{ {pet: "cat", legs: 4}, {pet: "fish", legs: 0} };'>
-count{owned join legs}                                          -- 2: the fish has no owner
-count{owned compose legs}                                       -- 2: Ann and Bo, with 4 each
+count{owned join legs}                                          -- 2, the fish has no owner
+count{owned compose legs}                                       -- 2, Ann and Bo, with 4 each
 count{owned times Relation{ {x: 1}, {x: 2} }}                   -- 4
 count{owned intersect Relation{ {name: "Bo", pet: "cat"} }}     -- 1
 count{join{legs, owned, Relation{ {name: "Ann", age: 30} }}}    -- 1
@@ -499,6 +500,49 @@ true times false                                                -- false
     are keywords between two operands only where an operand follows them, and
     <code>join</code>, <code>times</code>, and <code>intersect</code> before braces only where
     <code>{</code> follows them.</p>
+  </section>
+
+  <section id="unions">
+    <title>Unions</title>
+
+    <grammar>
+      <production name="uniter"><t>union</t> | <t>d_union</t> | <t>xunion</t></production>
+    </grammar>
+
+    <p><code>union</code>, <code>d_union</code>, and <code>xunion</code> keep tuples of their
+    operands, which must have the same attributes, of the same types, and their result has
+    those attributes too. They are <code>or</code> and <code>xor</code> where the operands'
+    headings are alike, so that a mistake about a heading is an error rather than a relation
+    with infinitely many tuples (see <ref to="boolean-operations"/>).</p>
+
+    <list>
+      <item><code>r union s</code> has every tuple of either operand.</item>
+      <item><code>r d_union s</code> is the same, where no tuple is in both operands, and it is
+      an error that ends the program if one is.</item>
+      <item><code>r xunion s</code> has the tuples that are in one operand but not the
+      other.</item>
+    </list>
+
+    <p>Like the joins, each is written between two operands, in the relational chain (see
+    <ref to="joins"/>), or in braces with two or more operands: none depends on the order of
+    its operands or how they are grouped. <code>union{r, s, t}</code> has every tuple of any
+    operand, <code>d_union{r, s, t}</code> the same where no two operands have a tuple in
+    common, and <code>xunion{r, s, t}</code> the tuples that an odd number of the operands
+    have. Each is a keyword only where an operand follows it, or before braces where
+    <code>{</code> follows it.</p>
+
+    <example kind="expressions" given='const a = Relation{ {n: 1}, {n: 2} }; const b = Relation{ {n: 2}, {n: 3} }; const c = Relation{ {n: 3}, {n: 4} };'>
+count{a union b}              -- 3
+count{a d_union c}            -- 4
+count{a xunion b}             -- 2, 1 and 3
+count{xunion{a, b, c}}        -- 2, 1 and 4
+    </example>
+
+    <example kind="statements" valid="no">
+const both = Relation{ {n: 1} } union Relation{ {m: 1} };
+    </example>
+
+    <p>The operands of a <code>union</code> must have the same attributes.</p>
   </section>
 
   <section id="restrictions">
@@ -531,8 +575,8 @@ true times false                                                -- false
     attributes, none, so <code>minus</code> and <code>i_minus</code> take them.</p>
 
     <example kind="expressions" given='const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Bo", pet: "dog"}, {name: "Cy", pet: "fish"} }; const legs = Relation{ {pet: "cat", legs: 4}, {pet: "dog", legs: 4} };'>
-count{owned matching legs}                                   -- 2: Ann's cat and Bo's dog
-count{owned not matching legs}                               -- 1: Cy's fish
+count{owned matching legs}                                   -- 2, Ann's cat and Bo's dog
+count{owned not matching legs}                               -- 1, Cy's fish
 count{owned minus Relation{ {name: "Bo", pet: "dog"} }}      -- 2
 count{owned i_minus Relation{ {name: "Bo", pet: "dog"} }}    -- 2
 true minus false                                             -- true
@@ -573,10 +617,10 @@ true minus false                                             -- true
     back the relation that was grouped.</p>
 
     <example kind="expressions" given='const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Ann", pet: "dog"}, {name: "Bo", pet: "cat"} };'>
-count{owned group {pet} as pets}                   -- 2: Ann's pets, and Bo's
+count{owned group {pet} as pets}                   -- 2, Ann's pets, and Bo's
 count{owned group {pet} as pets ungroup pets}      -- 3, as owned
 count{owned group {name, pet} as everything}       -- 1
-count{owned group {name} as name}                  -- 2: the cat's owners, and the dog's
+count{owned group {name} as name}                  -- 2, the cat's owners, and the dog's
     </example>
   </section>
 
@@ -602,8 +646,8 @@ count{owned group {name} as name}                  -- 2: the cat's owners, and t
 
     <example kind="expressions" given='const parent = Relation{ {up: "Ann", down: "Bo"}, {up: "Bo", down: "Cy"}, {up: "Cy", down: "Di"} };'>
 count{parent tclose}                                   -- 6
-count{parent tclose join Relation{ {up: "Ann"} }}      -- 3: Ann's descendants
-count{parent join Relation{ {up: "Ann"} } tclose}      -- 1: Ann's children only
+count{parent tclose join Relation{ {up: "Ann"} }}      -- 3, Ann's descendants
+count{parent join Relation{ {up: "Ann"} } tclose}      -- 1, Ann's children only
     </example>
   </section>
 
@@ -723,17 +767,20 @@ count{parent join Relation{ {up: "Ann"} } tclose}      -- 1: Ann's children only
 "a" &lt; "ab"         -- true
 true = false       -- false
 false or 1 &lt; 2    -- true
+true xor 1 &lt; 2    -- false
     </example>
 
     <p><code>implies</code> takes Booleans and produces a Boolean, and so do <code>not</code>,
     <code>and</code>, and <code>or</code> when they take Booleans: <code>not a</code> is
     <code>true</code> when <var>a</var> is <code>false</code>; <code>a and b</code> is
     <code>true</code> when both are; <code>a or b</code> is <code>true</code> when either is;
-    and <code>a implies b</code>, which is <code>not a or b</code>, is <code>true</code> unless
+    <code>a xor b</code> is <code>true</code> when one is and the other isn't; and <code>a
+    implies b</code>, which is <code>not a or b</code>, is <code>true</code> unless
     <var>a</var> is <code>true</code> and <var>b</var> is <code>false</code>.
     <code>and</code> and <code>implies</code> evaluate their right operand only when their left
     one is <code>true</code>, and <code>or</code> only when its left one is
-    <code>false</code>, so the right operand's errors happen only if its value is needed.</p>
+    <code>false</code>, so the right operand's errors happen only if its value is needed.
+    <code>xor</code> always needs both.</p>
 
     <p><code>and</code> takes any relations, not just Booleans: it is the join of its operands
     (see <ref to="joins"/>) with no requirement of their headings but that the attributes they
@@ -744,19 +791,22 @@ false or 1 &lt; 2    -- true
     what in the left operand waits for what the right one gives it (see
     <ref to="infinite-relations"/>).</p>
 
-    <p><code>or</code> and <code>not</code> take any relations too. <code>r or s</code> is
-    ◄OR►: its heading has the attributes of both operands, which must give those they share the
-    same types, and it has every tuple of that heading that agrees with a tuple of
-    <var>r</var>, or with a tuple of <var>s</var>, on the attributes that operand has. So it is
-    the union of operands with the same attributes, and where an operand lacks an attribute,
-    each of its tuples goes with every value of that attribute's type. <code>not r</code> is
-    ◄NOT►: it has every tuple of <var>r</var>'s heading that <var>r</var> doesn't have. Either
-    can have infinitely many tuples, so where they can be used depends on what the join around
-    them gives them (see <ref to="infinite-relations"/>). Between relations with attributes,
-    <code>or</code> evaluates both operands, since neither can decide the result alone.</p>
+    <p><code>or</code>, <code>xor</code>, and <code>not</code> take any relations too.
+    <code>r or s</code> is ◄OR►: its heading has the attributes of both operands, which must
+    give those they share the same types, and it has every tuple of that heading that agrees
+    with a tuple of <var>r</var>, or with a tuple of <var>s</var>, on the attributes that
+    operand has. So it is the union of operands with the same attributes (see
+    <ref to="unions"/>), and where an operand lacks an attribute, each of its tuples goes with
+    every value of that attribute's type. <code>r xor s</code> is ◄XOR►, with the same
+    heading, and the tuples that agree with a tuple of one operand but with none of the other.
+    <code>not r</code> is ◄NOT►: it has every tuple of <var>r</var>'s heading that
+    <var>r</var> doesn't have. Each can have infinitely many tuples, so where they can be used
+    depends on what the join around them gives them (see <ref to="infinite-relations"/>).
+    Between relations with attributes, <code>or</code> evaluates both operands, since neither
+    can decide the result alone.</p>
 
     <example kind="expressions" given='const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Bo", pet: "dog"} };'>
-count{owned and Relation{ {pet: "cat", legs: 4} }}   -- 1: Ann's cat
+count{owned and Relation{ {pet: "cat", legs: 4} }}   -- 1, Ann's cat
 count{owned and Relation{ {x: 1}, {x: 2} }}          -- 4
 count{owned and 1 &lt; 2}                              -- 2
 count{owned and 2 &lt; 1}                              -- 0
@@ -764,8 +814,9 @@ count{owned and 2 &lt; 1}                              -- 0
 
     <example kind="expressions" given='const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Bo", pet: "dog"} };'>
 count{owned or Relation{ {name: "Cy", pet: "fish"} }}        -- 3
-count{owned and not Relation{ {name: "Ann", pet: "cat"} }}   -- 1: Bo's dog
-count{not Relation{ {flag: true} }}                          -- 1: {flag: false}
+count{owned and not Relation{ {name: "Ann", pet: "cat"} }}   -- 1, Bo's dog
+count{owned xor Relation{ {name: "Ann", pet: "cat"} }}       -- 1, Bo's dog
+count{not Relation{ {flag: true} }}                          -- 1, {flag: false}
     </example>
 
     <example kind="expressions" given="var n := 0;">
@@ -786,13 +837,14 @@ n &lt;> 0 implies 10 div n > 1 -- nor does this
     that it gives a result for (see <ref to="function-values"/>), <code>not r</code> one for
     each tuple of <var>r</var>'s heading that <var>r</var> doesn't have, and <code>r or
     s</code> one for each tuple of <var>r</var> with every value of each attribute only
-    <var>s</var> has, and the other way around (see <ref to="boolean-operations"/>). So each
+    <var>s</var> has, and the other way around (see <ref to="boolean-operations"/>), of which
+    <code>r xor s</code> keeps some. So each
     has finitely many tuples where the types of those attributes have finitely many values
     (see <ref to="built-in-types"/>), and may have infinitely many otherwise. Each therefore
     needs the join around it to give it the attributes whose types have infinitely many
     values: a function its parameters, <code>not r</code> the attributes of <var>r</var>, and
-    <code>r or s</code> the attributes that not every operand has. It is an error if nothing
-    gives one of them all it needs.</p>
+    <code>r or s</code> and <code>r xor s</code> the attributes that not every operand has.
+    It is an error if nothing gives one of them all it needs.</p>
 
     <p>What the join around an expression gives it is worked out as follows. The operands of
     <code>and</code>, <code>join</code>, <code>times</code>, and <code>intersect</code> nested
@@ -800,17 +852,19 @@ n &lt;> 0 implies 10 div n > 1 -- nor does this
     and each operand that has finitely many tuples gives the others its attributes, as does
     what the join itself is given. The operands of a <code>compose</code> are taken together on
     their own, since it drops the attributes they share, and nothing around it gives them
-    anything. Each operand of an <code>or</code> is given what the <code>or</code> is given,
-    as far as it has those attributes, and the operand of a <code>not</code> is given all its
-    attributes. A join has finitely many tuples when all its operands do, a <code>not</code>
-    when it is given all it needs, and an <code>or</code> when it is, and all its operands have
+    anything. Each operand of an <code>or</code>, an <code>xor</code>, or a union (see
+    <ref to="unions"/>) is given what it is given, as far as the operand has those attributes,
+    and the operand of a <code>not</code> is given all its attributes. A join has finitely many
+    tuples when all its operands do, a <code>not</code> when it is given all it needs, and an
+    <code>or</code>, an <code>xor</code>, or a union when it is, and all its operands have
     finitely many. Any other operation gives its operands nothing.</p>
 
     <p>The operands of a join are evaluated in order, and each of these is applied to the join
     of those before it as soon as they give it what it needs: a function is called for each of
     its tuples, <code>not r</code> keeps those of its tuples that <var>r</var>, evaluated with
     them, doesn't have, and <code>r or s</code> is the union of <var>r</var> and <var>s</var>,
-    each evaluated with them. An attribute that it needs, but whose type has finitely many
+    each evaluated with them, as <code>r xor s</code> and the unions are what they are of
+    their operands, each evaluated with them. An attribute that it needs, but whose type has finitely many
     values, ranges over every value of its type where nothing gives it, though there can be far
     too many to go through: an implementation may limit how many values an attribute goes
     through, and going through more is then a runtime error, as going through every

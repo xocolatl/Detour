@@ -244,6 +244,42 @@ pub fn or(relations: &[&Relation]) -> Relation {
     })
 }
 
+/// `r d_union s`, and its form in braces: the union of `relations`, at least two, which have
+/// the same attributes, where no two of them may have a tuple in common, and it is an error that
+/// ends the program if two do.
+pub fn d_union(relations: &[&Relation]) -> Relation {
+    let (first, rest) = relations.split_first().expect("a `d_union` with operands");
+    rest.iter().fold((*first).clone(), |union, next| {
+        let common = union
+            .and(next)
+            .expect("operands with the same attributes, of the same types");
+        if common.cardinality() > 0 {
+            fail("`d_union` can't take a tuple that more than one of its operands has");
+        }
+        union
+            .or(next)
+            .expect("operands with the same attributes, of the same types")
+    })
+}
+
+/// `r xor s`, `r xunion s`, and their forms in braces, where each operand has every attribute
+/// of the result, which the code generated for them makes sure of: the tuples that an odd number
+/// of `relations`, at least two, have.
+pub fn xor(relations: &[&Relation]) -> Relation {
+    let (first, rest) = relations.split_first().expect("an `xor` with operands");
+    rest.iter().fold((*first).clone(), |odd, next| {
+        let only_odd = odd
+            .and_not(next)
+            .expect("operands with the same attributes, of the same types");
+        let only_next = next
+            .and_not(&odd)
+            .expect("operands with the same attributes, of the same types");
+        only_odd
+            .or(&only_next)
+            .expect("operands with the same attributes, of the same types")
+    })
+}
+
 /// `left matching right`: the tuples of `left` that match a tuple of `right` on the attributes
 /// they share.
 pub fn matching(left: &Relation, right: &Relation) -> Relation {

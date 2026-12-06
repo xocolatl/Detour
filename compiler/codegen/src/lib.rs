@@ -1207,13 +1207,14 @@ impl<'c> Generator<'c> {
                 ..
             }
             | Expression::Binary {
-                operator: BinaryOperator::Or,
+                operator: BinaryOperator::Or | BinaryOperator::Xor,
                 ..
             }
             | Expression::Nary {
-                operator: BinaryOperator::Or,
+                operator: BinaryOperator::Or | BinaryOperator::Xor,
                 ..
             } if self.attributed(expression) => Shape::Waits,
+            Expression::Combination { operator, .. } if operator.is_union() => Shape::Waits,
             Expression::Binary {
                 operator: BinaryOperator::And,
                 left,
@@ -1281,34 +1282,14 @@ impl<'c> Generator<'c> {
         let has = |needs: Vec<String>, given: &BTreeSet<String>| {
             needs.iter().all(|attribute| given.contains(attribute))
         };
-        match (expression, self.shape(expression)) {
-            (
-                Expression::Binary {
-                    operator: BinaryOperator::Or,
-                    left,
-                    right,
-                    ..
-                },
-                Shape::Waits,
-            ) => {
-                has(self.checked.needs(&expression.span()), given)
-                    && self.evaluable(left, given)
-                    && self.evaluable(right, given)
-            }
-            (
-                Expression::Nary {
-                    operator: BinaryOperator::Or,
-                    operands,
-                    ..
-                },
-                Shape::Waits,
-            ) => {
+        match (branches(expression), self.shape(expression)) {
+            (Some((_, operands)), Shape::Waits) => {
                 has(self.checked.needs(&expression.span()), given)
                     && operands
                         .iter()
                         .all(|operand| self.evaluable(operand, given))
             }
-            (_, Shape::Waits) => has(self.checked.needs(&expression.span()), given),
+            (None, Shape::Waits) => has(self.checked.needs(&expression.span()), given),
             (_, Shape::And(..) | Shape::Joins(_)) => {
                 let mut leaves = Vec::new();
                 self.leaves(expression, &mut leaves);
@@ -1501,15 +1482,11 @@ impl<'c> Generator<'c> {
                 return Ok(plan);
             };
             let waiting = plan.waiting.remove(at);
-            plan = match waiting {
-                Expression::Name(name) => self.called(name, plan)?,
-                Expression::Unary { operand, .. } => self.negated(scope, operand, plan)?,
-                Expression::Binary { left, right, .. } => {
-                    self.disjoined(scope, waiting, &[&**left, &**right], plan)?
-                }
-                Expression::Nary { operands, .. } => {
-                    let operands: Vec<&Expression> = operands.iter().collect();
-                    self.disjoined(scope, waiting, &operands, plan)?
+            plan = match (waiting, branches(waiting)) {
+                (Expression::Name(name), _) => self.called(name, plan)?,
+                (Expression::Unary { operand, .. }, _) => self.negated(scope, operand, plan)?,
+                (_, Some((kept, operands))) => {
+                    self.disjoined(scope, waiting, kept, &operands, plan)?
                 }
                 _ => return internal("an operand waiting that can't"),
             };
@@ -1618,13 +1595,14 @@ impl<'c> Generator<'c> {
         })
     }
 
-    /// `plan` with the `or` of `operands`, `disjunction`, applied: the union of the operands,
-    /// each evaluated with its tuples, after going through every value of the type of each
-    /// attribute of the `or` that the operand lacks.
+    /// `plan` with `disjunction`, an `or`, an `xor`, or a union of `operands`, applied: the
+    /// tuples that `kept` keeps of the operands, each evaluated with `plan`'s tuples, after going
+    /// through every value of the type of each attribute of the result that the operand lacks.
     fn disjoined<'e>(
         &self,
         scope: &Scope,
         disjunction: &Expression,
+        kept: Kept,
         operands: &[&'e Expression],
         plan: Plan<'e>,
     ) -> Result<Plan<'e>, InternalError> {
@@ -1645,10 +1623,14 @@ impl<'c> Generator<'c> {
                     waiting: Vec::new(),
                 },
             )?;
-            let branch = finished(self.completed(branch, attributes_of(&ty))?)?;
-            branches.push(format!("&{branch}"));
+            branches.push(completely(self.completed(branch, attributes_of(&ty))?)?.reference());
         }
-        let union = format!("::detour_runtime::or(&[{}])", branches.join(", "));
+        let function = match kept {
+            Kept::Any => "or",
+            Kept::Disjoint => "d_union",
+            Kept::Odd => "xor",
+        };
+        let union = format!("::detour_runtime::{function}(&[{}])", branches.join(", "));
         let mut heading = plan.heading;
         heading.extend(attributes_of(&ty));
         Ok(Plan {
@@ -1787,11 +1769,11 @@ impl<'c> Generator<'c> {
                 ..
             }
             | Expression::Binary {
-                operator: BinaryOperator::Or,
+                operator: BinaryOperator::Or | BinaryOperator::Xor,
                 ..
             }
             | Expression::Nary {
-                operator: BinaryOperator::Or,
+                operator: BinaryOperator::Or | BinaryOperator::Xor,
                 ..
             } if self.attributed(operation) => return self.joined(scope, operation),
             Expression::Unary {
@@ -1810,15 +1792,16 @@ impl<'c> Generator<'c> {
                 return self.and(scope, operation, left, right);
             }
             Expression::Binary {
-                operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
+                operator:
+                    operator @ (BinaryOperator::And | BinaryOperator::Or | BinaryOperator::Xor),
                 left,
                 right,
                 ..
             } => {
-                let rust = if *operator == BinaryOperator::And {
-                    "&&"
-                } else {
-                    "||"
+                let rust = match operator {
+                    BinaryOperator::And => "&&",
+                    BinaryOperator::Or => "||",
+                    _ => "!=",
                 };
                 return Ok(format!(
                     "({} {rust} {})",
@@ -1842,7 +1825,8 @@ impl<'c> Generator<'c> {
             // `and` and `or` applied to a list of operands evaluate every one, since the list
             // has no order that would say which to skip. Rust's `&` and `|` on Booleans do.
             Expression::Nary {
-                operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
+                operator:
+                    operator @ (BinaryOperator::And | BinaryOperator::Or | BinaryOperator::Xor),
                 operands,
                 ..
             } => {
@@ -1865,10 +1849,10 @@ impl<'c> Generator<'c> {
                     ));
                 }
 
-                let rust = if *operator == BinaryOperator::And {
-                    " & "
-                } else {
-                    " | "
+                let rust = match operator {
+                    BinaryOperator::And => " & ",
+                    BinaryOperator::Or => " | ",
+                    _ => " ^ ",
                 };
                 let mut written = Vec::new();
                 for operand in operands {
@@ -2186,19 +2170,68 @@ struct Plan<'e> {
 
 /// The Rust for the relation `plan` has joined, where nothing is left waiting.
 fn finished(plan: Plan) -> Result<String, InternalError> {
+    Ok(completely(plan)?.owned())
+}
+
+/// The relation `plan` has joined, where nothing is left waiting.
+fn completely(plan: Plan) -> Result<Joined, InternalError> {
     if !plan.waiting.is_empty() {
         return internal("an operand that nothing gives what it needs");
     }
     match plan.joined {
-        Some(joined) => Ok(joined.owned()),
+        Some(joined) => Ok(joined),
         None => internal("a join with nothing in it"),
+    }
+}
+
+/// Which tuples an `or`, an `xor`, or a union keeps of its operands'.
+#[derive(Clone, Copy)]
+enum Kept {
+    /// Every one: `or` and `union`.
+    Any,
+    /// Every one, where no two operands have one in common, as they must not: `d_union`.
+    Disjoint,
+    /// Those that an odd number of the operands have: `xor` and `xunion`.
+    Odd,
+}
+
+/// What `expression` keeps of its operands, and the operands, if it is an `or`, an `xor`, or a
+/// union.
+fn branches(expression: &Expression) -> Option<(Kept, Vec<&Expression>)> {
+    let kept = |operator: BinaryOperator| match operator {
+        BinaryOperator::Xor => Kept::Odd,
+        _ => Kept::Any,
+    };
+    match expression {
+        Expression::Binary {
+            operator: operator @ (BinaryOperator::Or | BinaryOperator::Xor),
+            left,
+            right,
+            ..
+        } => Some((kept(*operator), vec![&**left, &**right])),
+        Expression::Nary {
+            operator: operator @ (BinaryOperator::Or | BinaryOperator::Xor),
+            operands,
+            ..
+        } => Some((kept(*operator), operands.iter().collect())),
+        Expression::Combination {
+            operator, operands, ..
+        } if operator.is_union() => {
+            let kept = match operator {
+                Combiner::DisjointUnion => Kept::Disjoint,
+                Combiner::ExclusiveUnion => Kept::Odd,
+                _ => Kept::Any,
+            };
+            Some((kept, operands.iter().collect()))
+        }
+        _ => None,
     }
 }
 
 /// What an expression is to the planning of joins (see [`Generator::joined`]).
 enum Shape<'e> {
-    /// A function used as a value, or `not` or `or` of relations with attributes, which waits
-    /// for what the join around it gives it.
+    /// A function used as a value, `not`, `or`, or `xor` of relations with attributes, or a
+    /// union, which waits for what the join around it gives it.
     Waits,
     /// `and` between two operands with attributes, which joins them.
     And(&'e Expression, &'e Expression),
@@ -2995,6 +3028,50 @@ mod program {
         contains(
             &rust,
             "let mut b: ::core::primitive::bool = (true && (!false));",
+        );
+    }
+
+    #[test]
+    fn unions_and_xor() {
+        // Each union is the runtime's, of its operands, and `xor` of relations with attributes
+        // is planned as `or` is.
+        let rust = generated(
+            "program {} [
+                 const a = Relation{ {n: 1} };
+                 const b = Relation{ {n: 2} };
+                 const either = a union b;
+                 const apart = d_union{a, b, a union b};
+                 const odd = a xunion b;
+                 const kept = a and (a xor b);
+             ];",
+        );
+        contains(
+            &rust,
+            "let either: ::detour_runtime::Relation = ::detour_runtime::or(&[&a, &b]);",
+        );
+        contains(
+            &rust,
+            "::detour_runtime::d_union(&[&a, &b, &::detour_runtime::or(&[&a, &b])]);",
+        );
+        contains(
+            &rust,
+            "let odd: ::detour_runtime::Relation = ::detour_runtime::xor(&[&a, &b]);",
+        );
+        contains(
+            &rust,
+            "{ let __or = __left; ::detour_runtime::xor(&[&::detour_runtime::join(&[__or, &a]), \
+             &::detour_runtime::join(&[__or, &b])]) }",
+        );
+
+        // Between Booleans, `xor` is Rust's `!=`, or `^` for a list.
+        let rust = generated("program {} [ var b := true xor false; var c := xor{b, b, true}; ];");
+        contains(
+            &rust,
+            "let mut b: ::core::primitive::bool = (true != false);",
+        );
+        contains(
+            &rust,
+            "let mut c: ::core::primitive::bool = (b ^ b ^ true);",
         );
     }
 

@@ -193,9 +193,10 @@ fn whole(example: &Example) -> Program {
     }
 }
 
-/// The literal that the comment ending `line` starts with, if it does, as in `-- 7` or
-/// `-- "Hello", the greeting`: a literal, or a number with a minus sign, up to a comma or the
-/// comment's end. A comment that starts with anything else is prose, and isn't checked.
+/// The literal that the comment ending `line` starts with, if it does, as in `-- 7`,
+/// `-- "Hello", the greeting`, or `-- 2: Ann and Bo`: a literal, or a number with a minus sign,
+/// up to a comma, a colon, or the comment's end. A comment that starts with anything else is
+/// prose, and isn't checked.
 fn expected(line: &str) -> Option<String> {
     let comment = lex(line)
         .into_iter()
@@ -203,7 +204,9 @@ fn expected(line: &str) -> Option<String> {
     let text = line[comment.span].strip_prefix("--")?;
     let tokens: Vec<Token> = lex(text)
         .into_iter()
-        .take_while(|token| !(token.kind == TokenKind::Symbol && &text[token.span.clone()] == ","))
+        .take_while(|token| {
+            !(token.kind == TokenKind::Symbol && matches!(&text[token.span.clone()], "," | ":"))
+        })
         .collect();
 
     let literal = |token: &Token| match token.kind {

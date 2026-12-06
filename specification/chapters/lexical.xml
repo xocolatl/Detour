@@ -126,14 +126,15 @@ call writeln{"hi"};  -- It can follow code.
     it, and only there; anywhere else it is an ordinary name. In the grammar, keywords appear
     as terminals. The keywords so far are <code>and</code>, <code>as</code>, <code>break</code>,
     <code>call</code>, <code>compose</code>, <code>const</code>, <code>continue</code>,
-    <code>div</code>, <code>else</code>, <code>extend</code>, <code>function</code>,
+    <code>d_union</code>, <code>div</code>, <code>else</code>, <code>extend</code>, <code>function</code>,
     <code>group</code>, <code>i_minus</code>, <code>if</code>, <code>implies</code>,
     <code>intersect</code>, <code>join</code>, <code>loop</code>, <code>matching</code>,
     <code>minus</code>, <code>mod</code>, <code>not</code>, <code>or</code>, <code>out</code>,
     <code>procedure</code>, <code>program</code>, <code>project</code>, <code>Relation</code>,
     <code>remove</code>, <code>rename</code>, <code>replace</code>, <code>tclose</code>,
     <code>then</code>, <code>times</code>, <code>type</code>, <code>ungroup</code>,
-    <code>var</code>, and <code>while</code>.</p>
+    <code>union</code>, <code>var</code>, <code>while</code>, <code>xor</code>, and
+    <code>xunion</code>.</p>
 
     <p>The only exceptions are <code>true</code> and <code>false</code>, the Boolean literals
     (see <ref to="boolean-literals"/>), which are reserved everywhere, so that neither can be

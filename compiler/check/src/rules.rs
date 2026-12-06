@@ -25,8 +25,8 @@
 //! - a variable has a value before it is read, and an `out` parameter has one before its
 //!   procedure returns or the program ends;
 //! - `tclose` takes a relation with two attributes of the same type;
-//! - `and`, `or`, and `not` take relations, of any types, which give each attribute they share
-//!   one type;
+//! - `and`, `or`, `xor`, and `not` take relations, of any types, which give each attribute they
+//!   share one type, and the unions take relations with the same attributes;
 //! - every operator calls a function that is declared, a program's overloads of those
 //!   functions take a type the program declares, and every operand has a type its operator
 //!   takes;
@@ -1656,9 +1656,9 @@ fn combinations(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result
             expression: Integer, operator: Text, attribute: Text, start: Integer, end: Integer,
         } = agreeing where operator = "times" join c.shared;
 
-        const intersected: Relation {
+        const uneven: Relation {
             expression: Integer, operator: Text, attribute: Text, start: Integer, end: Integer,
-        } = agreeing where operator = "intersect" join c.uneven;
+        } = agreeing matching alike_operators{} join c.uneven;
     */
     let c = Combinations::new(f, &v.chain, &v.expression_types)?;
     let not_relations = c
@@ -1705,17 +1705,48 @@ fn combinations(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result
             row.text("attribute")
         )
     });
-    let intersected = agreeing
-        .and(&constant("operator", "intersect"))?
-        .and(&c.uneven)?;
-    report(found, &intersected, |row| {
+    let uneven = agreeing.and(&alike_operators()?)?.and(&c.uneven)?;
+    report(found, &uneven, |row| {
         format!(
-            "`intersect` takes relations with the same attributes, but `{}` isn't in every one",
+            "`{}` takes relations with the same attributes, but `{}` isn't in every one",
+            row.text("operator"),
             row.text("attribute")
         )
     });
 
     Ok(())
+}
+
+/// `{operator}`: the combinations of relations whose tuples are those of any of their operands,
+/// rather than of all, which finiteness takes alike (see [`Finiteness`]): `or`, `xor`, and the
+/// unions, `union`, `d_union`, and `xunion`.
+fn disjunctive_operators() -> Result<Relation, Error> {
+    /*
+        const disjunctive_operators: Relation {operator: Text} = Relation{
+            {operator: "or"}, {operator: "xor"}, {operator: "union"}, {operator: "d_union"},
+            {operator: "xunion"},
+        };
+    */
+    constant("operator", "or")
+        .or(&constant("operator", "xor"))?
+        .or(&constant("operator", "union"))?
+        .or(&constant("operator", "d_union"))?
+        .or(&constant("operator", "xunion"))
+}
+
+/// `{operator}`: the combinations of relations that take operands with the same attributes:
+/// `intersect`, and the unions, `union`, `d_union`, and `xunion`.
+fn alike_operators() -> Result<Relation, Error> {
+    /*
+        const alike_operators: Relation {operator: Text} = Relation{
+            {operator: "intersect"}, {operator: "union"}, {operator: "d_union"},
+            {operator: "xunion"},
+        };
+    */
+    constant("operator", "intersect")
+        .or(&constant("operator", "union"))?
+        .or(&constant("operator", "d_union"))?
+        .or(&constant("operator", "xunion"))
 }
 
 /// The restrictions of one relation by another take relations, which must give each attribute
@@ -1939,22 +1970,24 @@ fn function_values(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Res
 /// whose other operands have them as attributes and finitely many tuples. `r or s` has a tuple
 /// for each of `r`'s with every value of each attribute only `s` has, and the other way around,
 /// so it has finitely many where each operand does, and something gives it those attributes
-/// that not every operand has, where their types have infinitely many values.
+/// that not every operand has, where their types have infinitely many values. `r xor s` keeps
+/// some of those tuples, and the unions some of the tuples of operands with the same
+/// attributes, so they are taken as `or` is.
 ///
 /// What the join around an expression gives it is its context. `and`, `join`, `times`, and
 /// `intersect` are all the join of their operands, however they are grouped, so the operands of
 /// those nested in one another are taken together, as one group, and each operand that has
 /// finitely many tuples gives the group its attributes, as the group's context does. `compose`
 /// drops the attributes its operands share, so its operands are a group of their own, which
-/// nothing around it gives anything. The operands of an `or` have its context, as far as they
-/// have its attributes, and the operand of a `not` is given all its attributes, since `not`
+/// nothing around it gives anything. The operands of an `or`, an `xor`, or a union have its
+/// context, as far as they have its attributes, and the operand of a `not` is given all its attributes, since `not`
 /// keeps the tuples given it that its operand doesn't have. Anything else has finitely many
 /// tuples, and its own operands are given nothing.
 struct Finiteness {
-    /// `{expression, attribute}`: what each function used as a value, `not`, and `or` needs
-    /// given, of the attributes whose types have infinitely many values: a function its
-    /// parameters, a `not` its operand's attributes, and an `or` those that not every operand
-    /// has.
+    /// `{expression, attribute}`: what each function used as a value, `not`, `or`, `xor`, and
+    /// union needs given, of the attributes whose types have infinitely many values: a function
+    /// its parameters, a `not` its operand's attributes, and the others those that not every
+    /// operand has.
     needs: Relation,
     /// `{expression, attribute}`: those that nothing gives. Statements with a part whose type
     /// isn't known are left out, since what is given there isn't known either.
@@ -2011,13 +2044,14 @@ impl Finiteness {
             .and_not(&finite_types)?
             .project(&["expression", "attribute"])?;
 
-        // What each function, `not`, and `or` needs given.
+        // What each function, `not`, and `or` needs given, and each `xor` and union, which are
+        // taken as `or` is.
         /*
             const resolved: Relation {expression: Integer, routine: Integer, name: Text} =
                 v.function_values.resolved;
 
             const disjunctions: Relation {expression: Integer} =
-                f.combinations where operator = "or" project {expression};
+                f.combinations matching disjunctive_operators{} project {expression};
 
             const branches: Relation {expression: Integer, operand: Integer} =
                 f.combination_operands matching disjunctions;
@@ -2039,7 +2073,7 @@ impl Finiteness {
         let resolved = &v.function_values.resolved;
         let disjunctions = f
             .combinations
-            .and(&constant("operator", "or"))?
+            .and(&disjunctive_operators()?)?
             .project(&["expression"])?;
         let branches = f.combination_operands.and(&disjunctions)?;
         let headings = heads.project(&["expression", "attribute"])?;
@@ -2065,7 +2099,7 @@ impl Finiteness {
         // of those joins, and theirs in turn.
         /*
             const grouping: Relation {expression: Integer} =
-                f.combinations where operator <> "or" project {expression};
+                f.combinations not matching disjunctive_operators{} project {expression};
 
             const transparent: Relation {operand: Integer} =
                 grouping
@@ -2093,7 +2127,7 @@ impl Finiteness {
         */
         let grouping = f
             .combinations
-            .and_not(&constant("operator", "or"))?
+            .and_not(&disjunctive_operators()?)?
             .project(&["expression"])?;
         let transparent = grouping
             .and_not(
@@ -2330,8 +2364,7 @@ fn infinite_relations(
         const disjunctions: Relation {
             expression: Integer, attribute: Text, label: Text, start: Integer, end: Integer,
         } = finiteness.ungiven
-            matching (f.combinations where operator = "or")
-            times Relation{ {label: "or"} }
+            join (f.combinations matching disjunctive_operators{} rename {operator as label})
             join f.combination_spans;
     */
     let functions = finiteness
@@ -2351,15 +2384,19 @@ fn infinite_relations(
         .ungiven
         .and(
             &f.combinations
-                .and(&constant("operator", "or"))?
-                .project(&["expression"])?,
+                .and(&disjunctive_operators()?)?
+                .rename("operator", "label")?,
         )?
-        .and(&constant("label", "or"))?
         .and(&f.combination_spans)?;
 
-    // One problem for each, naming all it lacks.
-    let mut lacking: BTreeMap<(i64, i64, String), Vec<String>> = BTreeMap::new();
-    for violations in [&functions, &negations, &disjunctions] {
+    // One problem for each, naming all it lacks, and for an operator of several operands, that
+    // not every operand has it.
+    let mut lacking: BTreeMap<(i64, i64, String, bool), Vec<String>> = BTreeMap::new();
+    for (violations, several) in [
+        (&functions, false),
+        (&negations, false),
+        (&disjunctions, true),
+    ] {
         for tuple in violations.tuples() {
             let row = Row {
                 relation: violations,
@@ -2370,14 +2407,15 @@ fn infinite_relations(
                     row.integer("start"),
                     row.integer("end"),
                     row.text("label").to_owned(),
+                    several,
                 ))
                 .or_default()
                 .push(format!("`{}`", row.text("attribute")));
         }
     }
-    for ((start, end, label), mut attributes) in lacking {
+    for ((start, end, label, several), mut attributes) in lacking {
         attributes.sort();
-        let which = if label == "or" {
+        let which = if several {
             ", which not every operand has,"
         } else {
             ","
@@ -3023,7 +3061,7 @@ impl Combinations {
                     matching self.shared
                     project {expression},
                 f.combinations
-                    where operator = "intersect"
+                    matching alike_operators{}
                     matching self.uneven
                     project {expression},
             };
@@ -3041,7 +3079,11 @@ impl Combinations {
                 .or(&operator("compose")?)?
                 .and(&self.disconnected)?)?
             .or(&operator("times")?.and(&shared)?)?
-            .or(&operator("intersect")?.and(&uneven)?)
+            .or(&f
+                .combinations
+                .and(&alike_operators()?)?
+                .project(&["expression"])?
+                .and(&uneven)?)
     }
 }
 
@@ -4598,8 +4640,8 @@ impl Variables {
 /// only for its own types, so an overload it declares counts only if it takes a type the program
 /// declares; any other is one of the `orphans`. The operator the language has of its own,
 /// `implies`, comes from the engine (see `detour_algebra::operators`), with its signatures
-/// numbered from 0. `and`, `or`, and `not` are the language's own too, but take any relations,
-/// which their headings type.
+/// numbered from 0. `and`, `or`, `xor`, and `not` are the language's own too, but take any
+/// relations, which their headings type.
 struct Catalog {
     /// `{operator, arity, signature, role, type}`: the type of each operand role in each of
     /// each operator's signatures.
@@ -4781,14 +4823,19 @@ fn operand_roles() -> Result<Relation, Error> {
 
 /// The roles and results of the engine's operators that `symbols`, the table of symbols, doesn't
 /// name, which are the operators the language has of its own, as [`Catalog`] has them. `and`,
-/// `or`, and `not` are left out, since they are ◄AND►, ◄OR►, and ◄NOT► on any relations, which
-/// their headings type, as they do the other combinations of relations (see [`Combinations`]).
+/// `or`, `xor`, and `not` are left out, since they are ◄AND►, ◄OR►, ◄XOR►, and ◄NOT► on any
+/// relations, which their headings type, as they do the other combinations of relations (see
+/// [`Combinations`]).
 fn own_operators(symbols: &Relation) -> Result<(Relation, Relation), Error> {
     let mut roles: Vec<Vec<Value>> = Vec::new();
     let mut results: Vec<Vec<Value>> = Vec::new();
     for operator in Operator::ALL {
-        // `and`, `or`, and `not` take any relations, and are typed by their operands' headings.
-        if matches!(operator, Operator::And | Operator::Or | Operator::Not) {
+        // `and`, `or`, `xor`, and `not` take any relations, and are typed by their operands'
+        // headings.
+        if matches!(
+            operator,
+            Operator::And | Operator::Or | Operator::Xor | Operator::Not
+        ) {
             continue;
         }
         let symbol = Value::from(operator.symbol());
@@ -5318,9 +5365,12 @@ mod tests {
     fn implemented() -> Signatures {
         let mut signatures = Signatures::new();
         for operator in Operator::ALL {
-            // `and`, `or`, and `not` are typed by their operands' headings, as the other
+            // `and`, `or`, `xor`, and `not` are typed by their operands' headings, as the other
             // operations on relations are, rather than by signatures.
-            if matches!(operator, Operator::And | Operator::Or | Operator::Not) {
+            if matches!(
+                operator,
+                Operator::And | Operator::Or | Operator::Xor | Operator::Not
+            ) {
                 continue;
             }
             for signature in operator.signatures() {

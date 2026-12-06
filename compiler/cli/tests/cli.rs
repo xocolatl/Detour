@@ -544,6 +544,43 @@ program {var exit_code: Integer} [ exit_code := count{half}; ];
 }
 
 #[test]
+fn unions_and_xor() {
+    let file = program(
+        "unions.detour",
+        r#"program {var exit_code: Integer} [
+    const a = Relation{ {n: 1}, {n: 2} };
+    const b = Relation{ {n: 2}, {n: 3} };
+    const c = Relation{ {n: 3}, {n: 4} };
+    const flags = Relation{ {f: true} };
+    exit_code := count{a union b}                       -- 1, 2, and 3
+        + count{a d_union c} * 10                       -- 1, 2, 3, and 4
+        + count{xunion{a, b, c}} * 50                   -- 1 and 4
+        + count{a and (a xor b)}                        -- 1
+        + count{a and (flags xor Relation{ {f: false} })} * 10   -- each n with both flags
+        + (if true xor false and xor{true, true, true} then 50 else 0);
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(234), "{}", stderr(&output));
+
+    // `d_union`'s operands may not have a tuple in common.
+    let file = program(
+        "d-union.detour",
+        r#"program {var exit_code: Integer} [
+    exit_code := count{Relation{ {n: 1}, {n: 2} } d_union Relation{ {n: 2} }};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "error: `d_union` can't take a tuple that more than one of its operands has\n"
+    );
+}
+
+#[test]
 fn tclose_follows_chains_of_tuples() {
     let file = program(
         "tclose.detour",

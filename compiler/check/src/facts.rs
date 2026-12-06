@@ -252,9 +252,10 @@ pub(crate) struct Facts {
     /// there: its attributes can be named like variables.
     pub in_row: Relation,
     /// `{expression, operator}`: the combinations of relations, with their operators as
-    /// written: `"join"`, `"times"`, `"intersect"`, `"compose"`, `"and"`, which is ◄AND►
-    /// between any relations, Booleans among them, or `"or"`, which is ◄OR► between any
-    /// relations, both written between two operands or in braces.
+    /// written: the joins, `"join"`, `"times"`, `"intersect"`, and `"compose"`, the unions,
+    /// `"union"`, `"d_union"`, and `"xunion"`, and `"and"`, `"or"`, and `"xor"`, which are
+    /// ◄AND►, ◄OR►, and ◄XOR► between any relations, Booleans among them, written between two
+    /// operands or in braces.
     pub combinations: Relation,
     /// `{expression, operand}`: the operands of each combination, in no order, since none of the
     /// operators depends on one.
@@ -1262,7 +1263,8 @@ impl Rows {
                 self.restriction_spans.push(vec![id.into(), start, end]);
             }
             Expression::Nary {
-                operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
+                operator:
+                    operator @ (BinaryOperator::And | BinaryOperator::Or | BinaryOperator::Xor),
                 operands,
                 keyword,
                 ..
@@ -1316,7 +1318,8 @@ impl Rows {
                 self.operand(id, routine, statement, operand, "operand");
             }
             Expression::Binary {
-                operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
+                operator:
+                    operator @ (BinaryOperator::And | BinaryOperator::Or | BinaryOperator::Xor),
                 left,
                 right,
                 span: at,
