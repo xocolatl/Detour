@@ -963,6 +963,64 @@ fn combinations_of_relations_keep_their_heading_rules() {
 }
 
 #[test]
+fn associative_operators_take_lists_of_operands() {
+    let src = in_program(
+        r#"const all = and{true, 1 < 2, not false};
+           const any = or{false, false};
+           const text = ||["a", "b", "c"];"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        ("all =", "Boolean"),
+        ("any =", "Boolean"),
+        ("text =", "Text"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    assert_eq!(
+        problems(&in_program("const r = and{true, 1};")),
+        [problem("`and` doesn't take `Integer`", "1")]
+    );
+    assert_eq!(
+        problems(&in_program(r#"const r = ||["a", 1, "b"];"#)),
+        [problem("`||` doesn't take `Integer`", "1")]
+    );
+
+    // A program's own overload of the function an operator calls is one of its signatures, so
+    // the list's operands must all be of one type that some signature takes. (Programs can't
+    // define types yet, so `Word` is reported too.)
+    let src = format!(
+        "{PROGRAM}type Word;
+         function concatenate{{left: Word, right: Word}} -> Word [ left ];
+         procedure p{{w: Word}} [ const same = ||[w, w, w]; const r = ||[w, \"a\"]; ];"
+    );
+    let checked = check(&src);
+    assert_eq!(
+        found(check(&src), &src),
+        [
+            problem(
+                "`Word` has no definition; only the prelude declares built-in types",
+                "Word"
+            ),
+            problem(
+                "`||` takes operands of one type, but these are `Text` and `Word`",
+                "||"
+            ),
+        ]
+    );
+    assert_eq!(
+        checked.local_type(position(&src, "same =", 0)).as_deref(),
+        Some("Word")
+    );
+}
+
+#[test]
 fn only_the_prelude_takes_any_relation() {
     let src = format!("{PROGRAM}procedure p{{r: Relation}} [ ];");
     assert_eq!(

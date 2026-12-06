@@ -1322,24 +1322,7 @@ impl<'s> Parser<'s> {
     fn braced_combination(&mut self) -> Option<Expression> {
         let keyword = self.keyword();
         let operator = Combiner::written(&self.src[keyword.clone()]).expect("a combiner's keyword");
-        self.expect_symbol("{")?;
-        let mut operands: Vec<Expression> = Vec::new();
-        while !self.at_symbol("}") {
-            operands.push(self.expression()?);
-            if !self.eat_symbol(",") {
-                break;
-            }
-        }
-        let close = self.expect_symbol("}")?;
-        if operands.len() < 2 {
-            self.error(
-                keyword.clone(),
-                format!(
-                    "`{}` in braces needs at least two operands",
-                    operator.keyword()
-                ),
-            );
-        }
+        let (operands, close) = self.operand_list(operator.keyword(), "{", "}", &keyword)?;
 
         Some(Expression::Combination {
             operator,
@@ -1347,6 +1330,60 @@ impl<'s> Parser<'s> {
             keyword,
             operands,
         })
+    }
+
+    /// `and{a, b, c}` or `or{a, b, c}`, an operator that is associative and commutative, applied
+    /// to the operands in its braces, or `||[a, b, c]`, one that is only associative, applied to
+    /// the operands in its brackets.
+    fn nary(&mut self, operator: BinaryOperator) -> Option<Expression> {
+        let keyword = if operator.commutative() {
+            self.keyword()
+        } else {
+            self.bump()
+        };
+        let (open, close) = if operator.commutative() {
+            ("{", "}")
+        } else {
+            ("[", "]")
+        };
+        let (operands, end) = self.operand_list(operator.symbol(), open, close, &keyword)?;
+
+        Some(Expression::Nary {
+            operator,
+            span: keyword.start..end.end,
+            keyword,
+            operands,
+        })
+    }
+
+    /// The operands of `operator` between `open` and `close`, separated by commas, at least two.
+    /// `keyword` is where the operator is written, for the error when there are fewer. Returns
+    /// the operands and the span of `close`.
+    fn operand_list(
+        &mut self,
+        operator: &str,
+        open: &str,
+        close: &str,
+        keyword: &Span,
+    ) -> Option<(Vec<Expression>, Span)> {
+        self.expect_symbol(open)?;
+        let mut operands: Vec<Expression> = Vec::new();
+        while !self.at_symbol(close) {
+            operands.push(self.expression()?);
+            if !self.eat_symbol(",") {
+                break;
+            }
+        }
+        let end = self.expect_symbol(close)?;
+        if operands.len() < 2 {
+            let around = if open == "{" { "braces" } else { "brackets" };
+            self.error(
+                keyword.clone(),
+                format!("`{operator}` in {around} needs at least two operands"),
+            );
+        }
+
+        Some((operands, end))
     }
 
     /// A literal, a name, or an expression in parentheses.
@@ -1385,6 +1422,21 @@ impl<'s> Parser<'s> {
             // `Relation` followed by `{` starts a relation literal.
             TokenKind::Word if &self.src[span.clone()] == "Relation" && self.symbol_at(1, "{") => {
                 self.relation_literal()
+            }
+            // `and` or `or` followed by `{` applies to the operands in the braces, and `||`
+            // followed by `[` to those in the brackets, at least two.
+            TokenKind::Word
+                if self.symbol_at(1, "{") && matches!(&self.src[span.clone()], "and" | "or") =>
+            {
+                let operator = if &self.src[span.clone()] == "and" {
+                    BinaryOperator::And
+                } else {
+                    BinaryOperator::Or
+                };
+                self.nary(operator)
+            }
+            TokenKind::Symbol if &self.src[span.clone()] == "||" && self.symbol_at(1, "[") => {
+                self.nary(BinaryOperator::Concatenate)
             }
             // `join`, `times`, or `intersect` followed by `{` combines the operands in the braces,
             // at least two.
@@ -1997,6 +2049,12 @@ mod tests {
                 } => {
                     let operands: Vec<String> = operands.iter().map(show).collect();
                     format!("({} {})", operator.keyword(), operands.join(", "))
+                }
+                Expression::Nary {
+                    operator, operands, ..
+                } => {
+                    let operands: Vec<String> = operands.iter().map(show).collect();
+                    format!("({} {})", operator.symbol(), operands.join(", "))
                 }
                 Expression::Replace {
                     operand,
@@ -2875,6 +2933,28 @@ mod tests {
             [problem(
                 "`times` in braces needs at least two operands",
                 "times"
+            )]
+        );
+    }
+
+    #[test]
+    fn associative_operators_take_lists_of_operands() {
+        assert_eq!(
+            grouped("and{a, b or c, not d,} or ||[x, \"y\", z || w] = v"),
+            "((and a, (b or c), (not d)) or ((|| x, \"y\", (z || w)) = v))"
+        );
+        // Where no braces follow, the words are names or operators as before.
+        assert_eq!(grouped("a and b"), "(a and b)");
+
+        assert_eq!(
+            problems("procedure p{} [ x := or{a}; ];"),
+            [problem("`or` in braces needs at least two operands", "or")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := ||[]; ];"),
+            [problem(
+                "`||` in brackets needs at least two operands",
+                "||"
             )]
         );
     }

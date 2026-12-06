@@ -178,6 +178,26 @@ enum Written {
     Program(String),
 }
 
+/// A call of `function`, written as `written` says, with `passed` its arguments, already written
+/// in Rust, in the order its heading declares its parameters.
+fn call(
+    function: &Operator,
+    written: &Written,
+    passed: &[String],
+) -> Result<String, InternalError> {
+    Ok(match (written, passed) {
+        (Written::Program(name), _) => format!("self::{name}({})", passed.join(", ")),
+        (Written::Builtin(Builtin::Function(path)), _) => {
+            format!("{path}({})", passed.join(", "))
+        }
+        (Written::Builtin(Builtin::Infix(rust)), [left, right]) => {
+            format!("({left} {rust} {right})")
+        }
+        (Written::Builtin(Builtin::Operand), [operand]) => operand.clone(),
+        _ => return internal(format!("`{}` can't be written as it is", heading(function))),
+    })
+}
+
 /// How a built-in operator is written in Rust.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Builtin {
@@ -765,7 +785,10 @@ impl<'c> Generator<'c> {
             | Expression::Boolean { .. } => {
                 return literal(value);
             }
-            Expression::Unary { .. } | Expression::Binary { .. } | Expression::Call(_) => {
+            Expression::Unary { .. }
+            | Expression::Binary { .. }
+            | Expression::Call(_)
+            | Expression::Nary { .. } => {
                 return self.operation(scope, value);
             }
             Expression::Relation {
@@ -839,14 +862,18 @@ impl<'c> Generator<'c> {
             | Expression::Approximate { .. }
             | Expression::Text { .. }
             | Expression::Boolean { .. } => Ok(format!("&{}", literal(value)?)),
-            Expression::Unary { .. } | Expression::Binary { .. } | Expression::Call(_)
+            Expression::Unary { .. }
+            | Expression::Binary { .. }
+            | Expression::Call(_)
+            | Expression::Nary { .. }
                 if is_copy(ty) =>
             {
                 self.operation(scope, value)
             }
-            Expression::Unary { .. } | Expression::Binary { .. } | Expression::Call(_) => {
-                Ok(format!("&{}", self.operation(scope, value)?))
-            }
+            Expression::Unary { .. }
+            | Expression::Binary { .. }
+            | Expression::Call(_)
+            | Expression::Nary { .. } => Ok(format!("&{}", self.operation(scope, value)?)),
             Expression::Relation {
                 heading, tuples, ..
             } if is_copy(ty) => self.relation_literal(scope, heading.as_deref(), tuples),
@@ -1195,6 +1222,26 @@ impl<'c> Generator<'c> {
                 ));
             }
 
+            // `and` and `or` applied to a list of operands evaluate every one, since the list
+            // has no order that would say which to skip. Rust's `&` and `|` on Booleans do.
+            Expression::Nary {
+                operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
+                operands,
+                ..
+            } => {
+                let rust = if *operator == BinaryOperator::And {
+                    " & "
+                } else {
+                    " | "
+                };
+                let mut written = Vec::new();
+                for operand in operands {
+                    written.push(self.argument(scope, operand, "Boolean")?);
+                }
+                return Ok(format!("({})", written.join(rust)));
+            }
+            Expression::Nary { operands, .. } => return self.fold(scope, operation, operands),
+
             Expression::Unary { operand, .. } => vec![("operand", &**operand)],
             Expression::Binary { left, right, .. } => {
                 vec![("left", &**left), ("right", &**right)]
@@ -1213,6 +1260,54 @@ impl<'c> Generator<'c> {
             .map(|(written, (role, operand))| (written, role.to_owned(), operand))
             .collect();
         self.invoke(scope, &declaration, &arguments)
+    }
+
+    /// An associative operator applied to a list of operands, as a Rust expression whose value
+    /// is its result: the operands evaluated in order, into locals of their own, and then the
+    /// function the checker resolved the operator to applied to the first two, then to that
+    /// and the third, and so on. The operator's associativity makes that the same as any other
+    /// grouping.
+    fn fold(
+        &self,
+        scope: &Scope,
+        operation: &Expression,
+        operands: &[Expression],
+    ) -> Result<String, InternalError> {
+        let (Some(declaration), Some(ty)) = (
+            self.checked.function(&operation.span()),
+            self.checked.expression_type(&operation.span()),
+        ) else {
+            return internal("a list of operands that calls no function");
+        };
+        let (function, written) = self.callee(&declaration)?;
+
+        let mut lets = Vec::new();
+        for (i, operand) in operands.iter().enumerate() {
+            lets.push(format!(
+                "let __operand{i} = {};",
+                self.value(scope, operand, &ty)?
+            ));
+        }
+        let pass = |value: String| {
+            if is_copy(&ty) {
+                value
+            } else {
+                format!("&{value}")
+            }
+        };
+        let mut folded = "__operand0".to_owned();
+        for i in 1..operands.len() {
+            let mut passed = Vec::new();
+            for parameter in &function.parameters {
+                passed.push(match parameter.name.text.as_str() {
+                    "left" => pass(folded.clone()),
+                    _ => pass(format!("__operand{i}")),
+                });
+            }
+            folded = call(function, &written, &passed)?;
+        }
+
+        Ok(format!("{{ {} {folded} }}", lets.join(" ")))
     }
 
     /// The operator declared at `declaration`, and how a call of it is written.
@@ -1278,17 +1373,7 @@ impl<'c> Generator<'c> {
                 }
             })
             .collect();
-        let invocation = match (written, passed.as_slice()) {
-            (Written::Program(name), _) => format!("self::{name}({})", passed.join(", ")),
-            (Written::Builtin(Builtin::Function(path)), _) => {
-                format!("{path}({})", passed.join(", "))
-            }
-            (Written::Builtin(Builtin::Infix(rust)), [left, right]) => {
-                format!("({left} {rust} {right})")
-            }
-            (Written::Builtin(Builtin::Operand), [operand]) => operand.clone(),
-            _ => return internal(format!("`{}` can't be written as it is", heading(function))),
-        };
+        let invocation = call(function, &written, &passed)?;
         if in_order {
             return Ok(invocation);
         }

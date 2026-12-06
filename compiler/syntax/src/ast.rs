@@ -391,6 +391,16 @@ pub enum Expression {
         keyword: Span,
         span: Span,
     },
+    /// `and{a, b, c}`, `or{a, b, c}`, or `||[a, b, c]`: an associative operator applied to two
+    /// or more operands at once. An operator that is commutative too takes them in braces, since
+    /// neither their order nor their grouping matters, and one that isn't takes them in
+    /// brackets, since their order does. `keyword` is where the operator is written.
+    Nary {
+        operator: BinaryOperator,
+        operands: Vec<Expression>,
+        keyword: Span,
+        span: Span,
+    },
     /// `Relation{ {a: 1}, ... }`, the relation of the tuples written, whose heading is inferred
     /// from them, or `Relation {a: Integer} { ... }`, with its heading given, as an empty one
     /// needs.
@@ -587,6 +597,30 @@ impl BinaryOperator {
             BinaryOperator::And | BinaryOperator::Or | BinaryOperator::Implies => None,
         }
     }
+
+    /// Whether the operator's laws make it associative: grouping its operands another way
+    /// changes neither its result nor whether it has one. `+` and `*` aren't, since grouping can
+    /// decide whether an Integer sum overflows, and where Approximates are rounded.
+    pub fn associative(self) -> bool {
+        matches!(
+            self,
+            BinaryOperator::And | BinaryOperator::Or | BinaryOperator::Concatenate
+        )
+    }
+
+    /// Whether the operator's laws make it commutative: swapping its operands changes neither
+    /// its result nor whether it has one, once both are evaluated.
+    pub fn commutative(self) -> bool {
+        matches!(
+            self,
+            BinaryOperator::Add
+                | BinaryOperator::Multiply
+                | BinaryOperator::Equal
+                | BinaryOperator::NotEqual
+                | BinaryOperator::And
+                | BinaryOperator::Or
+        )
+    }
 }
 
 impl Expression {
@@ -608,7 +642,8 @@ impl Expression {
             | Expression::Rename { span, .. }
             | Expression::Extend { span, .. }
             | Expression::Replace { span, .. }
-            | Expression::Combination { span, .. } => span.clone(),
+            | Expression::Combination { span, .. }
+            | Expression::Nary { span, .. } => span.clone(),
             Expression::Name(name) => name.span.clone(),
         }
     }

@@ -256,6 +256,14 @@ pub(crate) struct Facts {
     pub combination_operands: Relation,
     /// `{expression, start, end}`: where each combination's operator is written.
     pub combination_spans: Relation,
+    /// `{expression, operator}`: the associative operators applied to lists of operands, as
+    /// written: `"and"`, `"or"`, or `"||"`.
+    pub nary: Relation,
+    /// `{expression, operand}`: the operands of each, in no order, since none of the rules
+    /// depends on one.
+    pub nary_operands: Relation,
+    /// `{expression, start, end}`: where each one's operator is written.
+    pub nary_spans: Relation,
     /// `{expression, name}`: the `group` expressions, and the name of the relation-valued
     /// attribute each gathers its attributes into.
     pub groupings: Relation,
@@ -527,6 +535,12 @@ impl Facts {
                 rows.combination_operands,
             )?,
             combination_spans: relation(&spans("expression"), rows.combination_spans)?,
+            nary: relation(&[("expression", Integer), ("operator", Text)], rows.nary)?,
+            nary_operands: relation(
+                &[("expression", Integer), ("operand", Integer)],
+                rows.nary_operands,
+            )?,
+            nary_spans: relation(&spans("expression"), rows.nary_spans)?,
             groupings: relation(&[("expression", Integer), ("name", Text)], rows.groupings)?,
             grouping_spans: relation(&spans("expression"), rows.grouping_spans)?,
         })
@@ -625,6 +639,9 @@ struct Rows {
     computed: Vec<Vec<Value>>,
     computed_spans: Vec<Vec<Value>>,
     in_row: Vec<Vec<Value>>,
+    nary: Vec<Vec<Value>>,
+    nary_operands: Vec<Vec<Value>>,
+    nary_spans: Vec<Vec<Value>>,
     combinations: Vec<Vec<Value>>,
     combination_operands: Vec<Vec<Value>>,
     combination_spans: Vec<Vec<Value>>,
@@ -1179,6 +1196,20 @@ impl Rows {
                     let operand = self.expression(routine, statement, operand);
                     self.combination_operands
                         .push(vec![id.into(), operand.into()]);
+                }
+            }
+            Expression::Nary {
+                operator,
+                operands,
+                keyword,
+                ..
+            } => {
+                self.nary.push(vec![id.into(), operator.symbol().into()]);
+                let [start, end] = span(keyword);
+                self.nary_spans.push(vec![id.into(), start, end]);
+                for operand in operands {
+                    let operand = self.expression(routine, statement, operand);
+                    self.nary_operands.push(vec![id.into(), operand.into()]);
                 }
             }
             Expression::Extend {

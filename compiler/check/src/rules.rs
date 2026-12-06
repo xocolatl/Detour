@@ -88,6 +88,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     program(f, &mut found)?;
     literals(f, &mut found)?;
     operations(f, &v, &catalog, &mut found)?;
+    nary_operations(f, &v, &catalog, &mut found)?;
     conditionals(f, &v, &mut found)?;
     scope(f, &v, &mut found)?;
     locals(f, &v, &mut found)?;
@@ -136,18 +137,37 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
         .project(&["start", "end", "type"])?;
 
     // The function each operation calls is the overload its operands fit, which is the routine
-    // its signature is numbered as. The language's own operators call none.
+    // its signature is numbered as, and the same goes for an operator applied to a list of
+    // operands, which calls it on each operand in turn. The language's own operators call none.
     /*
         const functions: Relation {start: Integer, end: Integer, file: Text, function: Integer} =
-            fitting{f, catalog, types: v.expression_types}
-            join f.operations
-            matching f.symbols
+            union{
+                fitting{f, catalog, types: v.expression_types}
+                    join f.operations
+                    matching f.symbols
+                    project {expression, signature},
+                nary_signatures{f, catalog, types: v.expression_types}
+                    matching (f.nary matching (f.symbols where arity = 2))
+                    project {expression, signature},
+            }
             join (f.declarations project {declaration as signature, file, start as function})
             join f.expression_spans
             project {start, end, file, function};
     */
     let functions = fitting(f, &catalog, &v.expression_types)?
         .and(&f.operations.and(&f.symbols)?.project(&["expression"])?)?
+        .project(&["expression", "signature"])?
+        .or(&nary_signatures(f, &catalog, &v.expression_types)?
+            .and(
+                &f.nary
+                    .and(
+                        &f.symbols
+                            .and(&constant("arity", 2))?
+                            .project(&["operator"])?,
+                    )?
+                    .project(&["expression"])?,
+            )?
+            .project(&["expression", "signature"])?)?
         .rename("signature", "declaration")?
         .and(&f.declarations.project(&["declaration", "file", "start"])?)?
         .rename("start", "function")?
@@ -3388,6 +3408,7 @@ impl Variables {
                         chain: chain{f, types: expression_types},
                         types: expression_types,
                     },
+                    nary_signatures{f, catalog, types: expression_types} project {expression, type},
                 };
 
                 -- The variables are those of the round that finds nothing more.
@@ -3451,6 +3472,8 @@ impl Variables {
                 .or(&projection_types(f, &chain)?)?
                 .or(&extension_types(f, &chain, &expression_types)?)?
                 .or(&combination_types(f, &chain, &expression_types)?)?
+                .or(&nary_signatures(f, catalog, &expression_types)?
+                    .project(&["expression", "type"])?)?
                 .or(&attribute_types(f, &chain, &bound)?)?;
 
             if more == values {
@@ -3786,6 +3809,162 @@ fn own_operators(symbols: &Relation) -> Result<(Relation, Relation), Error> {
         } = results not matching symbols;
     */
     Ok((roles.and_not(&named)?, results.and_not(&named)?))
+}
+
+/// `{operator, signature, type}`: the signatures of binary operators whose operands and result
+/// are all of one type, `type`. They are the ones an operator applied to a list of operands can
+/// be of, since each application's result is an operand of the next.
+fn closed_signatures(catalog: &Catalog) -> Result<Relation, Error> {
+    /*
+        const closed_signatures: Relation {operator: Text, signature: Integer, type: Text} =
+            join{
+                catalog.results where arity = 2 project {operator, signature, type},
+                catalog.roles
+                    where arity = 2 and role = "left"
+                    project {operator, signature, type},
+                catalog.roles
+                    where arity = 2 and role = "right"
+                    project {operator, signature, type},
+            };
+    */
+    let binary = constant("arity", 2);
+    let role = |name: &str| -> Result<Relation, Error> {
+        catalog
+            .roles
+            .and(&binary)?
+            .and(&constant("role", name))?
+            .project(&["operator", "signature", "type"])
+    };
+    catalog
+        .results
+        .and(&binary)?
+        .project(&["operator", "signature", "type"])?
+        .and(&role("left")?)?
+        .and(&role("right")?)
+}
+
+/// `{expression, signature, type}`: the signature that each associative operator applied to a
+/// list of operands is of, with its type, which is the result's: one of the operator's
+/// [`closed_signatures`], whose type every operand has, as `types` (`{expression, type}`) has
+/// them.
+fn nary_signatures(f: &Facts, catalog: &Catalog, types: &Relation) -> Result<Relation, Error> {
+    /*
+        const operand_types: Relation {expression: Integer, operator: Text, type: Text} =
+            join{f.nary, f.nary_operands, types rename {expression as operand}}
+            project {expression, operator, type};
+
+        const typed: Relation {expression: Integer} =
+            f.nary
+            not matching (f.nary_operands not matching (types project {expression as operand}))
+            project {expression};
+
+        const mixed: Relation {expression: Integer} =
+            operand_types
+            join (operand_types rename {type as other})
+            where type <> other
+            project {expression};
+
+        const nary_signatures: Relation {expression: Integer, signature: Integer, type: Text} =
+            operand_types
+            matching typed
+            not matching mixed
+            join closed_signatures{catalog}
+            project {expression, signature, type};
+    */
+    let operand_types = f
+        .nary
+        .and(&f.nary_operands)?
+        .and(&types.rename("expression", "operand")?)?
+        .project(&["expression", "operator", "type"])?;
+    let typed = f.nary.project(&["expression"])?.and_not(
+        &f.nary_operands
+            .and_not(
+                &types
+                    .project(&["expression"])?
+                    .rename("expression", "operand")?,
+            )?
+            .project(&["expression"])?,
+    )?;
+    let mixed = operand_types
+        .and(&operand_types.rename("type", "other")?)?
+        .and_relconst(&Relconst::not_equal("type", "other"))?
+        .project(&["expression"])?;
+    operand_types
+        .and(&typed)?
+        .and_not(&mixed)?
+        .and(&closed_signatures(catalog)?)?
+        .project(&["expression", "signature", "type"])
+}
+
+/// An associative operator applied to a list of operands takes operands of one type, which its
+/// signatures take as both their operands and their result.
+fn nary_operations(
+    f: &Facts,
+    v: &Variables,
+    catalog: &Catalog,
+    found: &mut Vec<Diagnostic>,
+) -> Result<(), Error> {
+    /*
+        const operand_types: Relation {
+            expression: Integer, operator: Text, operand: Integer, type: Text,
+        } = join{f.nary, f.nary_operands, v.expression_types rename {expression as operand}};
+
+        const taken: Relation {operator: Text, type: Text} =
+            closed_signatures{catalog} project {operator, type};
+
+        const untaken: Relation {
+            expression: Integer, operator: Text, operand: Integer, type: Text, start: Integer,
+            end: Integer,
+        } = operand_types
+            not matching taken
+            join (f.expression_spans rename {expression as operand});
+
+        const mixed: Relation {
+            expression: Integer, operator: Text, type: Text, other: Text, start: Integer,
+            end: Integer,
+        } = operand_types
+            matching taken
+            project {expression, operator, type}
+            join (operand_types matching taken project {expression, type as other})
+            where type < other
+            join f.nary_spans;
+    */
+    let operand_types = f
+        .nary
+        .and(&f.nary_operands)?
+        .and(&v.expression_types.rename("expression", "operand")?)?;
+    let taken = closed_signatures(catalog)?.project(&["operator", "type"])?;
+    let untaken = operand_types
+        .and_not(&taken)?
+        .and(&f.expression_spans.rename("expression", "operand")?)?;
+    report(found, &untaken, |row| {
+        format!(
+            "`{}` doesn't take `{}`",
+            row.text("operator"),
+            row.text("type")
+        )
+    });
+    let typed = operand_types
+        .and(&taken)?
+        .project(&["expression", "operator", "type"])?;
+    let mixed = typed
+        .and(
+            &typed
+                .project(&["expression", "type"])?
+                .rename("type", "other")?,
+        )?
+        .and_relconst(&Relconst::less("type", "other"))?
+        .and(&f.nary_spans)?;
+    report(found, &mixed, |row| {
+        format!(
+            "`{}` takes operands of one type, but these are `{}` and `{}`",
+            row.text("operator"),
+            row.text("type"),
+            row.text("other")
+        )
+    });
+
+    Ok(())
 }
 
 /// `{expression, signature}`: the signature each operation is of. An operator with one

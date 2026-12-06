@@ -684,6 +684,31 @@ program {var exit_code: Integer} [
     let output = detour(&["run", &file]);
     assert_eq!(output.status.code(), Some(141), "{}", stderr(&output));
 
+    // `and` and `or` apply to lists of operands, and `||` to an ordered list. Equal tuples are
+    // one, so a relation of the list's result and the Text it should be has one tuple.
+    let file = program(
+        "lists.detour",
+        r#"program {var exit_code: Integer} [
+    const joined = count{Relation{ {t: ||["a", "b", "c"]}, {t: "abc"} }};
+    exit_code := joined * 100
+        + (if and{true, 1 < 2, not false} then 10 else 0)
+        + (if or{false, false} then 0 else 1);
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(111), "{}", stderr(&output));
+
+    // Unlike `and` between two operands, `and` on a list evaluates every operand, whatever the
+    // others' values.
+    let file = program(
+        "list-errors.detour",
+        "program {} [ const b = and{false, 1 div 0 = 0}; ];\n",
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr(&output), "error: division by zero\n");
+
     // A tuple's values are evaluated in the order they are written, so when two of them fail,
     // the error is the first one's.
     let file = program(
