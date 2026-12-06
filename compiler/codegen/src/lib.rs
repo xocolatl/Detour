@@ -69,10 +69,11 @@ use std::fmt;
 
 use detour_check::{Checked, Declaration, Source};
 use detour_syntax::ast::{
-    Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Constant, Expression,
-    IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, Parameter, Program, Renaming,
-    Statement, TupleLiteral, TypeExpression, UnaryOperator,
+    Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Computed, Constant,
+    Expression, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, Parameter, Program,
+    Renaming, Statement, TupleLiteral, TypeExpression, UnaryOperator,
 };
+use detour_syntax::parser::parse_type;
 
 /// How each built-in operator the prelude declares is written in Rust, by its heading as
 /// [`heading`] writes it. The functions are the ones the operator symbols call.
@@ -774,7 +775,9 @@ impl<'c> Generator<'c> {
             | Expression::Ungroup { .. }
             | Expression::Project { .. }
             | Expression::Remove { .. }
-            | Expression::Rename { .. } => {
+            | Expression::Rename { .. }
+            | Expression::Extend { .. }
+            | Expression::Replace { .. } => {
                 return self.chained(scope, value);
             }
             Expression::If {
@@ -857,6 +860,8 @@ impl<'c> Generator<'c> {
             | Expression::Project { .. }
             | Expression::Remove { .. }
             | Expression::Rename { .. }
+            | Expression::Extend { .. }
+            | Expression::Replace { .. }
                 if is_copy(ty) =>
             {
                 self.chained(scope, value)
@@ -865,7 +870,9 @@ impl<'c> Generator<'c> {
             | Expression::Ungroup { .. }
             | Expression::Project { .. }
             | Expression::Remove { .. }
-            | Expression::Rename { .. } => Ok(format!("&{}", self.chained(scope, value)?)),
+            | Expression::Rename { .. }
+            | Expression::Extend { .. }
+            | Expression::Replace { .. } => Ok(format!("&{}", self.chained(scope, value)?)),
             Expression::If { .. } if is_copy(ty) => self.value(scope, value, ty),
             Expression::If {
                 condition,
@@ -911,7 +918,9 @@ impl<'c> Generator<'c> {
         | Expression::Ungroup { operand, .. }
         | Expression::Project { operand, .. }
         | Expression::Remove { operand, .. }
-        | Expression::Rename { operand, .. }) = operation
+        | Expression::Rename { operand, .. }
+        | Expression::Extend { operand, .. }
+        | Expression::Replace { operand, .. }) = operation
         else {
             return internal("an operation of the relational chain that isn't one");
         };
@@ -923,12 +932,20 @@ impl<'c> Generator<'c> {
         };
 
         // A Boolean is a relation with no attributes, so the only operations it can be the
-        // operand of are those that name none, and they leave it as it is.
-        if operand_type == "Boolean" {
-            return self.value(scope, operand, "Boolean");
-        }
-
-        let relation = self.argument(scope, operand, &operand_type)?;
+        // operand of are those that name none of its attributes. Those that name none at all
+        // leave it as it is, and `extend` takes it as the relation it is.
+        let extension = matches!(
+            operation,
+            Expression::Extend { .. } | Expression::Replace { .. }
+        );
+        let relation = match operand_type.as_str() {
+            "Boolean" if !extension => return self.value(scope, operand, "Boolean"),
+            "Boolean" => format!(
+                "&::detour_runtime::as_relation({})",
+                self.value(scope, operand, "Boolean")?
+            ),
+            _ => self.argument(scope, operand, &operand_type)?,
+        };
         let names = |names: &[Name]| -> String {
             let names: Vec<String> = names
                 .iter()
@@ -967,6 +984,12 @@ impl<'c> Generator<'c> {
                 "::detour_runtime::rename({relation}, &[{}])",
                 renamings(attributes)
             ),
+            Expression::Extend { attributes, .. } => {
+                self.extension(scope, "extend", &relation, &operand_type, attributes)?
+            }
+            Expression::Replace { attributes, .. } => {
+                self.extension(scope, "replace", &relation, &operand_type, attributes)?
+            }
             _ => return internal("an operation of the relational chain that isn't one"),
         };
 
@@ -976,6 +999,80 @@ impl<'c> Generator<'c> {
         } else {
             result
         })
+    }
+
+    /// An `extend` or a `replace`, as the call of `function` in the runtime, on `relation`, the
+    /// Rust for its operand, whose type is `operand_type`, with the values of `attributes`
+    /// computed for each tuple by a closure. The closure has the tuple's attributes in scope, as
+    /// a routine has its `const` parameters, and declares the temporaries its values need.
+    fn extension(
+        &self,
+        scope: &Scope,
+        function: &str,
+        relation: &str,
+        operand_type: &str,
+        attributes: &[Computed],
+    ) -> Result<String, InternalError> {
+        // The operand's attributes, which the values can name.
+        let reads: Vec<(String, String)> = match parse_type(operand_type) {
+            Some(TypeExpression::Relation {
+                heading: Some(heading),
+                ..
+            }) => heading
+                .iter()
+                .map(|attribute| (attribute.name.text.clone(), attribute.ty.text()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut row: Scope = scope.clone();
+        let mut bindings = Vec::new();
+        for (i, (name, ty)) in reads.iter().enumerate() {
+            let read = match ty.as_str() {
+                "Integer" => "integer",
+                "Text" => "text",
+                "Boolean" => "boolean",
+                "Approximate" => "approximate",
+                _ => "relation",
+            };
+            let deref = if is_copy(ty) { "*" } else { "" };
+            bindings.push(format!(
+                "let {} = {deref}::detour_runtime::attribute::{read}(&__tuple[__at[{i}]]);",
+                identifier(name)
+            ));
+            row.insert(name.as_str(), (Held::Shared, ty.clone()));
+        }
+
+        // The values, with the temporaries they need kept apart from the statement's.
+        let outer = self.pending.take();
+        let mut heading = Vec::new();
+        let mut values = Vec::new();
+        for computed in attributes {
+            let Some(ty) = self.checked.expression_type(&computed.value.span()) else {
+                return internal(format!("`{}` has no type", computed.attribute.text));
+            };
+            heading.push(format!(
+                "({:?}, {})",
+                computed.attribute.text,
+                engine_type(&ty)?
+            ));
+            values.push(format!(
+                "::detour_runtime::Value::from({})",
+                self.value(&row, &computed.value, &ty)?
+            ));
+        }
+        for temporary in self.pending.replace(outer) {
+            bindings.push(format!("let mut {temporary};"));
+        }
+
+        let names: Vec<String> = reads.iter().map(|(name, _)| format!("{name:?}")).collect();
+        Ok(format!(
+            "::detour_runtime::{function}({relation}, &[{}], &[{}], |__tuple, __at| {{ {} \
+             ::std::vec![{}] }})",
+            names.join(", "),
+            heading.join(", "),
+            bindings.join(" "),
+            values.join(", ")
+        ))
     }
 
     /// An operation or a call of a function, as a Rust expression whose value is its result.

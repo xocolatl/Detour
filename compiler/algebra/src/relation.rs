@@ -37,6 +37,27 @@ impl Attribute {
     }
 }
 
+/// Whether `values` has one value for each of `attributes`, of its type.
+pub(crate) fn fits(attributes: &[Attribute], values: &[Value]) -> Result<(), Error> {
+    if values.len() != attributes.len() {
+        return Err(Error::Arity {
+            expected: attributes.len(),
+            found: values.len(),
+        });
+    }
+    for (attribute, value) in attributes.iter().zip(values) {
+        if !value.is_of(&attribute.ty) {
+            return Err(Error::TypeMismatch {
+                attribute: attribute.name.clone(),
+                expected: attribute.ty.clone(),
+                found: value.ty(),
+            });
+        }
+    }
+
+    Ok(())
+}
+
 /// A relation value. See the module documentation for how it is represented.
 #[derive(Clone, Debug)]
 pub struct Relation {
@@ -63,23 +84,7 @@ impl Relation {
         let mut body = Vec::new();
         for tuple in tuples {
             let tuple = tuple.into();
-
-            if tuple.len() != layout.len() {
-                return Err(Error::Arity {
-                    expected: layout.len(),
-                    found: tuple.len(),
-                });
-            }
-            for (attr, value) in layout.iter().zip(&tuple) {
-                if !value.is_of(&attr.ty) {
-                    return Err(Error::TypeMismatch {
-                        attribute: attr.name.clone(),
-                        expected: attr.ty.clone(),
-                        found: value.ty(),
-                    });
-                }
-            }
-
+            fits(&layout, &tuple)?;
             body.push(tuple);
         }
 

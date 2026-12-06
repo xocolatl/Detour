@@ -33,10 +33,10 @@
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
-    Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Constant, Expression, File,
-    IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter, Program,
-    Renaming, Span, Statement, TupleAttribute, TupleLiteral, TypeDeclaration, TypeExpression,
-    UnaryOperator,
+    Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Computed, Constant,
+    Expression, File, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind,
+    Parameter, Program, Renaming, Span, Statement, TupleAttribute, TupleLiteral, TypeDeclaration,
+    TypeExpression, UnaryOperator,
 };
 
 /// What a block holds: a statement, or the value it ends with.
@@ -1086,8 +1086,7 @@ impl<'s> Parser<'s> {
     /// The operators of precedence `level` and tighter, each level grouping to the left.
     /// The relational chain: operators on relations, applied from left to right, each to
     /// everything before it. Each operator's word is a keyword only where what follows it can
-    /// continue the operator: `{` for `group`, `project`, `remove`, and `rename`, and a name for
-    /// `ungroup`.
+    /// continue the operator: a name for `ungroup`, and `{` for the others.
     fn relational(&mut self) -> Option<Expression> {
         let mut operand = self.binary(0)?;
         loop {
@@ -1145,9 +1144,62 @@ impl<'s> Parser<'s> {
                         attributes,
                     }
                 }
+                Some(word @ ("extend" | "replace")) if braces => {
+                    self.keyword();
+                    let verb = if word == "extend" {
+                        "extended"
+                    } else {
+                        "replaced"
+                    };
+                    let (attributes, close) = self.computed_list(verb)?;
+                    let span = start..close.end;
+                    let operand = Box::new(operand);
+                    if word == "extend" {
+                        Expression::Extend {
+                            operand,
+                            attributes,
+                            span,
+                        }
+                    } else {
+                        Expression::Replace {
+                            operand,
+                            attributes,
+                            span,
+                        }
+                    }
+                }
                 _ => return Some(operand),
             };
         }
+    }
+
+    /// The braces after `extend` or `replace`, and the attributes they give values, at least
+    /// one, each once. `verb` says what the operator does to them, for the error when one is
+    /// named twice. Returns the attributes, and the closing brace's span.
+    fn computed_list(&mut self, verb: &str) -> Option<(Vec<Computed>, Span)> {
+        self.expect_symbol("{")?;
+        let mut attributes: Vec<Computed> = Vec::new();
+        loop {
+            let attribute = self.name("an attribute name", Highlight::Parameter)?;
+            if attributes
+                .iter()
+                .any(|other| other.attribute.text == attribute.text)
+            {
+                self.error(
+                    attribute.span.clone(),
+                    format!("`{}` is {verb} more than once", attribute.text),
+                );
+            }
+            self.expect_symbol(":=")?;
+            let value = self.expression()?;
+            attributes.push(Computed { attribute, value });
+            if !self.eat_symbol(",") || self.at_symbol("}") {
+                break;
+            }
+        }
+        let close = self.expect_symbol("}")?;
+
+        Some((attributes, close))
     }
 
     /// The braces after a relational operator's keyword, and the attributes they name, each
@@ -1828,6 +1880,14 @@ mod tests {
             attributes.join(", ")
         }
 
+        fn computed(attributes: &[Computed]) -> String {
+            let attributes: Vec<String> = attributes
+                .iter()
+                .map(|a| format!("{} := {}", a.attribute.text, show(&a.value)))
+                .collect();
+            attributes.join(", ")
+        }
+
         fn show(expression: &Expression) -> String {
             match expression {
                 Expression::Integer { digits, .. } | Expression::Approximate { digits, .. } => {
@@ -1873,6 +1933,16 @@ mod tests {
                     attributes,
                     ..
                 } => format!("({} rename {{{}}})", show(operand), renamings(attributes)),
+                Expression::Extend {
+                    operand,
+                    attributes,
+                    ..
+                } => format!("({} extend {{{}}})", show(operand), computed(attributes)),
+                Expression::Replace {
+                    operand,
+                    attributes,
+                    ..
+                } => format!("({} replace {{{}}})", show(operand), computed(attributes)),
                 Expression::Relation { tuples, .. } => {
                     let tuples: Vec<String> = tuples
                         .iter()
@@ -2687,6 +2757,33 @@ mod tests {
         assert_eq!(
             problems("procedure p{} [ x := r rename {a}; ];"),
             [problem("expected `as`, found `}`", "}")]
+        );
+    }
+
+    #[test]
+    fn extend_and_replace_give_attributes_values() {
+        assert_eq!(
+            grouped("r extend {b := a + 1, c := if a > 0 then 1 else 2} replace {a := -a}"),
+            "((r extend {b := (a + 1), c := (if (a > 0) then 1 else 2)}) replace {a := (-a)})"
+        );
+        // A value is a whole expression, which can hold relational operations of its own.
+        assert_eq!(
+            grouped("r extend {n := count{s project {a}}} = t"),
+            "((r extend {n := count{(s project {a})}}) = t)"
+        );
+        assert_eq!(grouped("extend{a} + replace"), "(extend{a} + replace)");
+
+        assert_eq!(
+            problems("procedure p{} [ x := r extend {a := 1, a := 2}; ];"),
+            [problem("`a` is extended more than once", "a")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := r replace {}; ];"),
+            [problem("expected an attribute name, found `}`", "}")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := r extend {a = 1}; ];"),
+            [problem("expected `:=`, found `=`", "=")]
         );
     }
 

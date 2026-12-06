@@ -95,7 +95,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     definite_assignment(f, &v, &mut found)?;
     function_bodies(f, &v, &mut found)?;
     relation_literals(f, &v, &mut found)?;
-    chain(f, &v, &mut found)?;
+    relational_chain(f, &v, &mut found)?;
     let (calls, arguments) = calls(f, &v, &bindings, &mut found)?;
 
     // The stages after checking find local variables and expressions in the syntax trees by
@@ -754,11 +754,41 @@ fn conditionals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result
 fn scope(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     let message = |row: &Row| format!("there is no `{}` here", row.text("variable"));
 
+    // In a value that `extend` or `replace` computes, a name can also be an attribute of the
+    // tuple in scope there. It can't be both that and a variable, nor an attribute of two
+    // tuples in scope. Where an operand's attributes aren't known, because its type isn't,
+    // nothing is said about its names, since its own problem is reported.
     /*
+        const rows: Relation {
+            expression: Integer, operation: Integer, variable: Text, type: Text,
+        } = row_references{f, v.chain};
+
+        const unknown_rows: Relation {expression: Integer} =
+            f.in_row
+            not matching (v.chain.relations project {expression as operation})
+            project {expression};
+
         const unbound: Relation {
             expression: Integer, variable: Text, start: Integer, end: Integer,
         } = f.references
             not matching v.bound
+            not matching rows
+            not matching unknown_rows
+            join f.expression_spans;
+
+        const both: Relation {
+            expression: Integer, variable: Text, start: Integer, end: Integer,
+        } = rows
+            matching v.bound
+            project {expression, variable}
+            join f.expression_spans;
+
+        const twice: Relation {
+            expression: Integer, variable: Text, start: Integer, end: Integer,
+        } = rows
+            join (rows project {expression, operation as other})
+            where operation < other
+            project {expression, variable}
             join f.expression_spans;
 
         const unassignable: Relation {
@@ -768,11 +798,48 @@ fn scope(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Er
             not matching v.assigned
             join f.assignment_spans;
     */
+    let rows = row_references(f, &v.chain)?;
+    let unknown_rows = f
+        .in_row
+        .and_not(
+            &v.chain
+                .relations
+                .project(&["expression"])?
+                .rename("expression", "operation")?,
+        )?
+        .project(&["expression"])?;
     let unbound = f
         .references
         .and_not(&v.bound.project(&["expression"])?)?
+        .and_not(&rows.project(&["expression"])?)?
+        .and_not(&unknown_rows)?
         .and(&f.expression_spans)?;
     report(found, &unbound, message);
+    let both = rows
+        .and(&v.bound.project(&["expression"])?)?
+        .project(&["expression", "variable"])?
+        .and(&f.expression_spans)?;
+    report(found, &both, |row| {
+        format!(
+            "`{}` is both an attribute and a variable here",
+            row.text("variable")
+        )
+    });
+    let twice = rows
+        .and(
+            &rows
+                .project(&["expression", "operation"])?
+                .rename("operation", "other")?,
+        )?
+        .and_relconst(&Relconst::less("operation", "other"))?
+        .project(&["expression", "variable"])?
+        .and(&f.expression_spans)?;
+    report(found, &twice, |row| {
+        format!(
+            "`{}` is an attribute of more than one relation here",
+            row.text("variable")
+        )
+    });
 
     let unassignable = f
         .assignments
@@ -1330,11 +1397,12 @@ fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> R
 /// The operations of the relational chain take relations, and the attributes they name must be
 /// their operand's. `group` gathers attributes into one that it doesn't keep, and `ungroup`
 /// spreads out an attribute whose values are relations with attributes, none of which it keeps.
-/// The result of `project` or `rename` can't have two attributes of one name.
-fn chain(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    let chain = Chain::new(f, &v.expression_types)?;
+/// The result of `project` or `rename` can't have two attributes of one name, and `extend` adds
+/// only attributes its operand doesn't have.
+fn relational_chain(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    let chain = &v.chain;
     /*
-        const chain: Chain = chain{f, types: v.expression_types};
+        const chain: Chain = v.chain;
 
         const not_relations: Relation {
             expression: Integer, operand: Integer, operator: Text, type: Text, start: Integer,
@@ -1474,13 +1542,33 @@ fn chain(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Er
         const twice: Relation {expression: Integer, becomes: Text, start: Integer, end: Integer} =
             f.renaming_spans matching projections{f, chain}.clashes;
     */
-    let twice = f
-        .renaming_spans
-        .and(&Projections::new(f, &chain)?.clashes)?;
+    let twice = f.renaming_spans.and(&Projections::new(f, chain)?.clashes)?;
     report(found, &twice, |row| {
         format!(
             "the result would have two attributes named `{}`",
             row.text("becomes")
+        )
+    });
+
+    /*
+        const existing: Relation {
+            expression: Integer, attribute: Text, start: Integer, end: Integer,
+        } = f.computed_spans
+            matching (f.chained where operator = "extend")
+            matching chain.attributes;
+    */
+    let existing = f
+        .computed_spans
+        .and(
+            &f.chained
+                .and(&constant("operator", "extend"))?
+                .project(&["expression"])?,
+        )?
+        .and(&named)?;
+    report(found, &existing, |row| {
+        format!(
+            "the relation already has an attribute `{}`",
+            row.text("attribute")
         )
     });
 
@@ -1824,6 +1912,131 @@ fn projection_types(f: &Facts, chain: &Chain) -> Result<Relation, Error> {
         .and_not(&p.clashes.project(&["expression"])?)?
         .project(&["expression"])?;
     types_of_headings(&p.named.or(&p.others)?, &fit)
+}
+
+/// `{expression, type}`: the type of each `extend` or `replace` whose operand is a relation,
+/// whose values all have types, as `types` (`{expression, type}`) has them, and whose attributes
+/// are new ones for `extend`, and the operand's for `replace`. The result has the operand's
+/// attributes but those `replace` gives values, and the attributes given values, with their
+/// values' types.
+fn extension_types(f: &Facts, chain: &Chain, types: &Relation) -> Result<Relation, Error> {
+    /*
+        const computations: Relation {expression: Integer, operator: Text} =
+            f.chained
+            matching Relation{ {operator: "extend"}, {operator: "replace"} }
+            project {expression, operator};
+
+        const values: Relation {expression: Integer, attribute: Text, type: Text} =
+            f.computed
+            join (types rename {expression as value})
+            project {expression, attribute, type};
+
+        const fit: Relation {expression: Integer} =
+            computations
+            matching chain.relations
+            not matching (f.computed not matching (types rename {expression as value}))
+            not matching (
+                computations
+                where operator = "extend"
+                matching (f.computed matching chain.attributes)
+            )
+            not matching (f.listed not matching chain.attributes)
+            project {expression};
+
+        const extension_types: Relation {expression: Integer, type: Text} = types_of_headings{
+            attributes: union{
+                chain.attributes matching computations not matching f.computed,
+                values,
+            },
+            expressions: fit,
+        };
+    */
+    let computations = f
+        .chained
+        .and(&constant("operator", "extend").or(&constant("operator", "replace"))?)?
+        .project(&["expression", "operator"])?;
+    let value_types = types.rename("expression", "value")?;
+    let values = f
+        .computed
+        .and(&value_types)?
+        .project(&["expression", "attribute", "type"])?;
+    let named = chain.attributes.project(&["expression", "attribute"])?;
+    let computed = f.computed.project(&["expression", "attribute"])?;
+    let fit = computations
+        .and(&chain.relations.project(&["expression", "operator"])?)?
+        .and_not(
+            &f.computed
+                .and_not(&value_types.project(&["value"])?)?
+                .project(&["expression"])?,
+        )?
+        .and_not(
+            &computations
+                .and(&constant("operator", "extend"))?
+                .and(&computed.and(&named)?.project(&["expression"])?)?,
+        )?
+        .and_not(
+            &f.listed
+                .project(&["expression", "attribute"])?
+                .and_not(&named)?
+                .project(&["expression"])?,
+        )?
+        .project(&["expression"])?;
+    let kept = chain
+        .attributes
+        .and(&computations.project(&["expression"])?)?
+        .and_not(&computed)?;
+    types_of_headings(&kept.or(&values)?, &fit)
+}
+
+/// `{expression, operation, variable, type}`: the names in the values that `extend` and
+/// `replace` compute that are attributes of the operand of an operation whose tuple is in scope
+/// there, with the operation, and the attribute's type.
+fn row_references(f: &Facts, chain: &Chain) -> Result<Relation, Error> {
+    /*
+        const row_references: Relation {
+            expression: Integer, operation: Integer, variable: Text, type: Text,
+        } = join{
+            f.references,
+            f.in_row,
+            chain.attributes rename {expression as operation, attribute as variable},
+        };
+    */
+    f.references.and(&f.in_row)?.and(
+        &chain
+            .attributes
+            .rename_all(&[("expression", "operation"), ("attribute", "variable")])?,
+    )
+}
+
+/// `{expression, type}`: the type of each name in a value that `extend` or `replace` computes
+/// that is an attribute of exactly one tuple in scope there, and no variable in scope there, as
+/// `bound` (`{expression, declaration}`) has them. A name that is both is an error (see
+/// [`scope`]).
+fn attribute_types(f: &Facts, chain: &Chain, bound: &Relation) -> Result<Relation, Error> {
+    /*
+        const rows: Relation {
+            expression: Integer, operation: Integer, variable: Text, type: Text,
+        } = row_references{f, chain};
+
+        const attribute_types: Relation {expression: Integer, type: Text} =
+            rows
+            not matching bound
+            not matching (
+                rows
+                join (rows project {expression, operation as other})
+                where operation <> other
+            )
+            project {expression, type};
+    */
+    let rows = row_references(f, chain)?;
+    let operations = rows.project(&["expression", "operation"])?;
+    let several = operations
+        .and(&operations.rename("operation", "other")?)?
+        .and_relconst(&Relconst::not_equal("operation", "other"))?
+        .project(&["expression"])?;
+    rows.and_not(&bound.project(&["expression"])?)?
+        .and_not(&several)?
+        .project(&["expression", "type"])
 }
 
 /// `{type, attribute, attribute_type}`: the attributes of each relation type among the `type`s of
@@ -2688,6 +2901,8 @@ struct Variables {
     referenced: Relation,
     /// `{expression, type}`: the type of every expression whose type is known.
     expression_types: Relation,
+    /// The operands of the relational chain's operations, taken apart.
+    chain: Chain,
 }
 
 impl Variables {
@@ -2789,8 +3004,9 @@ impl Variables {
         // type is known. An `if` expression has its branches' type when they agree, an operation
         // the result type of the signature its operands fit, a call the result type of the
         // function its arguments fit, a relation literal without a heading the type its values
-        // give it, and an operation of the relational chain the type it makes of its operand's; all
-        // depend on the types of other expressions, which may
+        // give it, an operation of the relational chain the type it makes of its operand's, and
+        // a name in a value that `extend` or `replace` computes the type of the attribute it
+        // names; all depend on the types of other expressions, which may
         // be variables typed that way, so types are worked out in rounds, until a round finds
         // no more.
         /*
@@ -2858,6 +3074,12 @@ impl Variables {
                     grouping_types{f, chain: chain{f, types: expression_types}},
                     ungrouping_types{f, chain: chain{f, types: expression_types}},
                     projection_types{f, chain: chain{f, types: expression_types}},
+                    extension_types{
+                        f,
+                        chain: chain{f, types: expression_types},
+                        types: expression_types,
+                    },
+                    attribute_types{f, chain: chain{f, types: expression_types}, bound},
                 };
 
                 -- The variables are those of the round that finds nothing more.
@@ -2918,7 +3140,9 @@ impl Variables {
                 .or(&literal_types(f, &expression_types)?)?
                 .or(&grouping_types(f, &chain)?)?
                 .or(&ungrouping_types(f, &chain)?)?
-                .or(&projection_types(f, &chain)?)?;
+                .or(&projection_types(f, &chain)?)?
+                .or(&extension_types(f, &chain, &expression_types)?)?
+                .or(&attribute_types(f, &chain, &bound)?)?;
 
             if more == values {
                 return Ok(Variables {
@@ -2929,6 +3153,7 @@ impl Variables {
                     types,
                     referenced,
                     expression_types,
+                    chain,
                 });
             }
             values = more;

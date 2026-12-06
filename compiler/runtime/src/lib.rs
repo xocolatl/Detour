@@ -192,6 +192,101 @@ pub fn rename(relation: &Relation, attributes: &[(&str, &str)]) -> Relation {
         .expect("a renaming that the checker accepted")
 }
 
+/// `relation extend {a := value}`: each tuple of `relation` with the attributes `heading`
+/// added, with the values that `values` computes from it. `values` is given the tuple's values,
+/// and where in them the attributes `reads` are, in that order.
+pub fn extend(
+    relation: &Relation,
+    reads: &[&str],
+    heading: &[(&str, Type)],
+    values: impl Fn(&[Value], &[usize]) -> Vec<Value>,
+) -> Relation {
+    // The checker makes sure `relation` has the attributes `reads`, and none of `heading`, and
+    // that the values have the heading's types.
+    let at = positions(relation, reads);
+    relation
+        .extend(&attributes(heading), |tuple| values(tuple, &at))
+        .expect("an extension that the checker accepted")
+}
+
+/// `relation replace {a := value}`: each tuple of `relation` with the values of the attributes
+/// `heading` replaced by those that `values` computes from it, of the heading's types. `values` is
+/// given the tuple's values, and where in them the attributes `reads` are, in that order.
+pub fn replace(
+    relation: &Relation,
+    reads: &[&str],
+    heading: &[(&str, Type)],
+    values: impl Fn(&[Value], &[usize]) -> Vec<Value>,
+) -> Relation {
+    // The checker makes sure `relation` has the attributes `reads` and those of `heading`, and
+    // that the values have the heading's types.
+    let at = positions(relation, reads);
+    relation
+        .replace(&attributes(heading), |tuple| values(tuple, &at))
+        .expect("a replacement that the checker accepted")
+}
+
+/// Where the attributes `names` are in `relation`'s tuples.
+fn positions(relation: &Relation, names: &[&str]) -> Vec<usize> {
+    names
+        .iter()
+        .map(|name| {
+            relation
+                .position(name)
+                .expect("an attribute that the checker found")
+        })
+        .collect()
+}
+
+/// The attributes of `heading`.
+fn attributes(heading: &[(&str, Type)]) -> Vec<Attribute> {
+    heading
+        .iter()
+        .map(|(name, ty)| Attribute::new(name, ty.clone()))
+        .collect()
+}
+
+/// The values of a tuple's attributes, of each type, as the values that `extend` and `replace`
+/// compute read them. The checker makes sure each attribute is read as its own type.
+pub mod attribute {
+    use detour_algebra::{Approximate, Relation, Text, Value};
+
+    pub fn integer(value: &Value) -> &i64 {
+        match value {
+            Value::Integer(integer) => integer,
+            other => unreachable!("{other} read as an Integer"),
+        }
+    }
+
+    pub fn text(value: &Value) -> &Text {
+        match value {
+            Value::Text(text) => text,
+            other => unreachable!("{other} read as a Text"),
+        }
+    }
+
+    pub fn boolean(value: &Value) -> &bool {
+        match value {
+            Value::Boolean(boolean) => boolean,
+            other => unreachable!("{other} read as a Boolean"),
+        }
+    }
+
+    pub fn approximate(value: &Value) -> &Approximate {
+        match value {
+            Value::Approximate(approximate) => approximate,
+            other => unreachable!("{other} read as an Approximate"),
+        }
+    }
+
+    pub fn relation(value: &Value) -> &Relation {
+        match value {
+            Value::Relation(relation) => relation.relation(),
+            other => unreachable!("{other} read as a relation"),
+        }
+    }
+}
+
 /// The Boolean that a relation with no attributes is: `true` for TABLE_DEE, whose one tuple has
 /// no attributes, and `false` for TABLE_DUM, with no tuples.
 pub fn as_boolean(relation: &Relation) -> bool {

@@ -13,7 +13,7 @@
     <production name="conjunction"><nt>negation</nt> ( <t>and</t> <nt>negation</nt> )*</production>
     <production name="negation"><t>not</t> <nt>negation</nt> | <nt>comparison</nt></production>
     <production name="comparison"><nt>relational</nt> ( <nt>comparison-operator</nt> <nt>relational</nt> )?</production>
-    <production name="relational"><nt>concatenation</nt> ( <nt>projection</nt> | <nt>removal</nt> | <nt>renaming</nt> | <nt>grouping</nt> | <nt>ungrouping</nt> )*</production>
+    <production name="relational"><nt>concatenation</nt> ( <nt>projection</nt> | <nt>removal</nt> | <nt>renaming</nt> | <nt>extension</nt> | <nt>replacement</nt> | <nt>grouping</nt> | <nt>ungrouping</nt> )*</production>
     <production name="comparison-operator"><t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t></production>
     <production name="concatenation"><nt>sum</nt> ( <t>||</t> <nt>sum</nt> )*</production>
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
@@ -261,7 +261,8 @@ count{true} + count{false}                                        -- 1
     </grammar>
 
     <p>The operations on relations, <code>project</code>, <code>remove</code>,
-    <code>rename</code>, <code>group</code>, and <code>ungroup</code> (see
+    <code>rename</code>, <code>extend</code> and <code>replace</code> (see
+    <ref to="extension"/>), and <code>group</code> and <code>ungroup</code> (see
     <ref to="grouping"/>), each follow the relation they apply to, so a chain of them applies
     them in the order they are written, each to the result of the ones before. Each takes a
     relation, and the attributes it names must be that relation's, each named once.</p>
@@ -299,9 +300,50 @@ owned remove {name, pet}                           -- true
 Relation {name: Text} {} project {}                -- false
     </example>
 
-    <p><code>project</code>, <code>remove</code>, <code>rename</code>, and <code>group</code>
-    are keywords only where <code>{</code> follows them, and <code>ungroup</code> only where a
-    name does.</p>
+    <p><code>project</code>, <code>remove</code>, <code>rename</code>, <code>extend</code>,
+    <code>replace</code>, and <code>group</code> are keywords only where <code>{</code> follows
+    them, and <code>ungroup</code> only where a name does.</p>
+  </section>
+
+  <section id="extension">
+    <title>Extension and replacement</title>
+
+    <grammar>
+      <production name="extension"><t>extend</t> <t>{</t> <nt>computed</nt> ( <t>,</t> <nt>computed</nt> )* <t>,</t>? <t>}</t></production>
+      <production name="replacement"><t>replace</t> <t>{</t> <nt>computed</nt> ( <t>,</t> <nt>computed</nt> )* <t>,</t>? <t>}</t></production>
+      <production name="computed"><nt>name</nt> <t>:=</t> <nt>expression</nt></production>
+    </grammar>
+
+    <p><var>r</var> <code>extend {</code><var>a</var> <code>:=</code>
+    <var>e</var><code>}</code> gives each tuple of <var>r</var> a new attribute,
+    <var>a</var>, whose value is <var>e</var>'s for that tuple. <var>a</var> can't be one of
+    <var>r</var>'s attributes, and its type is <var>e</var>'s. The result has a tuple for each
+    of <var>r</var>'s.</p>
+
+    <p><var>r</var> <code>replace {</code><var>a</var> <code>:=</code>
+    <var>e</var><code>}</code> gives the attribute <var>a</var> of each tuple of <var>r</var>
+    the value <var>e</var> has for that tuple instead. <var>a</var> must be one of
+    <var>r</var>'s attributes, and its type becomes <var>e</var>'s, which can be another type.
+    Tuples that become equal are one.</p>
+
+    <p>Inside <var>e</var>, the attributes of the tuple it is computed for are in scope as
+    names, along with the variables and constants in scope where the operation is. A name can't
+    be both an attribute and a variable or constant there, nor an attribute of two tuples, as
+    it could be inside a value that one <code>extend</code> computes in another's. Each value is
+    computed for the tuple as it is in <var>r</var>, so where the braces give several attributes
+    values, none sees the others' new ones; to use one in another, extend twice, as in
+    <code>r extend {a := 1} extend {b := a + 1}</code>. The values are computed for each tuple
+    of <var>r</var>, and for no others, in no order a program can rely on. The first error ends
+    the program, so where computing them fails for more than one tuple, the error can be any of
+    those failures, and needn't be the same one each time.</p>
+
+    <example kind="expressions" given='const owned = Relation{ {name: "Ann", legs: 4}, {name: "Bo", legs: 2} };'>
+count{owned extend {arms := legs - 2}}                      -- 2
+count{owned extend {twice := legs * 2} project {twice}}     -- 2: 8 and 4
+count{owned replace {legs := legs div 4} project {legs}}    -- 2: 1 and 0
+count{owned replace {legs := "some"} project {legs}}        -- 1: one Text, "some"
+count{true extend {a := 1}}                                 -- 1
+    </example>
   </section>
 
   <section id="grouping">

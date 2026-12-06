@@ -110,6 +110,14 @@ pub struct Renaming {
     pub name: Name,
 }
 
+/// An attribute that `extend` or `replace` gives a value computed from each tuple:
+/// `attribute := value`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Computed {
+    pub attribute: Name,
+    pub value: Expression,
+}
+
 /// One attribute of a heading that has types: `name: Type`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttributeType {
@@ -361,6 +369,20 @@ pub enum Expression {
         attributes: Vec<Renaming>,
         span: Span,
     },
+    /// `operand extend {a := value}`: the relation `operand` with the attributes named added,
+    /// each with the value computed from each tuple, all at once.
+    Extend {
+        operand: Box<Expression>,
+        attributes: Vec<Computed>,
+        span: Span,
+    },
+    /// `operand replace {a := value}`: the relation `operand` with the values of the attributes
+    /// named replaced by those computed from each tuple, all at once.
+    Replace {
+        operand: Box<Expression>,
+        attributes: Vec<Computed>,
+        span: Span,
+    },
     /// `Relation{ {a: 1}, ... }`, the relation of the tuples written, whose heading is inferred
     /// from them, or `Relation {a: Integer} { ... }`, with its heading given, as an empty one
     /// needs.
@@ -529,7 +551,9 @@ impl Expression {
             | Expression::Ungroup { span, .. }
             | Expression::Project { span, .. }
             | Expression::Remove { span, .. }
-            | Expression::Rename { span, .. } => span.clone(),
+            | Expression::Rename { span, .. }
+            | Expression::Extend { span, .. }
+            | Expression::Replace { span, .. } => span.clone(),
             Expression::Name(name) => name.span.clone(),
         }
     }

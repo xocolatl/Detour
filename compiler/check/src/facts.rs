@@ -49,8 +49,8 @@
 
 use detour_algebra::{Approximate, Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{
-    Assignment, AttributeType, BinaryOperator, Block, Call, Constant, Expression, File, Item, Jump,
-    Local, Loop, Mode, Name, OperatorKind, Parameter, Span, Statement, TupleLiteral,
+    Assignment, AttributeType, BinaryOperator, Block, Call, Computed, Constant, Expression, File,
+    Item, Jump, Local, Loop, Mode, Name, OperatorKind, Parameter, Span, Statement, TupleLiteral,
     TypeExpression, UnaryOperator, relation_type,
 };
 
@@ -226,17 +226,28 @@ pub(crate) struct Facts {
     pub attribute_spans: Relation,
     /// `{expression, operand, operator}`: the operations of the relational chain, the
     /// expression each applies to, and its operator as written: `"group"`, `"ungroup"`,
-    /// `"project"`, `"remove"`, or `"rename"`.
+    /// `"project"`, `"remove"`, `"rename"`, `"extend"`, or `"replace"`.
     pub chained: Relation,
-    /// `{expression, attribute, becomes}`: the attributes each operation of the relational
-    /// chain names, and the name each has in the result: its own, unless `as` gives it another.
-    /// `ungroup` names one, the attribute it spreads out.
+    /// `{expression, attribute, becomes}`: the attributes of its operand that each operation of
+    /// the relational chain names, and the name each has in the result: its own, unless `as`
+    /// gives it another. `ungroup` names one, the attribute it spreads out. `extend` names none,
+    /// since the attributes it names are new ones.
     pub listed: Relation,
     /// `{expression, attribute, start, end}`: where each operation names each attribute.
     pub listed_spans: Relation,
     /// `{expression, becomes, start, end}`: where each operation gives an attribute a new name
     /// with `as`.
     pub renaming_spans: Relation,
+    /// `{expression, attribute, value}`: the attributes that each `extend` and `replace` gives
+    /// values, and the expression that computes each one's value from each tuple.
+    pub computed: Relation,
+    /// `{expression, attribute, start, end}`: where each `extend` and `replace` names each
+    /// attribute it gives values.
+    pub computed_spans: Relation,
+    /// `{expression, operation}`: the variables named in the values that `extend` and `replace`
+    /// compute, each with every such operation it is in, whose operand's tuple is in scope
+    /// there: its attributes can be named like variables.
+    pub in_row: Relation,
     /// `{expression, name}`: the `group` expressions, and the name of the relation-valued
     /// attribute each gathers its attributes into.
     pub groupings: Relation,
@@ -478,6 +489,27 @@ impl Facts {
                 ],
                 rows.renaming_spans,
             )?,
+            computed: relation(
+                &[
+                    ("expression", Integer),
+                    ("attribute", Text),
+                    ("value", Integer),
+                ],
+                rows.computed,
+            )?,
+            computed_spans: relation(
+                &[
+                    ("expression", Integer),
+                    ("attribute", Text),
+                    ("start", Integer),
+                    ("end", Integer),
+                ],
+                rows.computed_spans,
+            )?,
+            in_row: relation(
+                &[("expression", Integer), ("operation", Integer)],
+                rows.in_row,
+            )?,
             groupings: relation(&[("expression", Integer), ("name", Text)], rows.groupings)?,
             grouping_spans: relation(&spans("expression"), rows.grouping_spans)?,
         })
@@ -573,6 +605,12 @@ struct Rows {
     listed: Vec<Vec<Value>>,
     listed_spans: Vec<Vec<Value>>,
     renaming_spans: Vec<Vec<Value>>,
+    computed: Vec<Vec<Value>>,
+    computed_spans: Vec<Vec<Value>>,
+    in_row: Vec<Vec<Value>>,
+    /// The `extend` and `replace` operations whose values are being gathered, outermost first:
+    /// the operations whose tuples are in scope in the expressions being gathered.
+    rows: Vec<i64>,
     groupings: Vec<Vec<Value>>,
     grouping_spans: Vec<Vec<Value>>,
 }
@@ -1044,7 +1082,12 @@ impl Rows {
             }
             Expression::Text { .. } => self.literals.push(vec![id.into(), "Text".into()]),
             Expression::Boolean { .. } => self.literals.push(vec![id.into(), "Boolean".into()]),
-            Expression::Name(variable) => self.references.push(vec![id.into(), text(variable)]),
+            Expression::Name(variable) => {
+                self.references.push(vec![id.into(), text(variable)]);
+                for &operation in &self.rows {
+                    self.in_row.push(vec![id.into(), operation.into()]);
+                }
+            }
             Expression::Call(call) => {
                 let number = self.call(routine, statement, call);
                 self.function_calls.push(vec![number.into(), id.into()]);
@@ -1101,6 +1144,25 @@ impl Rows {
                 for renaming in attributes {
                     self.listed(id, &renaming.attribute, &renaming.name);
                 }
+            }
+            Expression::Extend {
+                operand,
+                attributes,
+                ..
+            } => {
+                self.chained(id, routine, statement, operand, "extend");
+                self.computed(id, routine, statement, attributes);
+            }
+            Expression::Replace {
+                operand,
+                attributes,
+                ..
+            } => {
+                self.chained(id, routine, statement, operand, "replace");
+                for computed in attributes {
+                    self.listed(id, &computed.attribute, &computed.attribute);
+                }
+                self.computed(id, routine, statement, attributes);
             }
             Expression::Unary {
                 operator, operand, ..
@@ -1165,6 +1227,22 @@ impl Rows {
         let operand = self.expression(routine, statement, operand);
         self.chained
             .push(vec![id.into(), operand.into(), operator.into()]);
+    }
+
+    /// The attributes that the `extend` or `replace` numbered `id` gives values, in `routine`,
+    /// evaluated by `statement`, with the expressions that compute them, in which the tuple of
+    /// its operand is in scope.
+    fn computed(&mut self, id: i64, routine: i64, statement: i64, attributes: &[Computed]) {
+        self.rows.push(id);
+        for computed in attributes {
+            let value = self.expression(routine, statement, &computed.value);
+            self.computed
+                .push(vec![id.into(), text(&computed.attribute), value.into()]);
+            let [start, end] = span(&computed.attribute.span);
+            self.computed_spans
+                .push(vec![id.into(), text(&computed.attribute), start, end]);
+        }
+        self.rows.pop();
     }
 
     /// The attribute `attribute`, which the operation of the relational chain numbered `id`

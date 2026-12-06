@@ -1,6 +1,7 @@
 use detour_algebra::{
     Attribute, Error, Heading, Relation, Relconst, Type, Value, and, and_not, and_not_relconst,
-    and_relconst, compose, group, not, or, remove, rename, rename_all, tclose, ungroup,
+    and_relconst, compose, extend, group, not, or, remove, rename, rename_all, replace, tclose,
+    ungroup,
 };
 
 /// `rel!({a: Integer, b: Text} [1, "x"] [2, "y"])` builds a relation in the given layout.
@@ -484,6 +485,75 @@ fn group_gathers_tuples_by_their_other_attributes() {
     assert_eq!(
         group(&owned, &["legs"], "pets"),
         Err(Error::UnknownAttribute("legs".into()))
+    );
+}
+
+#[test]
+fn extend_adds_attributes_computed_from_each_tuple() {
+    let s = suppliers();
+    let at = s.position("s").unwrap();
+    let extended = extend(
+        &s,
+        &[
+            Attribute::new("code", Type::Text),
+            Attribute::new("number", Type::Integer),
+        ],
+        |tuple| {
+            let Value::Text(name) = &tuple[at] else {
+                unreachable!()
+            };
+            vec![Value::from(format!("{name}!").as_str()), Value::from(1)]
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        extended,
+        rel!({s: Text, city: Text, code: Text, number: Integer}
+            ["S1", "London", "S1!", 1] ["S2", "Paris", "S2!", 1] ["S3", "Paris", "S3!", 1])
+    );
+
+    assert_eq!(
+        extend(&s, &[Attribute::new("city", Type::Text)], |_| vec![]).unwrap_err(),
+        Error::DuplicateAttribute("city".into())
+    );
+    assert_eq!(
+        extend(&s, &[Attribute::new("n", Type::Integer)], |_| vec![
+            Value::from("x")
+        ])
+        .unwrap_err(),
+        Error::TypeMismatch {
+            attribute: "n".into(),
+            expected: Type::Integer,
+            found: Type::Text,
+        }
+    );
+}
+
+#[test]
+fn replace_changes_values_and_their_types() {
+    // Every city becomes the Integer 2. Where every name becomes 0, the tuples that become
+    // equal are one.
+    let s = suppliers();
+    let replaced = replace(&s, &[Attribute::new("city", Type::Integer)], |_| {
+        vec![Value::from(2)]
+    })
+    .unwrap();
+    assert_eq!(
+        replaced,
+        rel!({s: Text, city: Integer} ["S1", 2] ["S2", 2] ["S3", 2])
+    );
+    let replaced = replace(&s, &[Attribute::new("s", Type::Integer)], |_| {
+        vec![Value::from(0)]
+    })
+    .unwrap();
+    assert_eq!(
+        replaced,
+        rel!({s: Integer, city: Text} [0, "London"] [0, "Paris"])
+    );
+
+    assert_eq!(
+        replace(&s, &[Attribute::new("x", Type::Integer)], |_| vec![]).unwrap_err(),
+        Error::UnknownAttribute("x".into())
     );
 }
 

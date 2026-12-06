@@ -12,7 +12,10 @@
 //!
 //! GROUP and UNGROUP aren't part of Algebra A, which *The Third Manifesto* defines them on top
 //! of. They are here so that relation-valued attributes can be built and flattened a relation at a
-//! time; see [`group`] and [`ungroup`].
+//! time; see [`group`] and [`ungroup`]. Nor are EXTEND and REPLACE, which Algebra A does with
+//! ◄AND► and relations that stand for operators. They are here for values computed by code the
+//! engine can't see into, as a compiled program's expressions are; see [`extend`] and
+//! [`replace`].
 //!
 //! The binary operators work by merging. Each one first lays out its inputs with the attributes
 //! they share at the front (see [`Relation::with_prefix`]). Because every relation keeps its
@@ -23,6 +26,7 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+use crate::relation::fits;
 use crate::{Attribute, Error, Heading, Name, Relation, Tuple, Type, Value};
 
 /// GROUP: the tuples of `r` gathered by the values of its attributes other than `names`, each
@@ -111,6 +115,75 @@ pub fn ungroup(r: &Relation, name: &str) -> Result<Relation, Error> {
             values.extend(member.iter().cloned());
             body.push(values.into());
         }
+    }
+
+    Ok(Relation::from_unsorted(layout.into(), body))
+}
+
+/// EXTEND: each tuple of `r` with the attributes `attributes` added, whose values `values`
+/// computes from the tuple, one for each, in their order. The result has a tuple for each of
+/// `r`'s.
+///
+/// The new attributes go after `r`'s, so the tuples, extended, stay in order.
+pub fn extend(
+    r: &Relation,
+    attributes: &[Attribute],
+    mut values: impl FnMut(&Tuple) -> Vec<Value>,
+) -> Result<Relation, Error> {
+    for (i, attribute) in attributes.iter().enumerate() {
+        if r.position(&attribute.name).is_some()
+            || attributes[..i].iter().any(|a| a.name == attribute.name)
+        {
+            return Err(Error::DuplicateAttribute(attribute.name.clone()));
+        }
+    }
+
+    let mut layout = r.layout().to_vec();
+    layout.extend(attributes.iter().cloned());
+    let mut body: Vec<Tuple> = Vec::with_capacity(r.cardinality());
+    for tuple in r.tuples() {
+        let added = values(tuple);
+        fits(attributes, &added)?;
+        let mut extended = Vec::with_capacity(layout.len());
+        extended.extend(tuple.iter().cloned());
+        extended.extend(added);
+        body.push(extended.into());
+    }
+
+    Ok(Relation::from_sorted(layout.into(), body))
+}
+
+/// REPLACE: each tuple of `r` with the values of its attributes `attributes` replaced by those
+/// `values` computes from the tuple, one for each, in their order. The attributes keep their
+/// names, but take the types `attributes` gives them, which can differ from `r`'s. Tuples that
+/// become equal are one.
+pub fn replace(
+    r: &Relation,
+    attributes: &[Attribute],
+    mut values: impl FnMut(&Tuple) -> Vec<Value>,
+) -> Result<Relation, Error> {
+    let mut layout = r.layout().to_vec();
+    let mut positions: Vec<usize> = Vec::with_capacity(attributes.len());
+    for attribute in attributes {
+        let pos = r
+            .position(&attribute.name)
+            .ok_or_else(|| Error::UnknownAttribute(attribute.name.clone()))?;
+        if positions.contains(&pos) {
+            return Err(Error::DuplicateAttribute(attribute.name.clone()));
+        }
+        positions.push(pos);
+        layout[pos].ty = attribute.ty.clone();
+    }
+
+    let mut body: Vec<Tuple> = Vec::with_capacity(r.cardinality());
+    for tuple in r.tuples() {
+        let replaced = values(tuple);
+        fits(attributes, &replaced)?;
+        let mut tuple = tuple.to_vec();
+        for (&pos, value) in positions.iter().zip(replaced) {
+            tuple[pos] = value;
+        }
+        body.push(tuple.into());
     }
 
     Ok(Relation::from_unsorted(layout.into(), body))

@@ -30,7 +30,7 @@
 //! every attribute but the ones kept. ◄NOT► stays a function only, since a method called
 //! `not` would read as Rust's `!`.
 
-use crate::{Error, Relation, Relconst};
+use crate::{Attribute, Error, Relation, Relconst, Tuple, Value};
 
 impl Relation {
     /// ◄AND►: see [`crate::and`].
@@ -92,6 +92,26 @@ impl Relation {
             .collect();
 
         crate::ops::remove(self, &others)
+    }
+
+    /// EXTEND: see [`crate::extend`].
+    #[inline]
+    pub fn extend(
+        &self,
+        attributes: &[Attribute],
+        values: impl FnMut(&Tuple) -> Vec<Value>,
+    ) -> Result<Relation, Error> {
+        crate::ops::extend(self, attributes, values)
+    }
+
+    /// REPLACE: see [`crate::replace`].
+    #[inline]
+    pub fn replace(
+        &self,
+        attributes: &[Attribute],
+        values: impl FnMut(&Tuple) -> Vec<Value>,
+    ) -> Result<Relation, Error> {
+        crate::ops::replace(self, attributes, values)
     }
 
     /// GROUP: see [`crate::group`].

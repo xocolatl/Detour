@@ -751,6 +751,95 @@ fn project_remove_and_rename_keep_attributes() {
 }
 
 #[test]
+fn extend_and_replace_compute_attributes_from_each_tuple() {
+    let src = in_program(
+        r#"const owned = Relation{ {name: "Ann", legs: 4}, {name: "Bo", legs: 2} };
+           const more = owned extend {arms := legs - 2, label := name || "!"};
+           const halved = owned replace {legs := legs div 2};
+           const named = owned replace {legs := name} rename {legs as other};
+           const pets = owned extend {pets := Relation{ {pet: name} }};
+           const nested = owned extend {n := count{Relation{ {x: 1} } extend {y := legs}}};
+           const at_once = owned replace {legs := 0} extend {old := legs};"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        (
+            "more =",
+            "Relation {arms: Integer, label: Text, legs: Integer, name: Text}",
+        ),
+        ("halved =", "Relation {legs: Integer, name: Text}"),
+        // `replace` can change an attribute's type.
+        ("named =", "Relation {name: Text, other: Text}"),
+        (
+            "pets =",
+            "Relation {legs: Integer, name: Text, pets: Relation {pet: Text}}",
+        ),
+        // An inner value sees the tuples of every `extend` around it.
+        (
+            "nested =",
+            "Relation {legs: Integer, n: Integer, name: Text}",
+        ),
+        (
+            "at_once =",
+            "Relation {legs: Integer, name: Text, old: Integer}",
+        ),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    let owned = r#"const owned = Relation{ {name: "Ann", legs: 4} };"#;
+    let in_owned = |line: &str| in_program(&format!("{owned} {line}"));
+    assert_eq!(
+        problems(&in_program("const r = 1 extend {a := 1};")),
+        [problem(
+            "`extend` takes a relation, but this is `Integer`",
+            "1"
+        )]
+    );
+    assert_eq!(
+        problems(&in_owned("const r = owned extend {legs := 1};")),
+        [problem(
+            "the relation already has an attribute `legs`",
+            "legs"
+        )]
+    );
+    assert_eq!(
+        problems(&in_owned("const r = owned replace {age := 1};")),
+        [problem("there is no `age` to replace", "age")]
+    );
+    assert_eq!(
+        problems(&in_owned("const r = owned extend {x := nope};")),
+        [problem("there is no `nope` here", "nope")]
+    );
+
+    // A name in a value can't be both an attribute and a variable, nor an attribute of two
+    // tuples in scope.
+    assert_eq!(
+        problems(&in_owned(
+            "const legs = 1; const r = owned extend {x := legs};"
+        )),
+        [problem(
+            "`legs` is both an attribute and a variable here",
+            "legs"
+        )]
+    );
+    assert_eq!(
+        problems(&in_owned(
+            "const r = owned extend {x := count{owned extend {y := legs}}};"
+        )),
+        [problem(
+            "`legs` is an attribute of more than one relation here",
+            "legs"
+        )]
+    );
+}
+
+#[test]
 fn only_the_prelude_takes_any_relation() {
     let src = format!("{PROGRAM}procedure p{{r: Relation}} [ ];");
     assert_eq!(

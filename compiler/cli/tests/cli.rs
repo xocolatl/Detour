@@ -604,6 +604,54 @@ program {var exit_code: Integer} [
     let output = detour(&["run", &file]);
     assert_eq!(output.status.code(), Some(237), "{}", stderr(&output));
 
+    // `extend` and `replace` compute values from each tuple's attributes, and from variables.
+    // The data is chosen so that a wrong value changes a count: doubled legs are 8 and 4, two
+    // values; only Ann has more than two legs; and the names made into Texts are three.
+    let file = program(
+        "extended.detour",
+        r#"program {var exit_code: Integer} [
+    const extra = 1;
+    const owned = Relation{ {name: "Ann", legs: 4}, {name: "Bo", legs: 2}, {name: "Cy", legs: 2} };
+    const doubled = owned extend {twice := legs * 2 * extra} project {twice};
+    const many = owned replace {name := if legs > 2 then "many" else "few"} project {name};
+    const marked = owned replace {legs := name || "!"} project {legs};
+    exit_code := count{doubled} * 100 + count{many} * 10 + count{marked};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(223), "{}", stderr(&output));
+
+    // A Boolean extends into a relation, values can be relations, and a value can need
+    // temporaries of its own, as a relation chosen by `if` and passed to `count` does.
+    let file = program(
+        "extended-relations.detour",
+        r#"program {var exit_code: Integer} [
+    const owned = Relation{ {name: "Ann", legs: 4}, {name: "Bo", legs: 2} };
+    const booleans = count{true extend {a := 1}} * 10 + count{false extend {a := 1}};
+    const pets = owned
+        extend {pets := Relation{ {pet: name}, {pet: "cat"} }}
+        replace {pets := count{pets}}
+        project {pets};
+    const chosen = owned
+        extend {n := count{if legs > 2 then owned else Relation {legs: Integer, name: Text} {}}}
+        project {n};
+    exit_code := booleans * 10 + count{pets} * 10 + count{chosen};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(112), "{}", stderr(&output));
+
+    // An error computing a value ends the program, like any other.
+    let file = program(
+        "extend-errors.detour",
+        "program {} [ const r = Relation{ {a: 0} } extend {b := 1 div a}; ];\n",
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr(&output), "error: division by zero\n");
+
     // A tuple's values are evaluated in the order they are written, so when two of them fail,
     // the error is the first one's.
     let file = program(

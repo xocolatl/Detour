@@ -14,7 +14,8 @@
 //! relation that stands for an operator: see [`and_relconst`] and [`and_not_relconst`]. The
 //! operators themselves, comparisons and arithmetic alike, are defined once, as relations, in
 //! [`operators`], which also evaluates them on single values. Beyond Algebra A, [`group`] and
-//! [`ungroup`] build and flatten relation-valued attributes. Each
+//! [`ungroup`] build and flatten relation-valued attributes, and [`extend`] and [`replace`] add
+//! and change attributes with values that code outside the engine computes. Each
 //! operator but ◄NOT► is also a method of [`Relation`], so that expressions can be written in
 //! the order they are worked out: `a.and(&b)?.project(&["x"])?`.
 
@@ -30,7 +31,10 @@ use std::sync::Arc;
 
 pub use error::Error;
 pub use operators::{Operator, Undefined};
-pub use ops::{and, and_not, compose, group, not, or, remove, rename, rename_all, tclose, ungroup};
+pub use ops::{
+    and, and_not, compose, extend, group, not, or, remove, rename, rename_all, replace, tclose,
+    ungroup,
+};
 pub use relation::{Attribute, Relation, Tuple};
 pub use relconst::{Relconst, and_not_relconst, and_relconst};
 pub use value::{Approximate, Heading, RelationValue, Text, Type, Value};
