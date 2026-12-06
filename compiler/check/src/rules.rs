@@ -98,6 +98,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     relation_literals(f, &v, &mut found)?;
     relational_chain(f, &v, &mut found)?;
     combinations(f, &v, &mut found)?;
+    restrictions(f, &v, &mut found)?;
     let (calls, arguments) = calls(f, &v, &bindings, &mut found)?;
 
     // The stages after checking find local variables and expressions in the syntax trees by
@@ -1693,6 +1694,97 @@ fn combinations(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result
     Ok(())
 }
 
+/// The restrictions of one relation by another take relations, which must give each attribute
+/// they share the same type. `matching` and `not matching` need their operands to share an
+/// attribute, and `minus` and `i_minus` need them to have the same attributes.
+fn restrictions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const r: Restrictions = restrictions{f, v.chain, v.expression_types};
+
+        const not_relations: Relation {
+            expression: Integer, operator: Text, side: Text, operand: Integer, type: Text,
+            start: Integer, end: Integer,
+        } = r.operands
+            not matching v.chain.relation_types
+            join (f.expression_spans rename {expression as operand});
+
+        const conflicting: Relation {
+            expression: Integer, attribute: Text, type: Text, other: Text, start: Integer,
+            end: Integer,
+        } = r.conflicts join f.restriction_spans;
+
+        -- The rules about sharing apply where the operands agree on the types of what they share.
+        const agreeing: Relation {
+            expression: Integer, operator: Text, start: Integer, end: Integer,
+        } = join{
+                f.restrictions project {expression, operator},
+                r.typed,
+                f.restriction_spans,
+            }
+            not matching r.conflicts;
+
+        const unshared: Relation {
+            expression: Integer, operator: Text, start: Integer, end: Integer,
+        } = agreeing
+            matching Relation{ {operator: "matching"}, {operator: "not matching"} }
+            not matching r.shared;
+
+        const uneven: Relation {
+            expression: Integer, operator: Text, attribute: Text, start: Integer, end: Integer,
+        } = agreeing
+            matching Relation{ {operator: "minus"}, {operator: "i_minus"} }
+            join r.uneven;
+    */
+    let r = Restrictions::new(f, &v.chain, &v.expression_types)?;
+    let not_relations = r
+        .operands
+        .and_not(&v.chain.relation_types)?
+        .and(&f.expression_spans.rename("expression", "operand")?)?;
+    report(found, &not_relations, |row| {
+        format!(
+            "`{}` takes relations, but this is `{}`",
+            row.text("operator"),
+            row.text("type")
+        )
+    });
+    let conflicting = r.conflicts.and(&f.restriction_spans)?;
+    report(found, &conflicting, |row| {
+        format!(
+            "`{}` is `{}` in the left operand and `{}` in the right",
+            row.text("attribute"),
+            row.text("type"),
+            row.text("other")
+        )
+    });
+
+    let agreeing = f
+        .restrictions
+        .project(&["expression", "operator"])?
+        .and(&r.typed)?
+        .and(&f.restriction_spans)?
+        .and_not(&r.conflicts.project(&["expression"])?)?;
+    let either = |a: &str, b: &str| constant("operator", a).or(&constant("operator", b));
+    let unshared = agreeing
+        .and(&either("matching", "not matching")?)?
+        .and_not(&r.shared.project(&["expression"])?)?;
+    report(found, &unshared, |row| {
+        format!(
+            "`{}` needs its operands to share an attribute",
+            row.text("operator")
+        )
+    });
+    let uneven = agreeing.and(&either("minus", "i_minus")?)?.and(&r.uneven)?;
+    report(found, &uneven, |row| {
+        format!(
+            "`{}` takes relations with the same attributes, but `{}` isn't in both",
+            row.text("operator"),
+            row.text("attribute")
+        )
+    });
+
+    Ok(())
+}
+
 /// `{expression, type}`: the type of each relation literal written without a heading, once its
 /// attributes' values have types, with `types` as the types known so far. It is the relation
 /// type of its attributes, each with its values' type. A literal whose values disagree on an
@@ -2309,6 +2401,167 @@ fn combination_types(f: &Facts, chain: &Chain, types: &Relation) -> Result<Relat
         .and_not(&composed)?
         .or(&c.attributes.and(&composed)?.and_not(&c.shared)?)?;
     types_of_headings(&attributes, &fit)
+}
+
+/// The operands of the restrictions of one relation by another, `matching`, `not matching`,
+/// `minus`, and `i_minus`, taken apart, as the types known so far have them.
+struct Restrictions {
+    /// `{expression, operator, side, operand, type}`: each restriction's operands whose types
+    /// are known, with their types, on the side `"left"` or `"right"`.
+    operands: Relation,
+    /// `{expression}`: the restrictions whose operands are both relations whose types are known.
+    typed: Relation,
+    /// `{expression, attribute, type, other}`: the attributes the operands share but give
+    /// different types, `type` on the left and `other` on the right.
+    conflicts: Relation,
+    /// `{expression, attribute}`: the attributes the operands share.
+    shared: Relation,
+    /// `{expression, attribute}`: the attributes one operand has and the other doesn't.
+    uneven: Relation,
+}
+
+impl Restrictions {
+    /// The restrictions' operands, with `types` (`{expression, type}`) the types known so far,
+    /// and `chain` those types taken apart.
+    fn new(f: &Facts, chain: &Chain, types: &Relation) -> Result<Restrictions, Error> {
+        /*
+            const sides: Relation {
+                expression: Integer, operator: Text, side: Text, operand: Integer,
+            } = union{
+                f.restrictions
+                    project {expression, operator, left as operand}
+                    times Relation{ {side: "left"} },
+                f.restrictions
+                    project {expression, operator, right as operand}
+                    times Relation{ {side: "right"} },
+            };
+
+            const operands: Relation {
+                expression: Integer, operator: Text, side: Text, operand: Integer, type: Text,
+            } = sides join (types rename {expression as operand});
+
+            const typed: Relation {expression: Integer} =
+                f.restrictions
+                not matching (sides not matching (operands matching chain.relation_types))
+                project {expression};
+
+            const attributes: Relation {
+                expression: Integer, side: Text, attribute: Text, type: Text,
+            } = operands
+                matching typed
+                join chain.headings
+                project {expression, side, attribute, attribute_type as type};
+
+            const left: Relation {expression: Integer, attribute: Text, type: Text} =
+                attributes where side = "left" project {expression, attribute, type};
+
+            const right: Relation {expression: Integer, attribute: Text, type: Text} =
+                attributes where side = "right" project {expression, attribute, type};
+
+            const conflicts: Relation {
+                expression: Integer, attribute: Text, type: Text, other: Text,
+            } = left
+                join (right rename {type as other})
+                where type <> other;
+
+            const shared: Relation {expression: Integer, attribute: Text} =
+                left project {expression, attribute} matching right;
+
+            const uneven: Relation {expression: Integer, attribute: Text} =
+                attributes project {expression, attribute} not matching shared;
+        */
+        let side = |operand: &str, name: &str| -> Result<Relation, Error> {
+            f.restrictions
+                .project(&["expression", "operator", operand])?
+                .rename(operand, "operand")?
+                .and(&constant("side", name))
+        };
+        let sides = side("left", "left")?.or(&side("right", "right")?)?;
+        let operands = sides.and(&types.rename("expression", "operand")?)?;
+        let typed = f.restrictions.project(&["expression"])?.and_not(
+            &sides
+                .and_not(&operands.and(&chain.relation_types)?.project(&["operand"])?)?
+                .project(&["expression"])?,
+        )?;
+        let attributes = operands
+            .and(&typed)?
+            .project(&["expression", "side", "type"])?
+            .and(&chain.headings)?
+            .project(&["expression", "side", "attribute", "attribute_type"])?
+            .rename("attribute_type", "type")?;
+        let on = |name: &str| -> Result<Relation, Error> {
+            attributes
+                .and(&constant("side", name))?
+                .project(&["expression", "attribute", "type"])
+        };
+        let (left, right) = (on("left")?, on("right")?);
+        let conflicts = left
+            .and(&right.rename("type", "other")?)?
+            .and_relconst(&Relconst::not_equal("type", "other"))?;
+        let shared = left
+            .project(&["expression", "attribute"])?
+            .and(&right.project(&["expression", "attribute"])?)?;
+        let uneven = attributes
+            .project(&["expression", "attribute"])?
+            .and_not(&shared)?;
+        Ok(Restrictions {
+            operands,
+            typed,
+            conflicts,
+            shared,
+            uneven,
+        })
+    }
+
+    /// `{expression}`: the restrictions whose operands' headings break their operators' rules.
+    /// `matching` and `not matching` need their operands to share an attribute, and `minus` and
+    /// `i_minus` need them to have the same attributes; and the operands must give each
+    /// attribute they share the same type.
+    fn broken(&self, f: &Facts) -> Result<Relation, Error> {
+        /*
+            const broken: Relation {expression: Integer} = union{
+                self.conflicts project {expression},
+                f.restrictions
+                    matching Relation{ {operator: "matching"}, {operator: "not matching"} }
+                    not matching self.shared
+                    project {expression},
+                f.restrictions
+                    matching Relation{ {operator: "minus"}, {operator: "i_minus"} }
+                    matching self.uneven
+                    project {expression},
+            };
+        */
+        let either = |a: &str, b: &str| -> Result<Relation, Error> {
+            f.restrictions
+                .and(&constant("operator", a).or(&constant("operator", b))?)?
+                .project(&["expression"])
+        };
+        self.conflicts
+            .project(&["expression"])?
+            .or(&either("matching", "not matching")?
+                .and_not(&self.shared.project(&["expression"])?)?)?
+            .or(&either("minus", "i_minus")?.and(&self.uneven.project(&["expression"])?)?)
+    }
+}
+
+/// `{expression, type}`: the type of each restriction whose operands' types are known, and
+/// whose operands' headings keep its operator's rules (see [`Restrictions::broken`]), which is
+/// its left operand's type.
+fn restriction_types(f: &Facts, chain: &Chain, types: &Relation) -> Result<Relation, Error> {
+    /*
+        const r: Restrictions = restrictions{f, chain, types};
+
+        const restriction_types: Relation {expression: Integer, type: Text} =
+            r.operands
+            where side = "left"
+            matching (r.typed minus broken{r, f})
+            project {expression, type};
+    */
+    let r = Restrictions::new(f, chain, types)?;
+    r.operands
+        .and(&constant("side", "left"))?
+        .and(&r.typed.and_not(&r.broken(f)?)?)?
+        .project(&["expression", "type"])
 }
 
 /// `{expression, operation, variable, type}`: the names in the values that `extend` and
@@ -3408,6 +3661,11 @@ impl Variables {
                         chain: chain{f, types: expression_types},
                         types: expression_types,
                     },
+                    restriction_types{
+                        f,
+                        chain: chain{f, types: expression_types},
+                        types: expression_types,
+                    },
                     nary_signatures{f, catalog, types: expression_types} project {expression, type},
                 };
 
@@ -3472,6 +3730,7 @@ impl Variables {
                 .or(&projection_types(f, &chain)?)?
                 .or(&extension_types(f, &chain, &expression_types)?)?
                 .or(&combination_types(f, &chain, &expression_types)?)?
+                .or(&restriction_types(f, &chain, &expression_types)?)?
                 .or(&nary_signatures(f, catalog, &expression_types)?
                     .project(&["expression", "type"])?)?
                 .or(&attribute_types(f, &chain, &bound)?)?;

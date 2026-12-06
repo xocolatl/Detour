@@ -1064,6 +1064,68 @@ fn and_joins_any_relations() {
 }
 
 #[test]
+fn restrictions_keep_their_left_operands_heading() {
+    let src = in_program(
+        r#"const owned = Relation{ {name: "Ann", pet: "cat"} };
+           const legs = Relation{ {pet: "cat", legs: 4} };
+           const some = owned matching legs;
+           const others = owned not matching legs;
+           const fewer = owned minus Relation{ {pet: "dog", name: "Bo"} };
+           const taken = owned i_minus owned;
+           const flag = true minus false;"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        ("some =", "Relation {name: Text, pet: Text}"),
+        ("others =", "Relation {name: Text, pet: Text}"),
+        ("fewer =", "Relation {name: Text, pet: Text}"),
+        ("taken =", "Relation {name: Text, pet: Text}"),
+        ("flag =", "Boolean"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    let given = r#"const owned = Relation{ {name: "Ann", pet: "cat"} };
+                   const colours = Relation{ {colour: "red"} };"#;
+    let in_given = |line: &str| in_program(&format!("{given} {line}"));
+    assert_eq!(
+        problems(&in_given("const r = owned minus 1;")),
+        [problem(
+            "`minus` takes relations, but this is `Integer`",
+            "1"
+        )]
+    );
+    assert_eq!(
+        problems(&in_given("const r = owned not matching colours;")),
+        [problem(
+            "`not matching` needs its operands to share an attribute",
+            "not matching"
+        )]
+    );
+    assert_eq!(
+        problems(&in_given(
+            r#"const r = owned i_minus Relation{ {pet: "cat"} };"#
+        )),
+        [problem(
+            "`i_minus` takes relations with the same attributes, but `name` isn't in both",
+            "i_minus"
+        )]
+    );
+    assert_eq!(
+        problems(&in_given("const r = owned matching Relation{ {pet: 1} };")),
+        [problem(
+            "`pet` is `Text` in the left operand and `Integer` in the right",
+            "matching"
+        )]
+    );
+}
+
+#[test]
 fn only_the_prelude_takes_any_relation() {
     let src = format!("{PROGRAM}procedure p{{r: Relation}} [ ];");
     assert_eq!(

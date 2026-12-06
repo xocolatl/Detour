@@ -207,6 +207,55 @@ pub fn join(relations: &[&Relation]) -> Relation {
     })
 }
 
+/// `left matching right`: the tuples of `left` that match a tuple of `right` on the attributes
+/// they share.
+pub fn matching(left: &Relation, right: &Relation) -> Relation {
+    // The checker makes sure the relations share an attribute, and give each one they share
+    // the same type, which is all the engine requires.
+    right
+        .project(&shared(left, right))
+        .and_then(|matched| left.and(&matched))
+        .expect("a restriction that the checker accepted")
+}
+
+/// `left not matching right`: the tuples of `left` that match no tuple of `right` on the
+/// attributes they share.
+pub fn not_matching(left: &Relation, right: &Relation) -> Relation {
+    right
+        .project(&shared(left, right))
+        .and_then(|matched| left.and_not(&matched))
+        .expect("a restriction that the checker accepted")
+}
+
+/// `left minus right`: the tuples of `left` that aren't in `right`, which has the same
+/// attributes.
+pub fn minus(left: &Relation, right: &Relation) -> Relation {
+    left.and_not(right)
+        .expect("a restriction that the checker accepted")
+}
+
+/// `left i_minus right`: the same as `minus`, where every tuple of `right` must be in `left`,
+/// and it is an error if one isn't.
+pub fn included_minus(left: &Relation, right: &Relation) -> Relation {
+    let missing = right
+        .and_not(left)
+        .expect("a restriction that the checker accepted");
+    if missing.cardinality() > 0 {
+        fail("`i_minus` can't take away a tuple its left operand doesn't have");
+    }
+    minus(left, right)
+}
+
+/// The attributes that `left` and `right` share.
+fn shared<'r>(left: &Relation, right: &'r Relation) -> Vec<&'r str> {
+    right
+        .layout()
+        .iter()
+        .map(|attribute| &*attribute.name)
+        .filter(|name| left.position(name).is_some())
+        .collect()
+}
+
 /// `left compose right`: ◄COMPOSE►, which joins the relations on the attributes they share and
 /// drops those.
 pub fn compose(left: &Relation, right: &Relation) -> Relation {

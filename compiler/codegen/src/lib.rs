@@ -71,7 +71,7 @@ use detour_check::{Checked, Declaration, Source};
 use detour_syntax::ast::{
     Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed, Constant,
     Expression, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, Parameter, Program,
-    Renaming, Statement, TupleLiteral, TypeExpression, UnaryOperator,
+    Renaming, Restrictor, Statement, TupleLiteral, TypeExpression, UnaryOperator,
 };
 use detour_syntax::parser::parse_type;
 
@@ -804,6 +804,7 @@ impl<'c> Generator<'c> {
                 return self.chained(scope, value);
             }
             Expression::Combination { .. } => return self.combination(scope, value),
+            Expression::Restriction { .. } => return self.restriction(scope, value),
             Expression::If {
                 condition,
                 then,
@@ -903,6 +904,8 @@ impl<'c> Generator<'c> {
             | Expression::Replace { .. } => Ok(format!("&{}", self.chained(scope, value)?)),
             Expression::Combination { .. } if is_copy(ty) => self.combination(scope, value),
             Expression::Combination { .. } => Ok(format!("&{}", self.combination(scope, value)?)),
+            Expression::Restriction { .. } if is_copy(ty) => self.restriction(scope, value),
+            Expression::Restriction { .. } => Ok(format!("&{}", self.restriction(scope, value)?)),
             Expression::If { .. } if is_copy(ty) => self.value(scope, value, ty),
             Expression::If {
                 condition,
@@ -1059,6 +1062,45 @@ impl<'c> Generator<'c> {
             (Combiner::Compose, _) => return internal("`compose` without two operands"),
             _ => format!("::detour_runtime::join(&[{}])", relations.join(", ")),
         };
+
+        // A result with no attributes is a Boolean.
+        Ok(if ty == "Boolean" {
+            format!("::detour_runtime::as_boolean(&{result})")
+        } else {
+            result
+        })
+    }
+
+    /// A restriction of one relation by another, as a Rust expression whose value is its
+    /// result. Its operands are evaluated in the order they are written.
+    fn restriction(
+        &self,
+        scope: &Scope,
+        restriction: &Expression,
+    ) -> Result<String, InternalError> {
+        let Expression::Restriction {
+            operator,
+            left,
+            right,
+            ..
+        } = restriction
+        else {
+            return internal("a restriction that isn't one");
+        };
+        let Some(ty) = self.checked.expression_type(&restriction.span()) else {
+            return internal("a restriction without a type");
+        };
+        let function = match operator {
+            Restrictor::Matching => "matching",
+            Restrictor::NotMatching => "not_matching",
+            Restrictor::Minus => "minus",
+            Restrictor::IncludedMinus => "included_minus",
+        };
+        let result = format!(
+            "::detour_runtime::{function}({}, {})",
+            self.relation_operand(scope, left)?,
+            self.relation_operand(scope, right)?
+        );
 
         // A result with no attributes is a Boolean.
         Ok(if ty == "Boolean" {

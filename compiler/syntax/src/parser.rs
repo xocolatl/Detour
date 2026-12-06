@@ -35,8 +35,8 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 use crate::ast::{
     Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed, Constant,
     Expression, File, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind,
-    Parameter, Program, Renaming, Span, Statement, TupleAttribute, TupleLiteral, TypeDeclaration,
-    TypeExpression, UnaryOperator,
+    Parameter, Program, Renaming, Restrictor, Span, Statement, TupleAttribute, TupleLiteral,
+    TypeDeclaration, TypeExpression, UnaryOperator,
 };
 
 /// What a block holds: a statement, or the value it ends with.
@@ -1018,7 +1018,12 @@ impl<'s> Parser<'s> {
 
     /// Whether the token after the current one can begin an operand.
     fn operand_follows(&self) -> bool {
-        match self.tokens.get(self.pos + 1) {
+        self.operand_at(1)
+    }
+
+    /// Whether the token `n` places on can start an operand.
+    fn operand_at(&self, n: usize) -> bool {
+        match self.tokens.get(self.pos + n) {
             Some(token) => match token.kind {
                 TokenKind::Word
                 | TokenKind::Integer
@@ -1086,9 +1091,9 @@ impl<'s> Parser<'s> {
     /// The operators of precedence `level` and tighter, each level grouping to the left.
     /// The relational chain: operators on relations, applied from left to right, each to
     /// everything before it. Each operator's word is a keyword only where what follows it can
-    /// continue the operator: an operand for `join`, `times`, `intersect`, and `compose`, whose
-    /// right operand is everything up to the next operator of the chain, a name for `ungroup`,
-    /// and `{` for the others.
+    /// continue the operator: an operand for `join`, `times`, `intersect`, `compose`,
+    /// `matching`, `not matching`, `minus`, and `i_minus`, whose right operand is everything up
+    /// to the next operator of the chain, a name for `ungroup`, and `{` for the others.
     fn relational(&mut self) -> Option<Expression> {
         let mut operand = self.binary(0)?;
         loop {
@@ -1157,6 +1162,20 @@ impl<'s> Parser<'s> {
                         operands: vec![operand, right],
                     }
                 }
+                Some(word @ ("matching" | "minus" | "i_minus")) if self.operand_follows() => {
+                    let operator = match word {
+                        "matching" => Restrictor::Matching,
+                        "minus" => Restrictor::Minus,
+                        _ => Restrictor::IncludedMinus,
+                    };
+                    let keyword = self.keyword();
+                    self.restriction(operand, operator, keyword)?
+                }
+                Some("not") if self.word_at(1) == Some("matching") && self.operand_at(2) => {
+                    let keyword = self.keyword();
+                    let keyword = keyword.start..self.keyword().end;
+                    self.restriction(operand, Restrictor::NotMatching, keyword)?
+                }
                 Some(word @ ("extend" | "replace")) if braces => {
                     self.keyword();
                     let verb = if word == "extend" {
@@ -1184,6 +1203,25 @@ impl<'s> Parser<'s> {
                 _ => return Some(operand),
             };
         }
+    }
+
+    /// The rest of `left matching right`, or of `not matching`, `minus`, or `i_minus`, once
+    /// the operator, written at `keyword`, has been read: the right operand, up to the next
+    /// operator of the relational chain.
+    fn restriction(
+        &mut self,
+        left: Expression,
+        operator: Restrictor,
+        keyword: Span,
+    ) -> Option<Expression> {
+        let right = self.binary(0)?;
+        Some(Expression::Restriction {
+            operator,
+            keyword,
+            span: left.span().start..right.span().end,
+            left: Box::new(left),
+            right: Box::new(right),
+        })
     }
 
     /// The braces after `extend` or `replace`, and the attributes they give values, at least
@@ -2050,6 +2088,12 @@ mod tests {
                     let operands: Vec<String> = operands.iter().map(show).collect();
                     format!("({} {})", operator.keyword(), operands.join(", "))
                 }
+                Expression::Restriction {
+                    operator,
+                    left,
+                    right,
+                    ..
+                } => format!("({} {} {})", show(left), operator.keyword(), show(right)),
                 Expression::Nary {
                     operator, operands, ..
                 } => {
@@ -2957,6 +3001,22 @@ mod tests {
                 "||"
             )]
         );
+    }
+
+    #[test]
+    fn restrictions_chain_with_the_other_relational_operators() {
+        assert_eq!(
+            grouped("r matching s not matching t minus u i_minus v project {a}"),
+            "(((((r matching s) not matching t) minus u) i_minus v) project {a})"
+        );
+        assert_eq!(
+            grouped("r not matching s || t = x"),
+            "((r not matching (s || t)) = x)"
+        );
+        // `not` before anything but `matching` and an operand is negation, and the words are
+        // names where no operand follows.
+        assert_eq!(grouped("not matching"), "(not matching)");
+        assert_eq!(grouped("minus + matching"), "(minus + matching)");
     }
 
     #[test]

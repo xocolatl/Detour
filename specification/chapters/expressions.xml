@@ -13,7 +13,7 @@
     <production name="conjunction"><nt>negation</nt> ( <t>and</t> <nt>negation</nt> )*</production>
     <production name="negation"><t>not</t> <nt>negation</nt> | <nt>comparison</nt></production>
     <production name="comparison"><nt>relational</nt> ( <nt>comparison-operator</nt> <nt>relational</nt> )?</production>
-    <production name="relational"><nt>concatenation</nt> ( <nt>projection</nt> | <nt>removal</nt> | <nt>renaming</nt> | <nt>extension</nt> | <nt>replacement</nt> | <nt>combination</nt> | <nt>grouping</nt> | <nt>ungrouping</nt> )*</production>
+    <production name="relational"><nt>concatenation</nt> ( <nt>projection</nt> | <nt>removal</nt> | <nt>renaming</nt> | <nt>extension</nt> | <nt>replacement</nt> | <nt>combination</nt> | <nt>restriction</nt> | <nt>grouping</nt> | <nt>ungrouping</nt> )*</production>
     <production name="comparison-operator"><t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t></production>
     <production name="concatenation"><nt>sum</nt> ( <t>||</t> <nt>sum</nt> )*</production>
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
@@ -289,8 +289,10 @@ count{true} + count{false}                                        -- 1
     <code>project</code>, <code>remove</code>, and <code>rename</code>; <code>extend</code> and
     <code>replace</code> (see <ref to="extension"/>); <code>join</code>, <code>times</code>,
     <code>intersect</code>, and <code>compose</code>, which combine it with the relation after
-    them (see <ref to="joins"/>); and <code>group</code> and <code>ungroup</code> (see
-    <ref to="grouping"/>). Each takes relations, and the attributes it names must be its
+    them (see <ref to="joins"/>); <code>matching</code>, <code>not matching</code>,
+    <code>minus</code>, and <code>i_minus</code>, which keep its tuples by how they match the
+    relation after them (see <ref to="restrictions"/>); and <code>group</code> and
+    <code>ungroup</code> (see <ref to="grouping"/>). Each takes relations, and the attributes it names must be its
     operand's, each named once.</p>
 
     <p><var>r</var> <code>project {</code><var>a</var>, <var>b</var> <code>as</code>
@@ -430,6 +432,49 @@ true times false                                                -- false
     are keywords between two operands only where an operand follows them, and
     <code>join</code>, <code>times</code>, and <code>intersect</code> before braces only where
     <code>{</code> follows them.</p>
+  </section>
+
+  <section id="restrictions">
+    <title>Matching and minus</title>
+
+    <grammar>
+      <production name="restriction">( <t>matching</t> | <t>not</t> <t>matching</t> | <t>minus</t> | <t>i_minus</t> ) <nt>concatenation</nt></production>
+    </grammar>
+
+    <p><code>matching</code>, <code>not matching</code>, <code>minus</code>, and
+    <code>i_minus</code> keep the tuples of their left operand by how they match the tuples of
+    their right one, so their result has the left operand's heading. Where the operands share
+    an attribute, it must have the same type in both.</p>
+
+    <list>
+      <item><var>r</var> <code>matching</code> <var>s</var> keeps the tuples of <var>r</var>
+      that agree with some tuple of <var>s</var> on the attributes they share, which must be at
+      least one. The other attributes of <var>s</var> don't matter.</item>
+      <item><var>r</var> <code>not matching</code> <var>s</var> keeps the tuples of
+      <var>r</var> that agree with none, and likewise needs a shared attribute.</item>
+      <item><var>r</var> <code>minus</code> <var>s</var> keeps the tuples of <var>r</var> that
+      aren't in <var>s</var>, which must have the same attributes.</item>
+      <item><var>r</var> <code>i_minus</code> <var>s</var> is the same, where every tuple of
+      <var>s</var> must be in <var>r</var>: if one isn't, that is an error, which ends the
+      program.</item>
+    </list>
+
+    <p>As for the joins, the right operand is everything up to the next operation on relations,
+    and the operands are evaluated in the order they are written. Booleans have the same
+    attributes, none, so <code>minus</code> and <code>i_minus</code> take them.</p>
+
+    <example kind="expressions" given='const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Bo", pet: "dog"}, {name: "Cy", pet: "fish"} }; const legs = Relation{ {pet: "cat", legs: 4}, {pet: "dog", legs: 4} };'>
+count{owned matching legs}                                   -- 2: Ann's cat and Bo's dog
+count{owned not matching legs}                               -- 1: Cy's fish
+count{owned minus Relation{ {name: "Bo", pet: "dog"} }}      -- 2
+count{owned i_minus Relation{ {name: "Bo", pet: "dog"} }}    -- 2
+true minus false                                             -- true
+    </example>
+
+    <p><code>matching</code>, <code>minus</code>, and <code>i_minus</code> are keywords only
+    where an operand follows them, and <code>not matching</code> is the operator only where an
+    operand follows it; elsewhere, <code>not</code> is negation (see
+    <ref to="boolean-operations"/>).</p>
   </section>
 
   <section id="grouping">

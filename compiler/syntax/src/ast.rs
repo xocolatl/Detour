@@ -391,6 +391,16 @@ pub enum Expression {
         keyword: Span,
         span: Span,
     },
+    /// `left matching right`, `not matching`, `minus`, or `i_minus`: the tuples of `left` that
+    /// `operator` keeps, by how they match `right`'s. `keyword` is where the operator is
+    /// written.
+    Restriction {
+        operator: Restrictor,
+        left: Box<Expression>,
+        right: Box<Expression>,
+        keyword: Span,
+        span: Span,
+    },
     /// `and{a, b, c}`, `or{a, b, c}`, or `||[a, b, c]`: an associative operator applied to two
     /// or more operands at once. An operator that is commutative too takes them in braces, since
     /// neither their order nor their grouping matters, and one that isn't takes them in
@@ -474,6 +484,33 @@ impl Combiner {
     /// nor their order matters.
     pub fn has_braces(self) -> bool {
         self != Combiner::Compose
+    }
+}
+
+/// How an [`Expression::Restriction`] keeps the tuples of its left operand: by whether each
+/// matches a tuple of its right operand. Its result always has its left operand's heading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restrictor {
+    /// The tuples that match a tuple of the right operand on the attributes the operands share,
+    /// which are at least one.
+    Matching,
+    /// The tuples that match none.
+    NotMatching,
+    /// The tuples that aren't in the right operand, which has the same attributes.
+    Minus,
+    /// The same, where every tuple of the right operand is in the left one, as it must be.
+    IncludedMinus,
+}
+
+impl Restrictor {
+    /// The keyword, or keywords, the operator is written with.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Restrictor::Matching => "matching",
+            Restrictor::NotMatching => "not matching",
+            Restrictor::Minus => "minus",
+            Restrictor::IncludedMinus => "i_minus",
+        }
     }
 }
 
@@ -643,7 +680,8 @@ impl Expression {
             | Expression::Extend { span, .. }
             | Expression::Replace { span, .. }
             | Expression::Combination { span, .. }
-            | Expression::Nary { span, .. } => span.clone(),
+            | Expression::Nary { span, .. }
+            | Expression::Restriction { span, .. } => span.clone(),
             Expression::Name(name) => name.span.clone(),
         }
     }

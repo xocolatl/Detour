@@ -378,7 +378,8 @@ fn the_keywords_are_the_grammars_and_the_parsers() {
     );
 }
 
-/// Whether a terminal is a word, rather than a symbol.
+/// Whether a terminal is a word, rather than a symbol: whether the lexer reads it as one name.
 fn is_word(terminal: &str) -> bool {
-    terminal.chars().all(|c| c.is_alphabetic())
+    matches!(lex(terminal).as_slice(),
+        [token] if token.kind == TokenKind::Word && token.span == (0..terminal.len()))
 }

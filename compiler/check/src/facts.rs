@@ -44,7 +44,7 @@
 //! body's statements, as if it were one more. Each expression is numbered too, and records the
 //! routine it is in and the statement that evaluates it. What an expression is, a literal, a
 //! variable, an operation, a call of a function, or an operation of the relational chain, such as
-//! `project` or `join`, is in relations of its own. An operation's
+//! `project`, `join`, or `minus`, is in relations of its own. An operation's
 //! operands and a call's arguments are expressions too, evaluated by the same statement.
 
 use detour_algebra::{Approximate, Attribute, Error, Relation, Type, Value};
@@ -258,6 +258,12 @@ pub(crate) struct Facts {
     /// `{expression, start, end}`: where each combination's operator is written, or for `and`
     /// between two operands, which records no position of its own, the whole combination.
     pub combination_spans: Relation,
+    /// `{expression, operator, left, right}`: the restrictions of one relation by another, with
+    /// their operators as written, `"matching"`, `"not matching"`, `"minus"`, or `"i_minus"`,
+    /// and their two operands.
+    pub restrictions: Relation,
+    /// `{expression, start, end}`: where each one's operator is written.
+    pub restriction_spans: Relation,
     /// `{expression, operator}`: the associative operators applied to lists of operands, as
     /// written: `"and"`, `"or"`, or `"||"`.
     pub nary: Relation,
@@ -537,6 +543,16 @@ impl Facts {
                 rows.combination_operands,
             )?,
             combination_spans: relation(&spans("expression"), rows.combination_spans)?,
+            restrictions: relation(
+                &[
+                    ("expression", Integer),
+                    ("operator", Text),
+                    ("left", Integer),
+                    ("right", Integer),
+                ],
+                rows.restrictions,
+            )?,
+            restriction_spans: relation(&spans("expression"), rows.restriction_spans)?,
             nary: relation(&[("expression", Integer), ("operator", Text)], rows.nary)?,
             nary_operands: relation(
                 &[("expression", Integer), ("operand", Integer)],
@@ -641,6 +657,8 @@ struct Rows {
     computed: Vec<Vec<Value>>,
     computed_spans: Vec<Vec<Value>>,
     in_row: Vec<Vec<Value>>,
+    restrictions: Vec<Vec<Value>>,
+    restriction_spans: Vec<Vec<Value>>,
     nary: Vec<Vec<Value>>,
     nary_operands: Vec<Vec<Value>>,
     nary_spans: Vec<Vec<Value>>,
@@ -1197,6 +1215,24 @@ impl Rows {
                 operands,
                 keyword,
             ),
+            Expression::Restriction {
+                operator,
+                left,
+                right,
+                keyword,
+                ..
+            } => {
+                let left = self.expression(routine, statement, left);
+                let right = self.expression(routine, statement, right);
+                self.restrictions.push(vec![
+                    id.into(),
+                    operator.keyword().into(),
+                    left.into(),
+                    right.into(),
+                ]);
+                let [start, end] = span(keyword);
+                self.restriction_spans.push(vec![id.into(), start, end]);
+            }
             Expression::Nary {
                 operator: BinaryOperator::And,
                 operands,

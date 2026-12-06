@@ -701,6 +701,37 @@ program {var exit_code: Integer} [
     let output = detour(&["run", &file]);
     assert_eq!(output.status.code(), Some(145), "{}", stderr(&output));
 
+    // Restrictions keep the left operand's tuples by how they match the right operand's: Ann's
+    // and Bo's pets have legs and Cy's fish doesn't, and Bo's dog is the one to take away.
+    let file = program(
+        "restricted.detour",
+        r#"program {var exit_code: Integer} [
+    const owned = Relation{
+        {name: "Ann", pet: "cat"}, {name: "Bo", pet: "dog"}, {name: "Cy", pet: "fish"},
+    };
+    const legs = Relation{ {pet: "cat", legs: 4}, {pet: "dog", legs: 4} };
+    const gone = Relation{ {name: "Bo", pet: "dog"} };
+    exit_code := count{owned matching legs} * 100 + count{owned not matching legs} * 10
+        + count{owned minus gone} + count{owned i_minus gone} * 3
+        + (if true minus false then 30 else 0);
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(248), "{}", stderr(&output));
+
+    // `i_minus` can only take away tuples that are there.
+    let file = program(
+        "i-minus.detour",
+        "program {} [ const r = Relation{ {a: 1} } i_minus Relation{ {a: 2} }; ];\n",
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "error: `i_minus` can't take away a tuple its left operand doesn't have\n"
+    );
+
     // `and` and `or` apply to lists of operands, and `||` to an ordered list. Equal tuples are
     // one, so a relation of the list's result and the Text it should be has one tuple.
     let file = program(
