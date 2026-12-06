@@ -25,14 +25,15 @@
 //! - a variable has a value before it is read, and an `out` parameter has one before its
 //!   procedure returns or the program ends;
 //! - `tclose` takes a relation with two attributes of the same type;
-//! - `and`, `or`, `xor`, and `not` take relations, of any types, which give each attribute they
-//!   share one type, and the unions take relations with the same attributes;
+//! - `and`, `or`, `xor`, `not`, and `implies` take relations, of any types, which give each
+//!   attribute they share one type, and the unions take relations with the same attributes;
 //! - every operator calls a function that is declared, a program's overloads of those
 //!   functions take a type the program declares, and every operand has a type its operator
 //!   takes;
 //! - a function's name used as a value names exactly one function, which stands for a relation;
-//! - the join around each function used as a value, `not`, and `or` gives it every attribute it
-//!   needs whose type has infinitely many values, so that it has finitely many tuples.
+//! - the join around each function used as a value, `not`, `implies`, `or`, `xor`, and union
+//!   gives it every attribute it needs whose type has infinitely many values, so that it has
+//!   finitely many tuples.
 //!
 //! The same rules check the prelude when it is checked on its own, as the editor does when the
 //! prelude itself is open, with two differences: declaring built-ins is what the prelude is
@@ -59,7 +60,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use detour_algebra::{Attribute, Error, Operator, Relation, Relconst, Tuple, Type, Value};
+use detour_algebra::{Attribute, Error, Relation, Relconst, Tuple, Type, Value};
 use detour_syntax::ast::{Span, TypeExpression, relation_type};
 use detour_syntax::parser::{Diagnostic, parse_type};
 
@@ -1972,7 +1973,9 @@ fn function_values(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Res
 /// so it has finitely many where each operand does, and something gives it those attributes
 /// that not every operand has, where their types have infinitely many values. `r xor s` keeps
 /// some of those tuples, and the unions some of the tuples of operands with the same
-/// attributes, so they are taken as `or` is.
+/// attributes, so they are taken as `or` is. `r implies s` is `not r or s`, which has a tuple
+/// for each combination of the values of all its attributes, at most, so it needs them all, as
+/// `not` does.
 ///
 /// What the join around an expression gives it is its context. `and`, `join`, `times`, and
 /// `intersect` are all the join of their operands, however they are grouped, so the operands of
@@ -1980,14 +1983,14 @@ fn function_values(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Res
 /// finitely many tuples gives the group its attributes, as the group's context does. `compose`
 /// drops the attributes its operands share, so its operands are a group of their own, which
 /// nothing around it gives anything. The operands of an `or`, an `xor`, or a union have its
-/// context, as far as they have its attributes, and the operand of a `not` is given all its attributes, since `not`
-/// keeps the tuples given it that its operand doesn't have. Anything else has finitely many
-/// tuples, and its own operands are given nothing.
+/// context, as far as they have its attributes, and the operands of a `not` or an `implies` are
+/// given all their attributes, since each keeps the tuples given it by how its operands match
+/// them. Anything else has finitely many tuples, and its own operands are given nothing.
 struct Finiteness {
-    /// `{expression, attribute}`: what each function used as a value, `not`, `or`, `xor`, and
-    /// union needs given, of the attributes whose types have infinitely many values: a function
-    /// its parameters, a `not` its operand's attributes, and the others those that not every
-    /// operand has.
+    /// `{expression, attribute}`: what each function used as a value, `not`, `implies`, `or`,
+    /// `xor`, and union needs given, of the attributes whose types have infinitely many values:
+    /// a function its parameters, a `not` its operand's attributes, an `implies` its own, and
+    /// the others those that not every operand has.
     needs: Relation,
     /// `{expression, attribute}`: those that nothing gives. Statements with a part whose type
     /// isn't known are left out, since what is given there isn't known either.
@@ -2044,8 +2047,8 @@ impl Finiteness {
             .and_not(&finite_types)?
             .project(&["expression", "attribute"])?;
 
-        // What each function, `not`, and `or` needs given, and each `xor` and union, which are
-        // taken as `or` is.
+        // What each function, `not`, `implies`, and `or` needs given, and each `xor` and
+        // union, which are taken as `or` is.
         /*
             const resolved: Relation {expression: Integer, routine: Integer, name: Text} =
                 v.function_values.resolved;
@@ -2056,6 +2059,12 @@ impl Finiteness {
             const branches: Relation {expression: Integer, operand: Integer} =
                 f.combination_operands matching disjunctions;
 
+            const implications: Relation {expression: Integer} =
+                f.combinations where operator = "implies" project {expression};
+
+            const implied: Relation {expression: Integer, operand: Integer} =
+                f.combination_operands matching implications;
+
             const needs: Relation {expression: Integer, attribute: Text} = union{
                 resolved
                     join (f.parameters project {routine, parameter as attribute})
@@ -2064,6 +2073,7 @@ impl Finiteness {
                 f.negations
                     join (infinite rename {expression as operand})
                     project {expression, attribute},
+                infinite matching implications,
                 branches
                     join infinite
                     not matching (heads project {expression as operand, attribute})
@@ -2076,6 +2086,11 @@ impl Finiteness {
             .and(&disjunctive_operators()?)?
             .project(&["expression"])?;
         let branches = f.combination_operands.and(&disjunctions)?;
+        let implications = f
+            .combinations
+            .and(&constant("operator", "implies"))?
+            .project(&["expression"])?;
+        let implied = f.combination_operands.and(&implications)?;
         let headings = heads.project(&["expression", "attribute"])?;
         let needs = resolved
             .and(
@@ -2089,6 +2104,7 @@ impl Finiteness {
                 .negations
                 .and(&infinite.rename("expression", "operand")?)?
                 .project(&["expression", "attribute"])?)?
+            .or(&infinite.and(&implications)?)?
             .or(&branches
                 .and(&infinite)?
                 .and_not(&headings.rename("expression", "operand")?)?
@@ -2099,7 +2115,10 @@ impl Finiteness {
         // of those joins, and theirs in turn.
         /*
             const grouping: Relation {expression: Integer} =
-                f.combinations not matching disjunctive_operators{} project {expression};
+                f.combinations
+                not matching disjunctive_operators{}
+                project {expression}
+                not matching implications;
 
             const transparent: Relation {operand: Integer} =
                 grouping
@@ -2128,7 +2147,8 @@ impl Finiteness {
         let grouping = f
             .combinations
             .and_not(&disjunctive_operators()?)?
-            .project(&["expression"])?;
+            .project(&["expression"])?
+            .and_not(&implications)?;
         let transparent = grouping
             .and_not(
                 &f.combinations
@@ -2194,7 +2214,7 @@ impl Finiteness {
                         join context
                         matching (headings rename {expression as operand})
                         project {operand as expression, attribute},
-                    f.negations
+                    union{f.negations, implied}
                         join (headings rename {expression as operand})
                         project {operand as expression, attribute},
                 };
@@ -2208,6 +2228,9 @@ impl Finiteness {
                     f.negations
                         matching (finite rename {expression as operand})
                         project {expression}
+                        not matching unmet,
+                    implications
+                        not matching (implied not matching (finite rename {expression as operand}))
                         not matching unmet,
                     disjunctions
                         not matching (branches
@@ -2260,6 +2283,7 @@ impl Finiteness {
                     .rename("operand", "expression")?)?
                 .or(&f
                     .negations
+                    .or(&implied)?
                     .and(&operand_headings)?
                     .project(&["operand", "attribute"])?
                     .rename("operand", "expression")?)?;
@@ -2271,6 +2295,13 @@ impl Finiteness {
                     .negations
                     .and(&finite_operands)?
                     .project(&["expression"])?
+                    .and_not(&unmet)?)?
+                .or(&implications
+                    .and_not(
+                        &implied
+                            .and_not(&finite_operands)?
+                            .project(&["expression"])?,
+                    )?
                     .and_not(&unmet)?)?
                 .or(&disjunctions
                     .and_not(
@@ -2299,6 +2330,7 @@ impl Finiteness {
                 leaves project {leaf as expression},
                 branches project {operand as expression},
                 f.negations project {operand as expression},
+                implied project {operand as expression},
             };
 
             const untyped: Relation {statement: Integer} =
@@ -2322,6 +2354,7 @@ impl Finiteness {
                 .rename("operand", "expression")?)?
             .or(&f
                 .negations
+                .or(&implied)?
                 .project(&["operand"])?
                 .rename("operand", "expression")?)?;
         let untyped = parts
@@ -2338,8 +2371,8 @@ impl Finiteness {
     }
 }
 
-/// Every function used as a value, `not`, and `or` has finitely many tuples, as far as the
-/// checker can tell, as `finiteness` has it: something gives it all it needs. For now, nothing
+/// Every function used as a value, `not`, `implies`, `or`, `xor`, and union has finitely many
+/// tuples, as far as the checker can tell, as `finiteness` has it: something gives it all it needs. For now, nothing
 /// else takes a relation that may have infinitely many.
 fn infinite_relations(
     f: &Facts,
@@ -2366,6 +2399,12 @@ fn infinite_relations(
         } = finiteness.ungiven
             join (f.combinations matching disjunctive_operators{} rename {operator as label})
             join f.combination_spans;
+
+        const implications: Relation {
+            expression: Integer, attribute: Text, label: Text, start: Integer, end: Integer,
+        } = finiteness.ungiven
+            join (f.combinations where operator = "implies" rename {operator as label})
+            join f.combination_spans;
     */
     let functions = finiteness
         .ungiven
@@ -2389,12 +2428,22 @@ fn infinite_relations(
         )?
         .and(&f.combination_spans)?;
 
+    let implications = finiteness
+        .ungiven
+        .and(
+            &f.combinations
+                .and(&constant("operator", "implies"))?
+                .rename("operator", "label")?,
+        )?
+        .and(&f.combination_spans)?;
+
     // One problem for each, naming all it lacks, and for an operator of several operands, that
     // not every operand has it.
     let mut lacking: BTreeMap<(i64, i64, String, bool), Vec<String>> = BTreeMap::new();
     for (violations, several) in [
         (&functions, false),
         (&negations, false),
+        (&implications, false),
         (&disjunctions, true),
     ] {
         for tuple in violations.tuples() {
@@ -4638,10 +4687,9 @@ impl Variables {
 /// `operand`, is one of the operator's signatures, numbered as its routine is. The prelude
 /// declares these functions for the built-in types. A program can give an operator a meaning
 /// only for its own types, so an overload it declares counts only if it takes a type the program
-/// declares; any other is one of the `orphans`. The operator the language has of its own,
-/// `implies`, comes from the engine (see `detour_algebra::operators`), with its signatures
-/// numbered from 0. `and`, `or`, `xor`, and `not` are the language's own too, but take any
-/// relations, which their headings type.
+/// declares; any other is one of the `orphans`. The operators the language has of its own,
+/// `not`, `and`, `or`, `xor`, and `implies`, aren't among them: they take any relations, which
+/// their headings type, as they do the other operations on relations.
 struct Catalog {
     /// `{operator, arity, signature, role, type}`: the type of each operand role in each of
     /// each operator's signatures.
@@ -4744,28 +4792,15 @@ impl Catalog {
         let signatures = overloads.and_not(&orphans.project(&["signature"])?)?;
 
         /*
-            const own: Tuple {
-                roles: Relation {
-                    operator: Text, arity: Integer, signature: Integer, role: Text, type: Text,
-                },
-                results: Relation {operator: Text, arity: Integer, signature: Integer, type: Text},
-            } = own_operators{f.symbols};
-
             const roles: Relation {
                 operator: Text, arity: Integer, signature: Integer, role: Text, type: Text,
-            } = union{
-                signatures join parameters project {operator, arity, signature, role, type},
-                own.roles,
-            };
+            } = signatures join parameters project {operator, arity, signature, role, type};
 
             const results: Relation {
                 operator: Text, arity: Integer, signature: Integer, type: Text,
-            } = union{
-                signatures
-                    join (f.results rename {routine as signature})
-                    project {operator, arity, signature, type},
-                own.results,
-            };
+            } = signatures
+                join (f.results rename {routine as signature})
+                project {operator, arity, signature, type};
 
             const signature_ids: Relation {operator: Text, arity: Integer, signature: Integer} =
                 roles project {operator, arity, signature};
@@ -4775,15 +4810,16 @@ impl Catalog {
                 project {operator, arity}
                 where count{signature_ids{operator, arity}} > 1;
         */
-        let (own_roles, own_results) = own_operators(&f.symbols)?;
-        let roles = signatures
-            .and(&parameters)?
-            .project(&["operator", "arity", "signature", "role", "type"])?
-            .or(&own_roles)?;
+        let roles = signatures.and(&parameters)?.project(&[
+            "operator",
+            "arity",
+            "signature",
+            "role",
+            "type",
+        ])?;
         let results = signatures
             .and(&f.results.rename("routine", "signature")?)?
-            .project(&["operator", "arity", "signature", "type"])?
-            .or(&own_results)?;
+            .project(&["operator", "arity", "signature", "type"])?;
         let overloaded = more_than_one(
             &roles.project(&["operator", "arity", "signature"])?,
             "signature",
@@ -4819,89 +4855,6 @@ fn operand_roles() -> Result<Relation, Error> {
             vec![2_i64.into(), "right".into()],
         ],
     )
-}
-
-/// The roles and results of the engine's operators that `symbols`, the table of symbols, doesn't
-/// name, which are the operators the language has of its own, as [`Catalog`] has them. `and`,
-/// `or`, `xor`, and `not` are left out, since they are ◄AND►, ◄OR►, ◄XOR►, and ◄NOT► on any
-/// relations, which their headings type, as they do the other combinations of relations (see
-/// [`Combinations`]).
-fn own_operators(symbols: &Relation) -> Result<(Relation, Relation), Error> {
-    let mut roles: Vec<Vec<Value>> = Vec::new();
-    let mut results: Vec<Vec<Value>> = Vec::new();
-    for operator in Operator::ALL {
-        // `and`, `or`, `xor`, and `not` take any relations, and are typed by their operands'
-        // headings.
-        if matches!(
-            operator,
-            Operator::And | Operator::Or | Operator::Xor | Operator::Not
-        ) {
-            continue;
-        }
-        let symbol = Value::from(operator.symbol());
-        let arity = Value::from(operator.arity() as i64);
-        for (number, signature) in operator.signatures().iter().enumerate() {
-            let number = Value::from(number as i64);
-            let (operands, result) = signature.split_at(operator.arity());
-            for (role, ty) in operator.roles().iter().zip(operands) {
-                roles.push(vec![
-                    symbol.clone(),
-                    arity.clone(),
-                    number.clone(),
-                    Value::from(*role),
-                    Value::from(ty.to_string()),
-                ]);
-            }
-
-            // A comparison's result is whether its operands are in its relation, a Boolean.
-            let result = result.first().map_or("Boolean".to_owned(), Type::to_string);
-            results.push(vec![
-                symbol.clone(),
-                arity.clone(),
-                number,
-                Value::from(result),
-            ]);
-        }
-    }
-
-    let attributes = |heading: &[(&str, Type)]| -> Vec<Attribute> {
-        heading
-            .iter()
-            .map(|(name, ty)| Attribute::new(name, ty.clone()))
-            .collect()
-    };
-    let named = symbols.project(&["operator", "arity"])?;
-    let roles = Relation::new(
-        attributes(&[
-            ("operator", Type::Text),
-            ("arity", Type::Integer),
-            ("signature", Type::Integer),
-            ("role", Type::Text),
-            ("type", Type::Text),
-        ]),
-        roles,
-    )?;
-    let results = Relation::new(
-        attributes(&[
-            ("operator", Type::Text),
-            ("arity", Type::Integer),
-            ("signature", Type::Integer),
-            ("type", Type::Text),
-        ]),
-        results,
-    )?;
-
-    // `roles` and `results` are those of every operator the engine has, built above.
-    /*
-        const own_roles: Relation {
-            operator: Text, arity: Integer, signature: Integer, role: Text, type: Text,
-        } = roles not matching symbols;
-
-        const own_results: Relation {
-            operator: Text, arity: Integer, signature: Integer, type: Text,
-        } = results not matching symbols;
-    */
-    Ok((roles.and_not(&named)?, results.and_not(&named)?))
 }
 
 /// `{operator, signature, type}`: the signatures of binary operators whose operands and result
@@ -5305,6 +5258,7 @@ impl Row<'_> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
+    use detour_algebra::Operator;
     use detour_syntax::ast::{BinaryOperator, UnaryOperator};
     use detour_syntax::parser::parse;
 
@@ -5365,11 +5319,11 @@ mod tests {
     fn implemented() -> Signatures {
         let mut signatures = Signatures::new();
         for operator in Operator::ALL {
-            // `and`, `or`, `xor`, and `not` are typed by their operands' headings, as the other
+            // The language's own operators are typed by their operands' headings, as the other
             // operations on relations are, rather than by signatures.
             if matches!(
                 operator,
-                Operator::And | Operator::Or | Operator::Xor | Operator::Not
+                Operator::Not | Operator::And | Operator::Or | Operator::Xor | Operator::Implies
             ) {
                 continue;
             }

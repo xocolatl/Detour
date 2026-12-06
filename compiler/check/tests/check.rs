@@ -1266,6 +1266,41 @@ fn functions_are_values() {
 }
 
 #[test]
+fn implies_takes_any_relations() {
+    // `r implies s` is `not r or s`, with both operands' attributes, which the join around it
+    // must give it, as `not` needs.
+    let src = in_program(
+        r#"const pets = Relation{ {name: "Ann", pet: "cat"} };
+           const ruled = pets and (Relation{ {pet: "cat"} } implies Relation{ {name: "Ann"} });
+           const flags = Relation{ {f: true} } implies Relation{ {f: false} };
+           const plain = true implies false;"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        ("ruled =", "Relation {name: Text, pet: Text}"),
+        ("flags =", "Relation {f: Boolean}"),
+        ("plain =", "Boolean"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    assert_eq!(
+        problems(&in_program(
+            "const loose = Relation{ {n: 1} } implies Relation{ {n: 2} };"
+        )),
+        [problem(
+            "nothing gives `implies` its `n`, so it may have infinitely many tuples",
+            "Relation{ {n: 1} } implies Relation{ {n: 2} }"
+        )]
+    );
+}
+
+#[test]
 fn unions_take_relations_with_the_same_attributes() {
     // The unions keep their operands' heading, and `xor`, like `or`, joins the headings. Each
     // of them gives its operands what the join around it gives it, as `or` does.
@@ -2203,7 +2238,7 @@ fn a_comparison_takes_two_operands_of_one_type() {
 }
 
 #[test]
-fn and_or_and_not_take_relations_and_implies_booleans() {
+fn the_logical_operators_take_relations() {
     assert_eq!(
         problems(&in_program("var a := 1 and true;")),
         [problem("`and` takes relations, but this is `Integer`", "1")]
@@ -2219,7 +2254,7 @@ fn and_or_and_not_take_relations_and_implies_booleans() {
     assert_eq!(
         problems(&in_program(r#"var a := "x" implies true;"#)),
         [problem(
-            "`implies` takes `Boolean`, but this operand is `Text`",
+            "`implies` takes relations, but this is `Text`",
             "\"x\""
         )]
     );

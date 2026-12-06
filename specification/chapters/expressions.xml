@@ -53,8 +53,8 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
   </example>
 
   <p>An operation evaluates its operands from left to right, and then applies its operator,
-  except that <code>and</code> and <code>or</code> evaluate their right operand only if the
-  left one doesn't decide the result (see <ref to="boolean-operations"/>). Each operand must
+  except that <code>and</code>, <code>or</code>, and <code>implies</code> evaluate their right
+  operand only if the left one doesn't decide the result (see <ref to="boolean-operations"/>). Each operand must
   have a type its operator takes; an operand of any other type is an error.</p>
 
   <p>Some operators take operands of more than one type: <code>+</code>, for one, adds two
@@ -770,8 +770,8 @@ false or 1 &lt; 2    -- true
 true xor 1 &lt; 2    -- false
     </example>
 
-    <p><code>implies</code> takes Booleans and produces a Boolean, and so do <code>not</code>,
-    <code>and</code>, and <code>or</code> when they take Booleans: <code>not a</code> is
+    <p><code>not</code>, <code>and</code>, <code>or</code>, <code>xor</code>, and
+    <code>implies</code> produce a Boolean when they take Booleans: <code>not a</code> is
     <code>true</code> when <var>a</var> is <code>false</code>; <code>a and b</code> is
     <code>true</code> when both are; <code>a or b</code> is <code>true</code> when either is;
     <code>a xor b</code> is <code>true</code> when one is and the other isn't; and <code>a
@@ -800,7 +800,12 @@ true xor 1 &lt; 2    -- false
     every value of that attribute's type. <code>r xor s</code> is ◄XOR►, with the same
     heading, and the tuples that agree with a tuple of one operand but with none of the other.
     <code>not r</code> is ◄NOT►: it has every tuple of <var>r</var>'s heading that
-    <var>r</var> doesn't have. Each can have infinitely many tuples, so where they can be used
+    <var>r</var> doesn't have. And <code>r implies s</code> is <code>not r or s</code>: its
+    heading has the attributes of both operands, and it has every tuple of that heading that
+    agrees with no tuple of <var>r</var>, or with a tuple of <var>s</var>, on the attributes
+    that operand has. As between Booleans, it evaluates its right operand only when its left
+    one has a tuple, among those given it (see <ref to="infinite-relations"/>). Each can have
+    infinitely many tuples, so where they can be used
     depends on what the join around them gives them (see <ref to="infinite-relations"/>).
     Between relations with attributes, <code>or</code> evaluates both operands, since neither
     can decide the result alone.</p>
@@ -816,6 +821,7 @@ count{owned and 2 &lt; 1}                              -- 0
 count{owned or Relation{ {name: "Cy", pet: "fish"} }}        -- 3
 count{owned and not Relation{ {name: "Ann", pet: "cat"} }}   -- 1, Bo's dog
 count{owned xor Relation{ {name: "Ann", pet: "cat"} }}       -- 1, Bo's dog
+count{owned and (Relation{ {pet: "dog"} } implies Relation{ {name: "Bo"} })}   -- 2
 count{not Relation{ {flag: true} }}                          -- 1, {flag: false}
     </example>
 
@@ -842,7 +848,8 @@ n &lt;> 0 implies 10 div n > 1 -- nor does this
     has finitely many tuples where the types of those attributes have finitely many values
     (see <ref to="built-in-types"/>), and may have infinitely many otherwise. Each therefore
     needs the join around it to give it the attributes whose types have infinitely many
-    values: a function its parameters, <code>not r</code> the attributes of <var>r</var>, and
+    values: a function its parameters, <code>not r</code> the attributes of <var>r</var>,
+    <code>r implies s</code>, which is <code>not r or s</code>, all its attributes, and
     <code>r or s</code> and <code>r xor s</code> the attributes that not every operand has.
     It is an error if nothing gives one of them all it needs.</p>
 
@@ -854,15 +861,17 @@ n &lt;> 0 implies 10 div n > 1 -- nor does this
     their own, since it drops the attributes they share, and nothing around it gives them
     anything. Each operand of an <code>or</code>, an <code>xor</code>, or a union (see
     <ref to="unions"/>) is given what it is given, as far as the operand has those attributes,
-    and the operand of a <code>not</code> is given all its attributes. A join has finitely many
-    tuples when all its operands do, a <code>not</code> when it is given all it needs, and an
-    <code>or</code>, an <code>xor</code>, or a union when it is, and all its operands have
-    finitely many. Any other operation gives its operands nothing.</p>
+    and the operands of a <code>not</code> or an <code>implies</code> are given all their
+    attributes. A join has finitely many tuples when all its operands do, a <code>not</code>
+    when it is given all it needs, and an <code>implies</code>, an <code>or</code>, an
+    <code>xor</code>, or a union when it is, and all its operands have finitely many. Any other operation gives its operands nothing.</p>
 
     <p>The operands of a join are evaluated in order, and each of these is applied to the join
     of those before it as soon as they give it what it needs: a function is called for each of
     its tuples, <code>not r</code> keeps those of its tuples that <var>r</var>, evaluated with
-    them, doesn't have, and <code>r or s</code> is the union of <var>r</var> and <var>s</var>,
+    them, doesn't have, <code>r implies s</code> keeps those that <var>r</var> doesn't have,
+    or that <var>s</var>, evaluated with those that <var>r</var> has, has, and <code>r or
+    s</code> is the union of <var>r</var> and <var>s</var>,
     each evaluated with them, as <code>r xor s</code> and the unions are what they are of
     their operands, each evaluated with them. An attribute that it needs, but whose type has finitely many
     values, ranges over every value of its type where nothing gives it, though there can be far
@@ -871,7 +880,9 @@ n &lt;> 0 implies 10 div n > 1 -- nor does this
     Approximate is likely to be. <code>and</code> between two operands evaluates its right
     operand only when its left one has a tuple, as far as the left one can be evaluated without
     the right one: what in the left operand waits for what the right one gives it is applied
-    after the right one is evaluated.</p>
+    after the right one is evaluated. <code>implies</code> evaluates its right operand only
+    with those of the tuples given it that its left one has, and not at all when there are
+    none.</p>
 
     <example kind="program" exit="216">
 function area{width: Integer, height: Integer} -> Integer [ width * height ];

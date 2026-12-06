@@ -45,12 +45,13 @@
 //! comparison is Rust's comparison of the two operands, held the same way, and a unary `+` on an
 //! Approximate is its operand. A unary `-` applied to an integer literal that fits in a machine
 //! word is a negative literal, which saves negating it when the program runs. The
-//! language's own operators call no function: `and`, `or`, and `not` are Rust's `&&`, `||`, and
-//! `!`, which evaluate the right operand only when the left doesn't decide, and `a implies b` is
-//! `!a || b`, which does the same.
+//! language's own operators call no function: between Booleans, `and`, `or`, and `not` are
+//! Rust's `&&`, `||`, and `!`, which evaluate the right operand only when the left doesn't
+//! decide, `a implies b` is `!a || b`, which does the same, and `a xor b` is `a != b`.
 //!
-//! A function's name used as a value is the relation the function defines, and `not` and `or` of
-//! relations with attributes are ◄NOT► and ◄OR►. None of them is built whole: in a join, each is
+//! A function's name used as a value is the relation the function defines, and `not`,
+//! `implies`, `or`, and `xor` of relations with attributes, and the unions, are what they are of
+//! relations. None of them is built whole: in a join, each is
 //! applied to the operands evaluated before it, once they give it what the checker says
 //! something must, going through every value of the type of each other attribute it needs (see
 //! [`Generator::joined`]).
@@ -1207,7 +1208,7 @@ impl<'c> Generator<'c> {
                 ..
             }
             | Expression::Binary {
-                operator: BinaryOperator::Or | BinaryOperator::Xor,
+                operator: BinaryOperator::Or | BinaryOperator::Xor | BinaryOperator::Implies,
                 ..
             }
             | Expression::Nary {
@@ -1356,8 +1357,11 @@ impl<'c> Generator<'c> {
     ///   parameter it still lacks;
     /// - `not r` keeps the tuples that `r`, evaluated with each of them, doesn't have, after
     ///   going through every value of the type of each of `r`'s attributes still lacking;
+    /// - `r implies s` keeps the tuples that `r`, evaluated with them, doesn't have, or that `s`,
+    ///   evaluated with those that `r` has, has, and evaluates `s` only if `r` has some;
     /// - `r or s` is the union of `r` and `s`, each evaluated with the tuples, after going
-    ///   through every value of the type of each attribute it lacks.
+    ///   through every value of the type of each attribute it lacks, and `xor` and the unions
+    ///   keep what they keep of their operands, each evaluated with the tuples.
     ///
     /// `and` between two operands is still evaluated only as far as its left operand when that
     /// has no tuples, though it doesn't wait for what in the left operand its right one gives
@@ -1485,6 +1489,15 @@ impl<'c> Generator<'c> {
             plan = match (waiting, branches(waiting)) {
                 (Expression::Name(name), _) => self.called(name, plan)?,
                 (Expression::Unary { operand, .. }, _) => self.negated(scope, operand, plan)?,
+                (
+                    Expression::Binary {
+                        operator: BinaryOperator::Implies,
+                        left,
+                        right,
+                        ..
+                    },
+                    _,
+                ) => self.implied(scope, waiting, left, right, plan)?,
                 (_, Some((kept, operands))) => {
                     self.disjoined(scope, waiting, kept, &operands, plan)?
                 }
@@ -1589,6 +1602,43 @@ impl<'c> Generator<'c> {
         Ok(Plan {
             joined: Some(Joined::Owned(format!(
                 "{{ let __not = {}; ::detour_runtime::minus(__not, &{kept}) }}",
+                joined.reference()
+            ))),
+            ..plan
+        })
+    }
+
+    /// `plan` with `implication`, `left implies right`, applied: the tuples that `left`,
+    /// evaluated with them, doesn't have, or that `right`, evaluated with those that `left` has,
+    /// has, after going through every value of the type of each attribute that `plan` lacks.
+    /// `right` is evaluated only when `left` has some of the tuples.
+    fn implied<'e>(
+        &self,
+        scope: &Scope,
+        implication: &Expression,
+        left: &'e Expression,
+        right: &'e Expression,
+        plan: Plan<'e>,
+    ) -> Result<Plan<'e>, InternalError> {
+        let Some(ty) = self.checked.expression_type(&implication.span()) else {
+            return internal("an `implies` without a type");
+        };
+        let plan = self.completed(plan, attributes_of(&ty))?;
+        let Some(joined) = &plan.joined else {
+            return internal("an `implies` with no attributes");
+        };
+        let given = |name: &str| Plan {
+            joined: Some(Joined::Borrowed(name.to_owned())),
+            heading: plan.heading.clone(),
+            waiting: Vec::new(),
+        };
+        let matched = finished(self.planned(scope, left, given("__implies"))?)?;
+        let kept = finished(self.planned(scope, right, given("__if"))?)?;
+        Ok(Plan {
+            joined: Some(Joined::Owned(format!(
+                "{{ let __implies = {}; let __if = &{matched}; if ::detour_runtime::is_empty(__if) \
+                 {{ (__implies).clone() }} else {{ ::detour_runtime::minus(__implies, \
+                 &::detour_runtime::minus(__if, &{kept})) }} }}",
                 joined.reference()
             ))),
             ..plan
@@ -1769,7 +1819,7 @@ impl<'c> Generator<'c> {
                 ..
             }
             | Expression::Binary {
-                operator: BinaryOperator::Or | BinaryOperator::Xor,
+                operator: BinaryOperator::Or | BinaryOperator::Xor | BinaryOperator::Implies,
                 ..
             }
             | Expression::Nary {
@@ -2230,8 +2280,8 @@ fn branches(expression: &Expression) -> Option<(Kept, Vec<&Expression>)> {
 
 /// What an expression is to the planning of joins (see [`Generator::joined`]).
 enum Shape<'e> {
-    /// A function used as a value, `not`, `or`, or `xor` of relations with attributes, or a
-    /// union, which waits for what the join around it gives it.
+    /// A function used as a value, `not`, `implies`, `or`, or `xor` of relations with
+    /// attributes, or a union, which waits for what the join around it gives it.
     Waits,
     /// `and` between two operands with attributes, which joins them.
     And(&'e Expression, &'e Expression),
@@ -3028,6 +3078,32 @@ mod program {
         contains(
             &rust,
             "let mut b: ::core::primitive::bool = (true && (!false));",
+        );
+    }
+
+    #[test]
+    fn implies_of_relations() {
+        // `implies` keeps the tuples given it that its left operand doesn't have, or that its
+        // right one, evaluated only with those its left one has, has; between Booleans it is
+        // still `!a || b`.
+        let rust = generated(
+            "program {} [
+                 const pets = Relation{ {pet: \"cat\"} };
+                 const cats = Relation{ {pet: \"cat\"} };
+                 const ruled = pets and (cats implies pets);
+                 var plain := true implies false;
+             ];",
+        );
+        contains(
+            &rust,
+            "{ let __implies = __left; let __if = &::detour_runtime::join(&[__implies, &cats]); \
+             if ::detour_runtime::is_empty(__if) { (__implies).clone() } else { \
+             ::detour_runtime::minus(__implies, &::detour_runtime::minus(__if, \
+             &::detour_runtime::join(&[__if, &pets]))) } }",
+        );
+        contains(
+            &rust,
+            "let mut plain: ::core::primitive::bool = (!true || false);",
         );
     }
 

@@ -544,6 +544,26 @@ program {var exit_code: Integer} [ exit_code := count{half}; ];
 }
 
 #[test]
+fn implies_takes_any_relations() {
+    // `r implies s` keeps the tuples given it that don't match `r`, or match `s` too, and
+    // evaluates `s` only where some match `r`, so the division never happens.
+    let file = program(
+        "implies.detour",
+        r#"program {var exit_code: Integer} [
+    const pets = Relation{ {name: "Ann", pet: "cat"}, {name: "Bo", pet: "dog"}, {name: "Cy", pet: "fish"} };
+    const ann = Relation{ {name: "Ann"} };
+    exit_code := count{pets and (Relation{ {pet: "cat"} } implies ann)}
+        + count{pets and (Relation{ {pet: "dog"} } implies ann)} * 10
+        + count{Relation{ {name: "Zed", pet: "cat"} } and (Relation{ {pet: "dog"} } implies (1 div 0 = 1))} * 100
+        + count{Relation{ {f: true} } implies Relation{ {f: false} }} * 50;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(173), "{}", stderr(&output));
+}
+
+#[test]
 fn unions_and_xor() {
     let file = program(
         "unions.detour",

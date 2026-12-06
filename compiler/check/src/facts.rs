@@ -253,15 +253,16 @@ pub(crate) struct Facts {
     pub in_row: Relation,
     /// `{expression, operator}`: the combinations of relations, with their operators as
     /// written: the joins, `"join"`, `"times"`, `"intersect"`, and `"compose"`, the unions,
-    /// `"union"`, `"d_union"`, and `"xunion"`, and `"and"`, `"or"`, and `"xor"`, which are
-    /// ◄AND►, ◄OR►, and ◄XOR► between any relations, Booleans among them, written between two
-    /// operands or in braces.
+    /// `"union"`, `"d_union"`, and `"xunion"`, `"and"`, `"or"`, and `"xor"`, which are ◄AND►,
+    /// ◄OR►, and ◄XOR► between any relations, Booleans among them, written between two operands
+    /// or in braces, and `"implies"`, which is `not r or s` between any relations.
     pub combinations: Relation,
     /// `{expression, operand}`: the operands of each combination, in no order, since none of the
     /// operators depends on one.
     pub combination_operands: Relation,
-    /// `{expression, start, end}`: where each combination's operator is written, or for `and`
-    /// between two operands, which records no position of its own, the whole combination.
+    /// `{expression, start, end}`: where each combination's operator is written, or for `and`,
+    /// `or`, `xor`, or `implies` between two operands, which record no position of their own,
+    /// the whole combination.
     pub combination_spans: Relation,
     /// `{expression, operator, left, right}`: the restrictions of one relation by another, with
     /// their operators as written, `"matching"`, `"not matching"`, `"minus"`, or `"i_minus"`,
@@ -1319,7 +1320,10 @@ impl Rows {
             }
             Expression::Binary {
                 operator:
-                    operator @ (BinaryOperator::And | BinaryOperator::Or | BinaryOperator::Xor),
+                    operator @ (BinaryOperator::And
+                    | BinaryOperator::Or
+                    | BinaryOperator::Xor
+                    | BinaryOperator::Implies),
                 left,
                 right,
                 span: at,
