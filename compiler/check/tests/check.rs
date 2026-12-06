@@ -673,6 +673,84 @@ fn group_and_ungroup_regroup_relations() {
 }
 
 #[test]
+fn project_remove_and_rename_keep_attributes() {
+    let src = in_program(
+        r#"const owned = Relation{ {name: "Ann", pet: "cat", legs: 4} };
+           const pets = owned project {pet, legs as feet};
+           const people = owned remove {pet, legs};
+           const swapped = owned rename {name as pet, pet as name};
+           const any = owned project {};
+           const all = owned remove {name, pet, legs};
+           const pairs = owned group {pet} as pets project {pets};"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        ("pets =", "Relation {feet: Integer, pet: Text}"),
+        ("people =", "Relation {name: Text}"),
+        (
+            "swapped =",
+            "Relation {legs: Integer, name: Text, pet: Text}",
+        ),
+        ("any =", "Boolean"),
+        ("all =", "Boolean"),
+        ("pairs =", "Relation {pets: Relation {pet: Text}}"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    let owned = r#"const owned = Relation{ {name: "Ann", pet: "cat"} };"#;
+    let in_owned = |line: &str| in_program(&format!("{owned} {line}"));
+    assert_eq!(
+        problems(&in_program("const r = 1 project {};")),
+        [problem(
+            "`project` takes a relation, but this is `Integer`",
+            "1"
+        )]
+    );
+    assert_eq!(
+        problems(&in_owned("const r = owned remove {age};")),
+        [problem("there is no `age` to remove", "age")]
+    );
+    assert_eq!(
+        problems(&in_owned("const r = owned rename {age as years};")),
+        [problem("there is no `age` to rename", "age")]
+    );
+    // A projection drops what it doesn't name, so a new name can be one it drops, but not one
+    // it keeps.
+    assert_eq!(
+        problems(&in_owned("const r = owned project {pet as name};")),
+        []
+    );
+    assert_eq!(
+        problems(&in_owned("const r = owned project {pet as name, name};")),
+        [problem(
+            "the result would have two attributes named `name`",
+            "name"
+        )]
+    );
+    assert_eq!(
+        problems(&in_owned("const r = owned rename {pet as name};")),
+        [problem(
+            "the result would have two attributes named `name`",
+            "name"
+        )]
+    );
+    let src = in_owned("const r = owned project {pet as x, name as x};");
+    assert_eq!(
+        found(check(&src), &src),
+        [
+            problem("the result would have two attributes named `x`", "x"),
+            problem("the result would have two attributes named `x`", "x"),
+        ]
+    );
+}
+
+#[test]
 fn only_the_prelude_takes_any_relation() {
     let src = format!("{PROGRAM}procedure p{{r: Relation}} [ ];");
     assert_eq!(

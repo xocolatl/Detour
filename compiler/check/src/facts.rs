@@ -43,8 +43,8 @@
 //! the value a function's body ends with, which is evaluated at a node of its own, after the
 //! body's statements, as if it were one more. Each expression is numbered too, and records the
 //! routine it is in and the statement that evaluates it. What an expression is, a literal, a
-//! variable, an operation, a call of a function, or a grouping or ungrouping of a relation, is in
-//! relations of its own. An operation's
+//! variable, an operation, a call of a function, or an operation of the relational chain, such as
+//! `group` or `project`, is in relations of its own. An operation's
 //! operands and a call's arguments are expressions too, evaluated by the same statement.
 
 use detour_algebra::{Approximate, Attribute, Error, Relation, Type, Value};
@@ -224,21 +224,24 @@ pub(crate) struct Facts {
     pub tuple_attributes: Relation,
     /// `{tuple, attribute, start, end}`: the span of each attribute's name in each tuple.
     pub attribute_spans: Relation,
-    /// `{expression, operand, name}`: the `group` expressions, the expression each one groups,
-    /// and the name of the relation-valued attribute it gathers the grouped attributes into.
+    /// `{expression, operand, operator}`: the operations of the relational chain, the
+    /// expression each applies to, and its operator as written: `"group"`, `"ungroup"`,
+    /// `"project"`, `"remove"`, or `"rename"`.
+    pub chained: Relation,
+    /// `{expression, attribute, becomes}`: the attributes each operation of the relational
+    /// chain names, and the name each has in the result: its own, unless `as` gives it another.
+    /// `ungroup` names one, the attribute it spreads out.
+    pub listed: Relation,
+    /// `{expression, attribute, start, end}`: where each operation names each attribute.
+    pub listed_spans: Relation,
+    /// `{expression, becomes, start, end}`: where each operation gives an attribute a new name
+    /// with `as`.
+    pub renaming_spans: Relation,
+    /// `{expression, name}`: the `group` expressions, and the name of the relation-valued
+    /// attribute each gathers its attributes into.
     pub groupings: Relation,
-    /// `{expression, start, end}`: the span of the name of each `group`'s new attribute.
+    /// `{expression, start, end}`: where each `group` writes that name.
     pub grouping_spans: Relation,
-    /// `{expression, attribute}`: the attributes each `group` gathers.
-    pub grouped: Relation,
-    /// `{expression, attribute, start, end}`: where each `group` names each attribute it
-    /// gathers.
-    pub grouped_spans: Relation,
-    /// `{expression, operand, attribute}`: the `ungroup` expressions, the expression each one
-    /// ungroups, and the relation-valued attribute it spreads out.
-    pub ungroupings: Relation,
-    /// `{expression, start, end}`: the span of the attribute each `ungroup` names.
-    pub ungrouping_spans: Relation,
 }
 
 impl Facts {
@@ -441,37 +444,42 @@ impl Facts {
                 ],
                 rows.attribute_spans,
             )?,
-            groupings: relation(
+            chained: relation(
                 &[
                     ("expression", Integer),
                     ("operand", Integer),
-                    ("name", Text),
+                    ("operator", Text),
                 ],
-                rows.groupings,
+                rows.chained,
             )?,
-            grouping_spans: relation(&spans("expression"), rows.grouping_spans)?,
-            grouped: relation(
-                &[("expression", Integer), ("attribute", Text)],
-                rows.grouped,
+            listed: relation(
+                &[
+                    ("expression", Integer),
+                    ("attribute", Text),
+                    ("becomes", Text),
+                ],
+                rows.listed,
             )?,
-            grouped_spans: relation(
+            listed_spans: relation(
                 &[
                     ("expression", Integer),
                     ("attribute", Text),
                     ("start", Integer),
                     ("end", Integer),
                 ],
-                rows.grouped_spans,
+                rows.listed_spans,
             )?,
-            ungroupings: relation(
+            renaming_spans: relation(
                 &[
                     ("expression", Integer),
-                    ("operand", Integer),
-                    ("attribute", Text),
+                    ("becomes", Text),
+                    ("start", Integer),
+                    ("end", Integer),
                 ],
-                rows.ungroupings,
+                rows.renaming_spans,
             )?,
-            ungrouping_spans: relation(&spans("expression"), rows.ungrouping_spans)?,
+            groupings: relation(&[("expression", Integer), ("name", Text)], rows.groupings)?,
+            grouping_spans: relation(&spans("expression"), rows.grouping_spans)?,
         })
     }
 }
@@ -561,12 +569,12 @@ struct Rows {
     tuple_spans: Vec<Vec<Value>>,
     tuple_attributes: Vec<Vec<Value>>,
     attribute_spans: Vec<Vec<Value>>,
+    chained: Vec<Vec<Value>>,
+    listed: Vec<Vec<Value>>,
+    listed_spans: Vec<Vec<Value>>,
+    renaming_spans: Vec<Vec<Value>>,
     groupings: Vec<Vec<Value>>,
     grouping_spans: Vec<Vec<Value>>,
-    grouped: Vec<Vec<Value>>,
-    grouped_spans: Vec<Vec<Value>>,
-    ungroupings: Vec<Vec<Value>>,
-    ungrouping_spans: Vec<Vec<Value>>,
 }
 
 impl Rows {
@@ -1050,26 +1058,49 @@ impl Rows {
                 name,
                 ..
             } => {
-                let operand = self.expression(routine, statement, operand);
-                self.groupings
-                    .push(vec![id.into(), operand.into(), text(name)]);
+                self.chained(id, routine, statement, operand, "group");
+                for attribute in attributes {
+                    self.listed(id, attribute, attribute);
+                }
+                self.groupings.push(vec![id.into(), text(name)]);
                 let [start, end] = span(&name.span);
                 self.grouping_spans.push(vec![id.into(), start, end]);
-                for attribute in attributes {
-                    self.grouped.push(vec![id.into(), text(attribute)]);
-                    let [start, end] = span(&attribute.span);
-                    self.grouped_spans
-                        .push(vec![id.into(), text(attribute), start, end]);
-                }
             }
             Expression::Ungroup {
                 operand, attribute, ..
             } => {
-                let operand = self.expression(routine, statement, operand);
-                self.ungroupings
-                    .push(vec![id.into(), operand.into(), text(attribute)]);
-                let [start, end] = span(&attribute.span);
-                self.ungrouping_spans.push(vec![id.into(), start, end]);
+                self.chained(id, routine, statement, operand, "ungroup");
+                self.listed(id, attribute, attribute);
+            }
+            Expression::Project {
+                operand,
+                attributes,
+                ..
+            } => {
+                self.chained(id, routine, statement, operand, "project");
+                for renaming in attributes {
+                    self.listed(id, &renaming.attribute, &renaming.name);
+                }
+            }
+            Expression::Remove {
+                operand,
+                attributes,
+                ..
+            } => {
+                self.chained(id, routine, statement, operand, "remove");
+                for attribute in attributes {
+                    self.listed(id, attribute, attribute);
+                }
+            }
+            Expression::Rename {
+                operand,
+                attributes,
+                ..
+            } => {
+                self.chained(id, routine, statement, operand, "rename");
+                for renaming in attributes {
+                    self.listed(id, &renaming.attribute, &renaming.name);
+                }
             }
             Expression::Unary {
                 operator, operand, ..
@@ -1119,6 +1150,37 @@ impl Rows {
         }
 
         id
+    }
+
+    /// The operation of the relational chain numbered `id`, with `operator` as written, applied
+    /// to `operand`, in `routine`, evaluated by `statement`.
+    fn chained(
+        &mut self,
+        id: i64,
+        routine: i64,
+        statement: i64,
+        operand: &Expression,
+        operator: &str,
+    ) {
+        let operand = self.expression(routine, statement, operand);
+        self.chained
+            .push(vec![id.into(), operand.into(), operator.into()]);
+    }
+
+    /// The attribute `attribute`, which the operation of the relational chain numbered `id`
+    /// names, and the name it has in the result: `becomes`, which is the attribute itself where
+    /// no `as` gives it another.
+    fn listed(&mut self, id: i64, attribute: &Name, becomes: &Name) {
+        self.listed
+            .push(vec![id.into(), text(attribute), text(becomes)]);
+        let [start, end] = span(&attribute.span);
+        self.listed_spans
+            .push(vec![id.into(), text(attribute), start, end]);
+        if becomes.span != attribute.span {
+            let [start, end] = span(&becomes.span);
+            self.renaming_spans
+                .push(vec![id.into(), text(becomes), start, end]);
+        }
     }
 
     /// An operand of the operation numbered `operation`, in the role `role`, returning its

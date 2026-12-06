@@ -102,6 +102,14 @@ pub enum TypeExpression {
     },
 }
 
+/// An attribute that a projection or a renaming names, and the name it has in the result:
+/// `name`, which is the attribute's own name unless `as` gives another, as in `a as b`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Renaming {
+    pub attribute: Name,
+    pub name: Name,
+}
+
 /// One attribute of a heading that has types: `name: Type`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttributeType {
@@ -333,6 +341,26 @@ pub enum Expression {
         attribute: Name,
         span: Span,
     },
+    /// `operand project {a, b as c}`: the relation `operand` with only the attributes named,
+    /// each renamed if `as` gives it a name.
+    Project {
+        operand: Box<Expression>,
+        attributes: Vec<Renaming>,
+        span: Span,
+    },
+    /// `operand remove {a, b}`: the relation `operand` without the attributes named.
+    Remove {
+        operand: Box<Expression>,
+        attributes: Vec<Name>,
+        span: Span,
+    },
+    /// `operand rename {a as b}`: the relation `operand` with the attributes named renamed, all
+    /// at once.
+    Rename {
+        operand: Box<Expression>,
+        attributes: Vec<Renaming>,
+        span: Span,
+    },
     /// `Relation{ {a: 1}, ... }`, the relation of the tuples written, whose heading is inferred
     /// from them, or `Relation {a: Integer} { ... }`, with its heading given, as an empty one
     /// needs.
@@ -498,7 +526,10 @@ impl Expression {
             | Expression::Call(Call { span, .. })
             | Expression::Relation { span, .. }
             | Expression::Group { span, .. }
-            | Expression::Ungroup { span, .. } => span.clone(),
+            | Expression::Ungroup { span, .. }
+            | Expression::Project { span, .. }
+            | Expression::Remove { span, .. }
+            | Expression::Rename { span, .. } => span.clone(),
             Expression::Name(name) => name.span.clone(),
         }
     }

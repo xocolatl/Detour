@@ -583,6 +583,27 @@ program {var exit_code: Integer} [
     let output = detour(&["run", &file]);
     assert_eq!(output.status.code(), Some(233), "{}", stderr(&output));
 
+    // Projecting keeps attributes, removing drops them, and renaming swaps two names at once.
+    // A relation with no attributes left is a Boolean: whether there were tuples.
+    let file = program(
+        "projected.detour",
+        r#"function people{r: Relation {name: Text}} -> Integer [ count{r} ];
+program {var exit_code: Integer} [
+    const owned = Relation{
+        {name: "Ann", pet: "cat"}, {name: "Ann", pet: "dog"}, {name: "Bo", pet: "cat"},
+        {name: "Cy", pet: "cat"},
+    };
+    const kinds = owned project {pet as kind};
+    const swapped = owned rename {name as pet, pet as name};
+    exit_code := count{kinds} * 100 + people{owned remove {pet}} * 10
+        + count{swapped project {name}}
+        + (if owned remove {name, pet} and not Relation {a: Integer} {} project {} then 5 else 0);
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(237), "{}", stderr(&output));
+
     // A tuple's values are evaluated in the order they are written, so when two of them fail,
     // the error is the first one's.
     let file = program(

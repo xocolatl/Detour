@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 pub use error::Error;
 pub use operators::{Operator, Undefined};
-pub use ops::{and, and_not, compose, group, not, or, remove, rename, tclose, ungroup};
+pub use ops::{and, and_not, compose, group, not, or, remove, rename, rename_all, tclose, ungroup};
 pub use relation::{Attribute, Relation, Tuple};
 pub use relconst::{Relconst, and_not_relconst, and_relconst};
 pub use value::{Approximate, Heading, RelationValue, Text, Type, Value};

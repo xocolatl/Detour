@@ -162,6 +162,42 @@ pub fn ungroup(relation: &Relation, name: &str) -> Relation {
         .expect("an ungrouping that the checker accepted")
 }
 
+/// `relation project {a, b as c}`: `relation` with only the first attribute of each pair in
+/// `attributes`, renamed to the second.
+pub fn project(relation: &Relation, attributes: &[(&str, &str)]) -> Relation {
+    // The checker makes sure `relation` has each attribute named, and that no two of them end
+    // up with one name.
+    let kept: Vec<&str> = attributes.iter().map(|(attribute, _)| *attribute).collect();
+    relation
+        .project(&kept)
+        .and_then(|projected| projected.rename_all(attributes))
+        .expect("a projection that the checker accepted")
+}
+
+/// `relation remove {a, b}`: `relation` without the attributes `attributes`.
+pub fn remove(relation: &Relation, attributes: &[&str]) -> Relation {
+    // The checker makes sure `relation` has each attribute named.
+    relation
+        .remove(attributes)
+        .expect("a removal that the checker accepted")
+}
+
+/// `relation rename {a as b}`: `relation` with the first attribute of each pair in
+/// `attributes` renamed to the second, all at once.
+pub fn rename(relation: &Relation, attributes: &[(&str, &str)]) -> Relation {
+    // The checker makes sure `relation` has each attribute named, and that no two of its
+    // attributes end up with one name.
+    relation
+        .rename_all(attributes)
+        .expect("a renaming that the checker accepted")
+}
+
+/// The Boolean that a relation with no attributes is: `true` for TABLE_DEE, whose one tuple has
+/// no attributes, and `false` for TABLE_DUM, with no tuples.
+pub fn as_boolean(relation: &Relation) -> bool {
+    relation.cardinality() > 0
+}
+
 /// `count{relation}`: the number of tuples in `relation`.
 pub fn count(relation: &Relation) -> i64 {
     relation.cardinality() as i64

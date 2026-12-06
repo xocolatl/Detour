@@ -13,7 +13,7 @@
     <production name="conjunction"><nt>negation</nt> ( <t>and</t> <nt>negation</nt> )*</production>
     <production name="negation"><t>not</t> <nt>negation</nt> | <nt>comparison</nt></production>
     <production name="comparison"><nt>relational</nt> ( <nt>comparison-operator</nt> <nt>relational</nt> )?</production>
-    <production name="relational"><nt>concatenation</nt> ( <nt>grouping</nt> | <nt>ungrouping</nt> )*</production>
+    <production name="relational"><nt>concatenation</nt> ( <nt>projection</nt> | <nt>removal</nt> | <nt>renaming</nt> | <nt>grouping</nt> | <nt>ungrouping</nt> )*</production>
     <production name="comparison-operator"><t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t></production>
     <production name="concatenation"><nt>sum</nt> ( <t>||</t> <nt>sum</nt> )*</production>
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
@@ -29,7 +29,8 @@
   <p>The grammar gives the operators their precedence. From the tightest to the loosest, they
   are unary <code>+</code> and <code>-</code>; then <code>*</code>, <code>/</code>,
   <code>div</code>, and <code>mod</code>; then binary <code>+</code> and <code>-</code>; then
-  <code>||</code>; then <code>group</code> and <code>ungroup</code>; then the comparisons; then
+  <code>||</code>; then the operations on relations (see <ref to="projection"/>); then the
+  comparisons; then
   <code>not</code>; then <code>and</code>; then
   <code>or</code>; then <code>implies</code>. Binary operators of the same precedence group to
   the left, except the comparisons and <code>implies</code>, which don't group at all: neither
@@ -249,6 +250,60 @@ count{true} + count{false}                                        -- 1
 
   </section>
 
+  <section id="projection">
+    <title>Projection and renaming</title>
+
+    <grammar>
+      <production name="projection"><t>project</t> <t>{</t> ( <nt>projected</nt> ( <t>,</t> <nt>projected</nt> )* <t>,</t>? )? <t>}</t></production>
+      <production name="projected"><nt>name</nt> ( <t>as</t> <nt>name</nt> )?</production>
+      <production name="removal"><t>remove</t> <t>{</t> <nt>name</nt> ( <t>,</t> <nt>name</nt> )* <t>,</t>? <t>}</t></production>
+      <production name="renaming"><t>rename</t> <t>{</t> <nt>name</nt> <t>as</t> <nt>name</nt> ( <t>,</t> <nt>name</nt> <t>as</t> <nt>name</nt> )* <t>,</t>? <t>}</t></production>
+    </grammar>
+
+    <p>The operations on relations, <code>project</code>, <code>remove</code>,
+    <code>rename</code>, <code>group</code>, and <code>ungroup</code> (see
+    <ref to="grouping"/>), each follow the relation they apply to, so a chain of them applies
+    them in the order they are written, each to the result of the ones before. Each takes a
+    relation, and the attributes it names must be that relation's, each named once.</p>
+
+    <p><var>r</var> <code>project {</code><var>a</var>, <var>b</var> <code>as</code>
+    <var>c</var><code>}</code> keeps only the attributes named, here <var>a</var> and
+    <var>b</var>, and gives each the name <code>as</code> gives it, if any, so <var>b</var>
+    becomes <var>c</var>. Its result has the values that the tuples of <var>r</var> have for
+    those attributes, and since equal tuples are one, it can have fewer tuples than
+    <var>r</var>. A new name can be one the projection drops, but the result can't have two
+    attributes of one name. <var>r</var> <code>project {}</code> keeps no attribute, so its
+    result is a Boolean (see <ref to="relation-types"/>): <code>true</code> when <var>r</var>
+    has a tuple, and <code>false</code> when it has none.</p>
+
+    <p><var>r</var> <code>remove {</code><var>a</var><code>}</code> drops the attributes
+    named, and keeps all the others: it is the projection onto the others.</p>
+
+    <p><var>r</var> <code>rename {</code><var>a</var> <code>as</code> <var>b</var><code>}</code>
+    gives the attributes named the names that follow <code>as</code>, all at once, and keeps
+    every attribute and every tuple. So <code>rename {a as b, b as a}</code> swaps two names,
+    while <code>rename {a as b} rename {b as c}</code>, two renamings one after the other,
+    renames <var>a</var> to <var>c</var>. The result can't have two attributes of one
+    name.</p>
+
+    <p>Only <code>project</code> can name no attributes: <code>remove</code> and
+    <code>rename</code> name at least one, since with none they would change nothing.</p>
+
+    <example kind="expressions" given='const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Ann", pet: "dog"}, {name: "Bo", pet: "cat"} };'>
+count{owned project {name}}                        -- 2: Ann and Bo
+count{owned project {pet as kind}}                 -- 2: cats and dogs
+count{owned remove {pet}}                          -- 2, as owned project {name}
+count{owned rename {name as pet, pet as name}}     -- 3
+owned project {}                                   -- true
+owned remove {name, pet}                           -- true
+Relation {name: Text} {} project {}                -- false
+    </example>
+
+    <p><code>project</code>, <code>remove</code>, <code>rename</code>, and <code>group</code>
+    are keywords only where <code>{</code> follows them, and <code>ungroup</code> only where a
+    name does.</p>
+  </section>
+
   <section id="grouping">
     <title>Grouping and ungrouping</title>
 
@@ -258,9 +313,7 @@ count{true} + count{false}                                        -- 1
     </grammar>
 
     <p><code>group</code> and <code>ungroup</code> make relations whose attributes' values are
-    relations, and spread them out again (see <ref to="relation-types"/>). Each applies to the
-    relation before it, so a chain of them applies them in the order they are written, each to
-    the result of the ones before.</p>
+    relations, and spread them out again (see <ref to="relation-types"/>).</p>
 
     <p><var>r</var> <code>group {</code><var>a</var>, <var>b</var><code>} as</code>
     <var>n</var> gathers the attributes <var>a</var> and <var>b</var> into one,
@@ -285,9 +338,6 @@ count{owned group {pet} as pets ungroup pets}      -- 3, as owned
 count{owned group {name, pet} as everything}       -- 1
 count{owned group {name} as name}                  -- 2: the cat's owners, and the dog's
     </example>
-
-    <p><code>group</code> is a keyword only where <code>{</code> follows it, and
-    <code>ungroup</code> only where a name does.</p>
   </section>
 
   <section id="integer-operations">

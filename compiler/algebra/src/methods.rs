@@ -26,9 +26,8 @@
 //! ```
 //!
 //! Each method calls the operator of the same name, so both forms do exactly the same work.
-//! [`Relation::project`] and [`Relation::rename_all`] are conveniences with no operator of their
-//! own: projecting is ◄REMOVE► of every attribute but the ones kept, and renaming several
-//! attributes is one ◄RENAME► after another. ◄NOT► stays a function only, since a method called
+//! [`Relation::project`] is a convenience with no operator of its own: projecting is ◄REMOVE► of
+//! every attribute but the ones kept. ◄NOT► stays a function only, since a method called
 //! `not` would read as Rust's `!`.
 
 use crate::{Error, Relation, Relconst};
@@ -64,14 +63,10 @@ impl Relation {
         crate::ops::rename(self, from, to)
     }
 
-    /// One ◄RENAME► after another, of each pair's first attribute to its second.
-    pub fn rename_all(&self, renames: &[(&str, &str)]) -> Result<Relation, Error> {
-        let mut result = self.clone();
-        for (from, to) in renames {
-            result = result.rename(from, to)?;
-        }
-
-        Ok(result)
+    /// Several ◄RENAME►s at once: see [`crate::rename_all`].
+    #[inline]
+    pub fn rename_all<S: AsRef<str>>(&self, renames: &[(S, S)]) -> Result<Relation, Error> {
+        crate::ops::rename_all(self, renames)
     }
 
     /// ◄REMOVE►: see [`crate::remove`].

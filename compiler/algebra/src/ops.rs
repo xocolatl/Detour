@@ -142,6 +142,37 @@ pub fn rename(r: &Relation, from: &str, to: &str) -> Result<Relation, Error> {
     Ok(r.with_layout(layout.into()))
 }
 
+/// Several ◄RENAME►s at once: `r` with each pair's first attribute renamed to its second, all
+/// together, so that `a` to `b` and `b` to `a` swap them. Each attribute renamed must be `r`'s,
+/// and renamed once, and the result can't have two attributes of one name.
+///
+/// Only names change, so the tuples are shared with `r`, as by [`rename`].
+pub fn rename_all<S: AsRef<str>>(r: &Relation, renames: &[(S, S)]) -> Result<Relation, Error> {
+    let mut layout = r.layout().to_vec();
+    let mut renamed = vec![false; layout.len()];
+    for (from, to) in renames {
+        let from = from.as_ref();
+        let pos = r
+            .position(from)
+            .ok_or_else(|| Error::UnknownAttribute(from.into()))?;
+        if renamed[pos] {
+            return Err(Error::DuplicateAttribute(from.into()));
+        }
+        renamed[pos] = true;
+        layout[pos].name = to.as_ref().into();
+    }
+    for (i, attribute) in layout.iter().enumerate() {
+        if layout[..i]
+            .iter()
+            .any(|earlier| earlier.name == attribute.name)
+        {
+            return Err(Error::DuplicateAttribute(attribute.name.clone()));
+        }
+    }
+
+    Ok(r.with_layout(layout.into()))
+}
+
 /// ◄REMOVE►: `r` without the named attributes.
 ///
 /// Algebra A removes one attribute at a time; removing several at once gives the same result

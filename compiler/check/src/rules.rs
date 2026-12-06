@@ -95,7 +95,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     definite_assignment(f, &v, &mut found)?;
     function_bodies(f, &v, &mut found)?;
     relation_literals(f, &v, &mut found)?;
-    groupings(f, &v, &mut found)?;
+    chain(f, &v, &mut found)?;
     let (calls, arguments) = calls(f, &v, &bindings, &mut found)?;
 
     // The stages after checking find local variables and expressions in the syntax trees by
@@ -1327,53 +1327,35 @@ fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> R
     Ok(())
 }
 
-/// `group` and `ungroup` take relations. `group` gathers attributes its operand has, into one it
-/// doesn't keep; `ungroup` spreads out an attribute its operand has, whose values are relations
-/// with attributes, none of which the operand keeps.
-fn groupings(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+/// The operations of the relational chain take relations, and the attributes they name must be
+/// their operand's. `group` gathers attributes into one that it doesn't keep, and `ungroup`
+/// spreads out an attribute whose values are relations with attributes, none of which it keeps.
+/// The result of `project` or `rename` can't have two attributes of one name.
+fn chain(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    let chain = Chain::new(f, &v.expression_types)?;
     /*
-        const headings: Relation {type: Text, attribute: Text, attribute_type: Text} =
-            headings_of_types{v.expression_types};
-
-        const relation_types: Relation {type: Text} = union{
-            v.expression_types project {type} not matching f.types,
-            Relation{ {type: "Boolean"} },
-        };
-
-        const operands: Relation {
-            expression: Integer, operand: Integer, operator: Text, type: Text,
-        } = union{
-                f.groupings project {expression, operand} times Relation{ {operator: "group"} },
-                f.ungroupings
-                    project {expression, operand}
-                    times Relation{ {operator: "ungroup"} },
-            }
-            join (v.expression_types rename {expression as operand});
+        const chain: Chain = chain{f, types: v.expression_types};
 
         const not_relations: Relation {
             expression: Integer, operand: Integer, operator: Text, type: Text, start: Integer,
             end: Integer,
-        } = operands
-            not matching relation_types
+        } = f.chained
+            join (v.expression_types rename {expression as operand})
+            not matching chain.relations
             join (f.expression_spans rename {expression as operand});
+
+        const missing: Relation {
+            expression: Integer, attribute: Text, operator: Text, start: Integer, end: Integer,
+        } = f.listed_spans
+            matching chain.relations
+            not matching chain.attributes
+            join f.chained
+            project {expression, attribute, operator, start, end};
     */
-    let headings = headings_of_types(&v.expression_types)?;
-    let relation_types = v
-        .expression_types
-        .project(&["type"])?
-        .and_not(&f.types.project(&["type"])?)?
-        .or(&constant("type", "Boolean"))?;
-    let operands = f
-        .groupings
-        .project(&["expression", "operand"])?
-        .and(&constant("operator", "group"))?
-        .or(&f
-            .ungroupings
-            .project(&["expression", "operand"])?
-            .and(&constant("operator", "ungroup"))?)?
-        .and(&v.expression_types.rename("expression", "operand")?)?;
-    let not_relations = operands
-        .and_not(&relation_types)?
+    let not_relations = f
+        .chained
+        .and(&v.expression_types.rename("expression", "operand")?)?
+        .and_not(&chain.relations)?
         .and(&f.expression_spans.rename("expression", "operand")?)?;
     report(found, &not_relations, |row| {
         format!(
@@ -1382,56 +1364,28 @@ fn groupings(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<()
             row.text("type")
         )
     });
-
-    // The attributes named must be the operand's.
-    /*
-        const attributes: Relation {expression: Integer, attribute: Text, attribute_type: Text} =
-            operands
-            matching relation_types
-            join headings
-            project {expression, attribute, attribute_type};
-
-        const ungathered: Relation {
-            expression: Integer, attribute: Text, start: Integer, end: Integer,
-        } = f.grouped_spans
-            matching (operands matching relation_types)
-            not matching attributes;
-
-        const missing: Relation {
-            expression: Integer, operand: Integer, attribute: Text, start: Integer, end: Integer,
-        } = f.ungroupings
-            matching (operands matching relation_types)
-            not matching attributes
-            join f.ungrouping_spans;
-    */
-    let relation_operands = operands.and(&relation_types)?.project(&["expression"])?;
-    let attributes = operands.and(&relation_types)?.and(&headings)?.project(&[
-        "expression",
-        "attribute",
-        "attribute_type",
-    ])?;
-    let named = attributes.project(&["expression", "attribute"])?;
-    let ungathered = f.grouped_spans.and(&relation_operands)?.and_not(&named)?;
-    report(found, &ungathered, |row| {
-        format!("there is no `{}` to group", row.text("attribute"))
-    });
+    let named = chain.attributes.project(&["expression", "attribute"])?;
     let missing = f
-        .ungroupings
-        .and(&relation_operands)?
+        .listed_spans
+        .and(&chain.relations.project(&["expression"])?)?
         .and_not(&named)?
-        .and(&f.ungrouping_spans)?;
+        .and(&f.chained.project(&["expression", "operator"])?)?;
     report(found, &missing, |row| {
-        format!("there is no `{}` to ungroup", row.text("attribute"))
+        format!(
+            "there is no `{}` to {}",
+            row.text("attribute"),
+            row.text("operator")
+        )
     });
 
     // `group`'s new attribute can't be one it keeps.
     /*
         const clashing: Relation {
-            expression: Integer, operand: Integer, name: Text, start: Integer, end: Integer,
+            expression: Integer, name: Text, start: Integer, end: Integer,
         } = f.groupings
             matching (
-                attributes
-                not matching f.grouped
+                chain.attributes
+                not matching f.listed
                 join f.groupings
                 where attribute = name
             )
@@ -1441,7 +1395,7 @@ fn groupings(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<()
         .groupings
         .and(
             &named
-                .and_not(&f.grouped)?
+                .and_not(&f.listed.project(&["expression", "attribute"])?)?
                 .and(&f.groupings)?
                 .and_relconst(&Relconst::equal("attribute", "name"))?
                 .project(&["expression"])?,
@@ -1453,35 +1407,43 @@ fn groupings(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<()
 
     // `ungroup`'s attribute must hold relations with attributes, and none that it keeps.
     /*
+        const ungroupings: Relation {expression: Integer} =
+            f.chained where operator = "ungroup" project {expression};
+
+        const ungrouped: Relation {
+            expression: Integer, attribute: Text, attribute_type: Text, start: Integer,
+            end: Integer,
+        } = f.listed_spans
+            matching ungroupings
+            join (chain.attributes rename {type as attribute_type});
+
         const flat: Relation {
-            expression: Integer, operand: Integer, attribute: Text, attribute_type: Text,
-            start: Integer, end: Integer,
-        } = f.ungroupings
-            join attributes
-            not matching (headings project {type as attribute_type})
-            join f.ungrouping_spans;
+            expression: Integer, attribute: Text, attribute_type: Text, start: Integer,
+            end: Integer,
+        } = ungrouped not matching (chain.headings project {type as attribute_type});
 
         const doubled: Relation {
             expression: Integer, attribute: Text, inner: Text, start: Integer, end: Integer,
-        } = join{
-                f.ungroupings,
-                attributes,
-                headings project {type as attribute_type, attribute as inner},
-            }
+        } = ungrouped
+            join (chain.headings project {type as attribute_type, attribute as inner})
             where inner <> attribute
-            join (attributes project {expression, attribute as inner})
-            join f.ungrouping_spans
+            matching (chain.attributes project {expression, attribute as inner})
             project {expression, attribute, inner, start, end};
     */
-    let flat = f
-        .ungroupings
-        .and(&attributes)?
-        .and_not(
-            &headings
-                .project(&["type"])?
-                .rename("type", "attribute_type")?,
-        )?
-        .and(&f.ungrouping_spans)?;
+    let ungroupings = f
+        .chained
+        .and(&constant("operator", "ungroup"))?
+        .project(&["expression"])?;
+    let ungrouped = f
+        .listed_spans
+        .and(&ungroupings)?
+        .and(&chain.attributes.rename("type", "attribute_type")?)?;
+    let flat = ungrouped.and_not(
+        &chain
+            .headings
+            .project(&["type"])?
+            .rename("type", "attribute_type")?,
+    )?;
     report(found, &flat, |row| {
         format!(
             "`{}` is `{}`, not a relation with attributes",
@@ -1489,23 +1451,36 @@ fn groupings(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<()
             row.text("attribute_type")
         )
     });
-    let doubled = f
-        .ungroupings
-        .and(&attributes)?
+    let doubled = ungrouped
         .and(
-            &headings
+            &chain
+                .headings
                 .project(&["type", "attribute"])?
                 .rename_all(&[("type", "attribute_type"), ("attribute", "inner")])?,
         )?
         .and_relconst(&Relconst::not_equal("inner", "attribute"))?
         .and(&named.rename("attribute", "inner")?)?
-        .and(&f.ungrouping_spans)?
         .project(&["expression", "attribute", "inner", "start", "end"])?;
     report(found, &doubled, |row| {
         format!(
             "ungrouping `{}` would give two attributes named `{}`",
             row.text("attribute"),
             row.text("inner")
+        )
+    });
+
+    // Nor can a projection's result or a renaming's.
+    /*
+        const twice: Relation {expression: Integer, becomes: Text, start: Integer, end: Integer} =
+            f.renaming_spans matching projections{f, chain}.clashes;
+    */
+    let twice = f
+        .renaming_spans
+        .and(&Projections::new(f, &chain)?.clashes)?;
+    report(found, &twice, |row| {
+        format!(
+            "the result would have two attributes named `{}`",
+            row.text("becomes")
         )
     });
 
@@ -1558,27 +1533,84 @@ fn literal_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
     types_of_headings(&typed, &unheaded.and_not(&unsettled)?)
 }
 
-/// `{expression, type}`: the type of each `group` expression whose operand is a relation, as
-/// `types` (`{expression, type}`) has its type, that has every attribute it gathers, and doesn't
-/// keep one named like the attribute it gathers them into. The result keeps the operand's other
-/// attributes, and has that one, whose type is the relation type of the attributes gathered.
-/// `headings` is the [`headings_of_types`] of `types`.
-fn grouping_types(f: &Facts, types: &Relation, headings: &Relation) -> Result<Relation, Error> {
+/// The operands of the relational chain's operations, taken apart, as the types known so far have
+/// them.
+struct Chain {
+    /// `{type, attribute, attribute_type}`: the [`headings_of_types`] of the types.
+    headings: Relation,
+    /// `{expression, operator, type}`: the operations whose operands are relations, with the
+    /// operands' types.
+    relations: Relation,
+    /// `{expression, attribute, type}`: the attributes of those operands.
+    attributes: Relation,
+}
+
+impl Chain {
+    /// The operands, with `types` (`{expression, type}`) the types known so far. A relation type
+    /// is a type that isn't a declared type's name, or else Boolean, the type of the relations
+    /// with no attributes.
+    fn new(f: &Facts, types: &Relation) -> Result<Chain, Error> {
+        /*
+            const headings: Relation {type: Text, attribute: Text, attribute_type: Text} =
+                headings_of_types{types};
+
+            const relation_types: Relation {type: Text} = union{
+                types project {type} not matching f.types,
+                Relation{ {type: "Boolean"} },
+            };
+
+            const relations: Relation {expression: Integer, operator: Text, type: Text} =
+                f.chained
+                join (types rename {expression as operand})
+                matching relation_types
+                project {expression, operator, type};
+
+            const attributes: Relation {expression: Integer, attribute: Text, type: Text} =
+                relations
+                join headings
+                project {expression, attribute, attribute_type as type};
+        */
+        let headings = headings_of_types(types)?;
+        let relation_types = types
+            .project(&["type"])?
+            .and_not(&f.types.project(&["type"])?)?
+            .or(&constant("type", "Boolean"))?;
+        let relations = f
+            .chained
+            .and(&types.rename("expression", "operand")?)?
+            .and(&relation_types)?
+            .project(&["expression", "operator", "type"])?;
+        let attributes = relations
+            .and(&headings)?
+            .project(&["expression", "attribute", "attribute_type"])?
+            .rename("attribute_type", "type")?;
+        Ok(Chain {
+            headings,
+            relations,
+            attributes,
+        })
+    }
+}
+
+/// `{expression, type}`: the type of each `group` whose operand is a relation that has every
+/// attribute it gathers, and doesn't keep one named like the attribute it gathers them into. The
+/// result keeps the operand's other attributes, and has that one, whose type is the relation
+/// type of the attributes gathered.
+fn grouping_types(f: &Facts, chain: &Chain) -> Result<Relation, Error> {
     /*
         const attributes: Relation {expression: Integer, attribute: Text, type: Text} =
-            join{f.groupings, types rename {expression as operand}, headings}
-            project {expression, attribute, attribute_type as type};
+            chain.attributes matching f.groupings;
 
         const gathered: Relation {expression: Integer, attribute: Text, type: Text} =
-            attributes matching f.grouped;
+            attributes matching f.listed;
 
         const kept: Relation {expression: Integer, attribute: Text, type: Text} =
-            attributes not matching f.grouped;
+            attributes not matching f.listed;
 
         const fit: Relation {expression: Integer} =
             f.groupings
-            matching (types rename {expression as operand})
-            not matching (f.grouped not matching attributes)
+            matching chain.relations
+            not matching (f.listed not matching attributes)
             not matching (kept join f.groupings where attribute = name)
             project {expression};
 
@@ -1592,23 +1624,17 @@ fn grouping_types(f: &Facts, types: &Relation, headings: &Relation) -> Result<Re
             expressions: fit,
         };
     */
-    let attributes = f
-        .groupings
-        .and(&types.rename("expression", "operand")?)?
-        .and(headings)?
-        .project(&["expression", "attribute", "attribute_type"])?
-        .rename("attribute_type", "type")?;
-    let gathered = attributes.and(&f.grouped)?;
-    let kept = attributes.and_not(&f.grouped)?;
+    let listed = f.listed.project(&["expression", "attribute"])?;
+    let attributes = chain
+        .attributes
+        .and(&f.groupings.project(&["expression"])?)?;
+    let gathered = attributes.and(&listed)?;
+    let kept = attributes.and_not(&listed)?;
     let fit = f
         .groupings
-        .and(
-            &types
-                .project(&["expression"])?
-                .rename("expression", "operand")?,
-        )?
+        .and(&chain.relations.project(&["expression"])?)?
         .and_not(
-            &f.grouped
+            &listed
                 .and_not(&attributes.project(&["expression", "attribute"])?)?
                 .project(&["expression"])?,
         )?
@@ -1627,26 +1653,24 @@ fn grouping_types(f: &Facts, types: &Relation, headings: &Relation) -> Result<Re
     types_of_headings(&kept.or(&gathered_types)?, &fit)
 }
 
-/// `{expression, type}`: the type of each `ungroup` expression whose operand is a relation, as
-/// `types` (`{expression, type}`) has its type, whose attribute it ungroups is a relation with
-/// attributes, none of which the operand's other attributes are named like. The result has those
-/// other attributes, and the attributes of the relations ungrouped. `headings` is the
-/// [`headings_of_types`] of `types`.
-fn ungrouping_types(f: &Facts, types: &Relation, headings: &Relation) -> Result<Relation, Error> {
+/// `{expression, type}`: the type of each `ungroup` whose operand is a relation, whose attribute
+/// it ungroups is a relation with attributes, none of which the operand's other attributes are
+/// named like. The result has those other attributes, and the attributes of the relations
+/// ungrouped.
+fn ungrouping_types(f: &Facts, chain: &Chain) -> Result<Relation, Error> {
     /*
         const attributes: Relation {expression: Integer, attribute: Text, type: Text} =
-            join{f.ungroupings project {expression, operand}, types rename {expression as operand}, headings}
-            project {expression, attribute, attribute_type as type};
+            chain.attributes matching (f.chained where operator = "ungroup");
 
         const spread: Relation {expression: Integer, attribute: Text, type: Text} =
-            f.ungroupings
-            join attributes
+            attributes
+            matching f.listed
             project {expression, type}
-            join headings
+            join chain.headings
             project {expression, attribute, attribute_type as type};
 
         const kept: Relation {expression: Integer, attribute: Text, type: Text} =
-            attributes not matching f.ungroupings;
+            attributes not matching f.listed;
 
         const fit: Relation {expression: Integer} =
             spread project {expression}
@@ -1655,21 +1679,19 @@ fn ungrouping_types(f: &Facts, types: &Relation, headings: &Relation) -> Result<
         const ungrouping_types: Relation {expression: Integer, type: Text} =
             types_of_headings{attributes: union{kept, spread}, expressions: fit};
     */
-    let attributes = f
-        .ungroupings
-        .project(&["expression", "operand"])?
-        .and(&types.rename("expression", "operand")?)?
-        .and(headings)?
-        .project(&["expression", "attribute", "attribute_type"])?
-        .rename("attribute_type", "type")?;
-    let spread = f
-        .ungroupings
-        .and(&attributes)?
+    let listed = f.listed.project(&["expression", "attribute"])?;
+    let attributes = chain.attributes.and(
+        &f.chained
+            .and(&constant("operator", "ungroup"))?
+            .project(&["expression"])?,
+    )?;
+    let spread = attributes
+        .and(&listed)?
         .project(&["expression", "type"])?
-        .and(headings)?
+        .and(&chain.headings)?
         .project(&["expression", "attribute", "attribute_type"])?
         .rename("attribute_type", "type")?;
-    let kept = attributes.and_not(&f.ungroupings.project(&["expression", "attribute"])?)?;
+    let kept = attributes.and_not(&listed)?;
     let fit = spread.project(&["expression"])?.and_not(
         &spread
             .project(&["expression", "attribute"])?
@@ -1677,6 +1699,131 @@ fn ungrouping_types(f: &Facts, types: &Relation, headings: &Relation) -> Result<
             .project(&["expression"])?,
     )?;
     types_of_headings(&kept.or(&spread)?, &fit)
+}
+
+/// The attributes that `project`, `remove`, and `rename` keep, with the names they have in the
+/// result: `project` and `rename` keep the attributes they name, with the names they give them,
+/// and `remove` and `rename` keep the others.
+struct Projections {
+    /// `{expression, operator}`: the projections and renamings.
+    projections: Relation,
+    /// `{expression, attribute, type}`: the attributes each keeps that it names, by the names
+    /// they have in the result.
+    named: Relation,
+    /// `{expression, attribute, type}`: the attributes each keeps that it doesn't name.
+    others: Relation,
+    /// `{expression, becomes}`: the names that two attributes would have in a result, because
+    /// two attributes are given the same one, or one is given the name of another that is kept.
+    clashes: Relation,
+}
+
+impl Projections {
+    fn new(f: &Facts, chain: &Chain) -> Result<Projections, Error> {
+        /*
+            const projections: Relation {expression: Integer, operator: Text} =
+                f.chained
+                matching Relation{
+                    {operator: "project"}, {operator: "remove"}, {operator: "rename"},
+                }
+                project {expression, operator};
+
+            const attributes: Relation {
+                expression: Integer, attribute: Text, type: Text, operator: Text,
+            } = chain.attributes join projections;
+
+            const named: Relation {expression: Integer, attribute: Text, type: Text} =
+                attributes
+                where operator <> "remove"
+                join f.listed
+                project {expression, becomes as attribute, type};
+
+            const others: Relation {expression: Integer, attribute: Text, type: Text} =
+                attributes
+                where operator <> "project"
+                not matching f.listed
+                project {expression, attribute, type};
+
+            const clashes: Relation {expression: Integer, becomes: Text} = union{
+                f.listed
+                    matching projections
+                    join (f.listed rename {attribute as other})
+                    where attribute <> other
+                    project {expression, becomes},
+                f.listed
+                    matching projections
+                    matching (others project {expression, attribute as becomes})
+                    project {expression, becomes},
+            };
+        */
+        let projections = f
+            .chained
+            .and(
+                &constant("operator", "project")
+                    .or(&constant("operator", "remove"))?
+                    .or(&constant("operator", "rename"))?,
+            )?
+            .project(&["expression", "operator"])?;
+        let attributes = chain.attributes.and(&projections)?;
+        let named = attributes
+            .and_not(&constant("operator", "remove"))?
+            .and(&f.listed)?
+            .project(&["expression", "becomes", "type"])?
+            .rename("becomes", "attribute")?;
+        let others = attributes
+            .and_not(&constant("operator", "project"))?
+            .and_not(&f.listed.project(&["expression", "attribute"])?)?
+            .project(&["expression", "attribute", "type"])?;
+        let listed = f.listed.and(&projections.project(&["expression"])?)?;
+        let clashes = listed
+            .and(&listed.rename("attribute", "other")?)?
+            .and_relconst(&Relconst::not_equal("attribute", "other"))?
+            .project(&["expression", "becomes"])?
+            .or(&listed
+                .and(
+                    &others
+                        .project(&["expression", "attribute"])?
+                        .rename("attribute", "becomes")?,
+                )?
+                .project(&["expression", "becomes"])?)?;
+        Ok(Projections {
+            projections,
+            named,
+            others,
+            clashes,
+        })
+    }
+}
+
+/// `{expression, type}`: the type of each `project`, `remove`, or `rename` whose operand is a
+/// relation that has every attribute it names, and whose result has no two attributes of one
+/// name. The result has the attributes it keeps (see [`Projections`]).
+fn projection_types(f: &Facts, chain: &Chain) -> Result<Relation, Error> {
+    /*
+        const p: Projections = projections{f, chain};
+
+        const fit: Relation {expression: Integer} =
+            p.projections
+            matching chain.relations
+            not matching (f.listed not matching chain.attributes)
+            not matching p.clashes
+            project {expression};
+
+        const projection_types: Relation {expression: Integer, type: Text} =
+            types_of_headings{attributes: union{p.named, p.others}, expressions: fit};
+    */
+    let p = Projections::new(f, chain)?;
+    let fit = p
+        .projections
+        .and(&chain.relations.project(&["expression", "operator"])?)?
+        .and_not(
+            &f.listed
+                .project(&["expression", "attribute"])?
+                .and_not(&chain.attributes.project(&["expression", "attribute"])?)?
+                .project(&["expression"])?,
+        )?
+        .and_not(&p.clashes.project(&["expression"])?)?
+        .project(&["expression"])?;
+    types_of_headings(&p.named.or(&p.others)?, &fit)
 }
 
 /// `{type, attribute, attribute_type}`: the attributes of each relation type among the `type`s of
@@ -2642,7 +2789,7 @@ impl Variables {
         // type is known. An `if` expression has its branches' type when they agree, an operation
         // the result type of the signature its operands fit, a call the result type of the
         // function its arguments fit, a relation literal without a heading the type its values
-        // give it, and a grouping or an ungrouping the type it makes of its operand's; all
+        // give it, and an operation of the relational chain the type it makes of its operand's; all
         // depend on the types of other expressions, which may
         // be variables typed that way, so types are worked out in rounds, until a round finds
         // no more.
@@ -2702,17 +2849,15 @@ impl Variables {
                     where then_type = otherwise_type
                     project {expression, then_type as type};
 
-                const headings: Relation {type: Text, attribute: Text, attribute_type: Text} =
-                    headings_of_types{expression_types};
-
                 const more: Relation {expression: Integer, type: Text} = union{
                     values,
                     conditional_types,
                     operation_types{f, catalog, types: expression_types},
                     call_types{f, bindings, types: expression_types},
                     literal_types{f, types: expression_types},
-                    grouping_types{f, types: expression_types, headings},
-                    ungrouping_types{f, types: expression_types, headings},
+                    grouping_types{f, chain: chain{f, types: expression_types}},
+                    ungrouping_types{f, chain: chain{f, types: expression_types}},
+                    projection_types{f, chain: chain{f, types: expression_types}},
                 };
 
                 -- The variables are those of the round that finds nothing more.
@@ -2765,14 +2910,15 @@ impl Variables {
                 .and_relconst(&Relconst::equal("then_type", "otherwise_type"))?
                 .project(&["expression", "then_type"])?
                 .rename("then_type", "type")?;
-            let headings = headings_of_types(&expression_types)?;
+            let chain = Chain::new(f, &expression_types)?;
             let more = values
                 .or(&conditional_types)?
                 .or(&operation_types(f, catalog, &expression_types)?)?
                 .or(&call_types(f, bindings, &expression_types)?)?
                 .or(&literal_types(f, &expression_types)?)?
-                .or(&grouping_types(f, &expression_types, &headings)?)?
-                .or(&ungrouping_types(f, &expression_types, &headings)?)?;
+                .or(&grouping_types(f, &chain)?)?
+                .or(&ungrouping_types(f, &chain)?)?
+                .or(&projection_types(f, &chain)?)?;
 
             if more == values {
                 return Ok(Variables {

@@ -70,8 +70,8 @@ use std::fmt;
 use detour_check::{Checked, Declaration, Source};
 use detour_syntax::ast::{
     Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Constant, Expression,
-    IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, Parameter, Program, Statement,
-    TupleLiteral, TypeExpression, UnaryOperator,
+    IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, Parameter, Program, Renaming,
+    Statement, TupleLiteral, TypeExpression, UnaryOperator,
 };
 
 /// How each built-in operator the prelude declares is written in Rust, by its heading as
@@ -770,8 +770,12 @@ impl<'c> Generator<'c> {
             Expression::Relation {
                 heading, tuples, ..
             } => return self.relation_literal(scope, heading.as_deref(), tuples),
-            Expression::Group { .. } | Expression::Ungroup { .. } => {
-                return self.regrouping(scope, value);
+            Expression::Group { .. }
+            | Expression::Ungroup { .. }
+            | Expression::Project { .. }
+            | Expression::Remove { .. }
+            | Expression::Rename { .. } => {
+                return self.chained(scope, value);
             }
             Expression::If {
                 condition,
@@ -848,11 +852,20 @@ impl<'c> Generator<'c> {
                 "&{}",
                 self.relation_literal(scope, heading.as_deref(), tuples)?
             )),
-            // A grouping's or an ungrouping's result always has attributes, so it is never a
-            // Boolean, which is the one relation type cheap to copy.
-            Expression::Group { .. } | Expression::Ungroup { .. } => {
-                Ok(format!("&{}", self.regrouping(scope, value)?))
+            Expression::Group { .. }
+            | Expression::Ungroup { .. }
+            | Expression::Project { .. }
+            | Expression::Remove { .. }
+            | Expression::Rename { .. }
+                if is_copy(ty) =>
+            {
+                self.chained(scope, value)
             }
+            Expression::Group { .. }
+            | Expression::Ungroup { .. }
+            | Expression::Project { .. }
+            | Expression::Remove { .. }
+            | Expression::Rename { .. } => Ok(format!("&{}", self.chained(scope, value)?)),
             Expression::If { .. } if is_copy(ty) => self.value(scope, value, ty),
             Expression::If {
                 condition,
@@ -892,45 +905,77 @@ impl<'c> Generator<'c> {
         ))
     }
 
-    /// A `group` or an `ungroup`, as a Rust expression whose value is its result.
-    fn regrouping(&self, scope: &Scope, regrouping: &Expression) -> Result<String, InternalError> {
-        // The relation regrouped, passed by reference.
-        let operand = |operand: &Expression| -> Result<String, InternalError> {
-            let Some(ty) = self.checked.expression_type(&operand.span()) else {
-                return internal("a regrouped relation without a type");
-            };
-            self.argument(scope, operand, &ty)
+    /// An operation of the relational chain, as a Rust expression whose value is its result.
+    fn chained(&self, scope: &Scope, operation: &Expression) -> Result<String, InternalError> {
+        let (Expression::Group { operand, .. }
+        | Expression::Ungroup { operand, .. }
+        | Expression::Project { operand, .. }
+        | Expression::Remove { operand, .. }
+        | Expression::Rename { operand, .. }) = operation
+        else {
+            return internal("an operation of the relational chain that isn't one");
+        };
+        let (Some(ty), Some(operand_type)) = (
+            self.checked.expression_type(&operation.span()),
+            self.checked.expression_type(&operand.span()),
+        ) else {
+            return internal("an operation of the relational chain without a type");
         };
 
-        match regrouping {
-            Expression::Group {
-                operand: relation,
-                attributes,
-                name,
-                ..
-            } => {
-                let attributes: Vec<String> = attributes
-                    .iter()
-                    .map(|attribute| format!("{:?}", attribute.text))
-                    .collect();
-                Ok(format!(
-                    "::detour_runtime::group({}, &[{}], {:?})",
-                    operand(relation)?,
-                    attributes.join(", "),
-                    name.text
-                ))
-            }
-            Expression::Ungroup {
-                operand: relation,
-                attribute,
-                ..
-            } => Ok(format!(
-                "::detour_runtime::ungroup({}, {:?})",
-                operand(relation)?,
-                attribute.text
-            )),
-            _ => internal("a regrouping that is neither a `group` nor an `ungroup`"),
+        // A Boolean is a relation with no attributes, so the only operations it can be the
+        // operand of are those that name none, and they leave it as it is.
+        if operand_type == "Boolean" {
+            return self.value(scope, operand, "Boolean");
         }
+
+        let relation = self.argument(scope, operand, &operand_type)?;
+        let names = |names: &[Name]| -> String {
+            let names: Vec<String> = names
+                .iter()
+                .map(|name| format!("{:?}", name.text))
+                .collect();
+            names.join(", ")
+        };
+        let renamings = |renamings: &[Renaming]| -> String {
+            let pairs: Vec<String> = renamings
+                .iter()
+                .map(|r| format!("({:?}, {:?})", r.attribute.text, r.name.text))
+                .collect();
+            pairs.join(", ")
+        };
+        let result = match operation {
+            Expression::Group {
+                attributes, name, ..
+            } => format!(
+                "::detour_runtime::group({relation}, &[{}], {:?})",
+                names(attributes),
+                name.text
+            ),
+            Expression::Ungroup { attribute, .. } => format!(
+                "::detour_runtime::ungroup({relation}, {:?})",
+                attribute.text
+            ),
+            Expression::Project { attributes, .. } => format!(
+                "::detour_runtime::project({relation}, &[{}])",
+                renamings(attributes)
+            ),
+            Expression::Remove { attributes, .. } => format!(
+                "::detour_runtime::remove({relation}, &[{}])",
+                names(attributes)
+            ),
+            Expression::Rename { attributes, .. } => format!(
+                "::detour_runtime::rename({relation}, &[{}])",
+                renamings(attributes)
+            ),
+            _ => return internal("an operation of the relational chain that isn't one"),
+        };
+
+        // A result with no attributes is a Boolean.
+        Ok(if ty == "Boolean" {
+            format!("::detour_runtime::as_boolean(&{result})")
+        } else {
+            result
+        })
     }
 
     /// An operation or a call of a function, as a Rust expression whose value is its result.

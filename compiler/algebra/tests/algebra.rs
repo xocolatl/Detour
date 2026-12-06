@@ -1,6 +1,6 @@
 use detour_algebra::{
     Attribute, Error, Heading, Relation, Relconst, Type, Value, and, and_not, and_not_relconst,
-    and_relconst, compose, group, not, or, remove, rename, tclose, ungroup,
+    and_relconst, compose, group, not, or, remove, rename, rename_all, tclose, ungroup,
 };
 
 /// `rel!({a: Integer, b: Text} [1, "x"] [2, "y"])` builds a relation in the given layout.
@@ -95,6 +95,27 @@ fn rename_renames_one_attribute() {
     );
     assert_eq!(
         rename(&suppliers(), "x", "y").unwrap_err(),
+        Error::UnknownAttribute("x".into())
+    );
+}
+
+#[test]
+fn rename_all_renames_at_once() {
+    // Each renaming sees the attributes as they were, so two can swap names.
+    assert_eq!(
+        rename_all(&suppliers(), &[("s", "city"), ("city", "s")]).unwrap(),
+        rel!({city: Text, s: Text} ["S1", "London"] ["S2", "Paris"] ["S3", "Paris"])
+    );
+    assert_eq!(
+        rename_all(&suppliers(), &[("s", "x"), ("city", "x")]).unwrap_err(),
+        Error::DuplicateAttribute("x".into())
+    );
+    assert_eq!(
+        rename_all(&suppliers(), &[("s", "x"), ("s", "y")]).unwrap_err(),
+        Error::DuplicateAttribute("s".into())
+    );
+    assert_eq!(
+        rename_all(&suppliers(), &[("x", "y")]).unwrap_err(),
         Error::UnknownAttribute("x".into())
     );
 }

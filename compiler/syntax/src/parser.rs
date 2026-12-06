@@ -35,7 +35,8 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 use crate::ast::{
     Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Constant, Expression, File,
     IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter, Program,
-    Span, Statement, TupleAttribute, TupleLiteral, TypeDeclaration, TypeExpression, UnaryOperator,
+    Renaming, Span, Statement, TupleAttribute, TupleLiteral, TypeDeclaration, TypeExpression,
+    UnaryOperator,
 };
 
 /// What a block holds: a statement, or the value it ends with.
@@ -87,6 +88,14 @@ const DECLARATION_STARTS: [&str; 6] = ["type", "function", "procedure", "program
 
 /// Words that start statements the parser doesn't handle yet.
 const UNSUPPORTED_STATEMENTS: [&str; 2] = ["transaction", "return"];
+
+/// Whether an attribute that a relational operator names can be given a new name with `as`.
+#[derive(Clone, Copy)]
+enum As {
+    Never,
+    Optional,
+    Always,
+}
 
 struct Parser<'s> {
     src: &'s str,
@@ -1076,36 +1085,24 @@ impl<'s> Parser<'s> {
 
     /// The operators of precedence `level` and tighter, each level grouping to the left.
     /// The relational chain: operators on relations, applied from left to right, each to
-    /// everything before it. `group` is a keyword where `{` follows it, `ungroup` where a name
-    /// does, and `as` where it follows the braces of `group`.
+    /// everything before it. Each operator's word is a keyword only where what follows it can
+    /// continue the operator: `{` for `group`, `project`, `remove`, and `rename`, and a name for
+    /// `ungroup`.
     fn relational(&mut self) -> Option<Expression> {
         let mut operand = self.binary(0)?;
         loop {
+            let start = operand.span().start;
+            let braces = self.symbol_at(1, "{");
             operand = match self.word_at(0) {
-                Some("group") if self.symbol_at(1, "{") => {
+                Some("group") if braces => {
                     self.keyword();
-                    self.expect_symbol("{")?;
-                    let mut attributes: Vec<Name> = Vec::new();
-                    loop {
-                        let attribute = self.name("an attribute name", Highlight::Parameter)?;
-                        if attributes.iter().any(|other| other.text == attribute.text) {
-                            self.error(
-                                attribute.span.clone(),
-                                format!("`{}` is grouped more than once", attribute.text),
-                            );
-                        }
-                        attributes.push(attribute);
-                        if !self.eat_symbol(",") || self.at_symbol("}") {
-                            break;
-                        }
-                    }
-                    self.expect_symbol("}")?;
+                    let (attributes, _) = self.attribute_list("grouped", As::Never, false)?;
                     self.expect_keyword("as")?;
                     let name = self.name("an attribute name", Highlight::Parameter)?;
                     Expression::Group {
-                        span: operand.span().start..name.span.end,
+                        span: start..name.span.end,
                         operand: Box::new(operand),
-                        attributes,
+                        attributes: attributes.into_iter().map(|a| a.attribute).collect(),
                         name,
                     }
                 }
@@ -1115,14 +1112,85 @@ impl<'s> Parser<'s> {
                     self.keyword();
                     let attribute = self.name("an attribute name", Highlight::Parameter)?;
                     Expression::Ungroup {
-                        span: operand.span().start..attribute.span.end,
+                        span: start..attribute.span.end,
                         operand: Box::new(operand),
                         attribute,
+                    }
+                }
+                Some("project") if braces => {
+                    self.keyword();
+                    let (attributes, close) =
+                        self.attribute_list("projected", As::Optional, true)?;
+                    Expression::Project {
+                        span: start..close.end,
+                        operand: Box::new(operand),
+                        attributes,
+                    }
+                }
+                Some("remove") if braces => {
+                    self.keyword();
+                    let (attributes, close) = self.attribute_list("removed", As::Never, false)?;
+                    Expression::Remove {
+                        span: start..close.end,
+                        operand: Box::new(operand),
+                        attributes: attributes.into_iter().map(|a| a.attribute).collect(),
+                    }
+                }
+                Some("rename") if braces => {
+                    self.keyword();
+                    let (attributes, close) = self.attribute_list("renamed", As::Always, false)?;
+                    Expression::Rename {
+                        span: start..close.end,
+                        operand: Box::new(operand),
+                        attributes,
                     }
                 }
                 _ => return Some(operand),
             };
         }
+    }
+
+    /// The braces after a relational operator's keyword, and the attributes they name, each
+    /// once, with `as` and a new name where `naming` allows or requires one. `verb` says what the
+    /// operator does to them, for the error when one is named twice, and `empty` whether the
+    /// braces can name none. Returns the attributes, and the closing brace's span.
+    fn attribute_list(
+        &mut self,
+        verb: &str,
+        naming: As,
+        empty: bool,
+    ) -> Option<(Vec<Renaming>, Span)> {
+        self.expect_symbol("{")?;
+        let mut attributes: Vec<Renaming> = Vec::new();
+        if !(empty && self.at_symbol("}")) {
+            loop {
+                let attribute = self.name("an attribute name", Highlight::Parameter)?;
+                if attributes
+                    .iter()
+                    .any(|other| other.attribute.text == attribute.text)
+                {
+                    self.error(
+                        attribute.span.clone(),
+                        format!("`{}` is {verb} more than once", attribute.text),
+                    );
+                }
+                let name = match naming {
+                    As::Never => attribute.clone(),
+                    As::Optional if self.word_at(0) != Some("as") => attribute.clone(),
+                    As::Optional | As::Always => {
+                        self.expect_keyword("as")?;
+                        self.name("an attribute name", Highlight::Parameter)?
+                    }
+                };
+                attributes.push(Renaming { attribute, name });
+                if !self.eat_symbol(",") || self.at_symbol("}") {
+                    break;
+                }
+            }
+        }
+        let close = self.expect_symbol("}")?;
+
+        Some((attributes, close))
     }
 
     fn binary(&mut self, level: usize) -> Option<Expression> {
@@ -1746,6 +1814,20 @@ mod tests {
     /// The expression assigned in `procedure p{} [ x := <src>; ];`, written back out with
     /// parentheses around every operation, to show how it grouped.
     fn grouped(src: &str) -> String {
+        fn renamings(attributes: &[Renaming]) -> String {
+            let attributes: Vec<String> = attributes
+                .iter()
+                .map(|a| {
+                    if a.name.text == a.attribute.text {
+                        a.attribute.text.clone()
+                    } else {
+                        format!("{} as {}", a.attribute.text, a.name.text)
+                    }
+                })
+                .collect();
+            attributes.join(", ")
+        }
+
         fn show(expression: &Expression) -> String {
             match expression {
                 Expression::Integer { digits, .. } | Expression::Approximate { digits, .. } => {
@@ -1772,6 +1854,25 @@ mod tests {
                 Expression::Ungroup {
                     operand, attribute, ..
                 } => format!("({} ungroup {})", show(operand), attribute.text),
+                Expression::Project {
+                    operand,
+                    attributes,
+                    ..
+                } => format!("({} project {{{}}})", show(operand), renamings(attributes)),
+                Expression::Remove {
+                    operand,
+                    attributes,
+                    ..
+                } => {
+                    let attributes: Vec<&str> =
+                        attributes.iter().map(|a| a.text.as_str()).collect();
+                    format!("({} remove {{{}}})", show(operand), attributes.join(", "))
+                }
+                Expression::Rename {
+                    operand,
+                    attributes,
+                    ..
+                } => format!("({} rename {{{}}})", show(operand), renamings(attributes)),
                 Expression::Relation { tuples, .. } => {
                     let tuples: Vec<String> = tuples
                         .iter()
@@ -2550,6 +2651,43 @@ mod tests {
             [problem("expected an attribute name, found `}`", "}")]
         );
         assert_eq!(grouped("r group {a, b,} as c"), "(r group {a, b} as c)");
+    }
+
+    #[test]
+    fn project_remove_and_rename_chain_with_group() {
+        assert_eq!(
+            grouped("r project {a, b as c} remove {c} rename {a as b, b as a}"),
+            "(((r project {a, b as c}) remove {c}) rename {a as b, b as a})"
+        );
+        assert_eq!(grouped("r project {} = true"), "((r project {}) = true)");
+        assert_eq!(
+            grouped("r group {a} as b project {b,}"),
+            "((r group {a} as b) project {b})"
+        );
+        // Only `project` can name no attribute: `remove {}` and `rename {}` would change
+        // nothing.
+        assert_eq!(
+            problems("procedure p{} [ x := r remove {}; ];"),
+            [problem("expected an attribute name, found `}`", "}")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := r rename {}; ];"),
+            [problem("expected an attribute name, found `}`", "}")]
+        );
+        assert_eq!(grouped("project{a} + remove"), "(project{a} + remove)");
+
+        assert_eq!(
+            problems("procedure p{} [ x := r project {a, a as b}; ];"),
+            [problem("`a` is projected more than once", "a")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := r remove {a as b}; ];"),
+            [problem("expected `}`, found `as`", "as")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := r rename {a}; ];"),
+            [problem("expected `as`, found `}`", "}")]
+        );
     }
 
     #[test]
