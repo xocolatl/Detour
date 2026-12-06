@@ -252,8 +252,9 @@ pub(crate) struct Facts {
     /// there: its attributes can be named like variables.
     pub in_row: Relation,
     /// `{expression, operator}`: the combinations of relations, with their operators as
-    /// written: `"join"`, `"times"`, `"intersect"`, `"compose"`, or `"and"`, which is ◄AND►
-    /// between any relations, Booleans among them, written between two operands or in braces.
+    /// written: `"join"`, `"times"`, `"intersect"`, `"compose"`, `"and"`, which is ◄AND►
+    /// between any relations, Booleans among them, or `"or"`, which is ◄OR► between any
+    /// relations, both written between two operands or in braces.
     pub combinations: Relation,
     /// `{expression, operand}`: the operands of each combination, in no order, since none of the
     /// operators depends on one.
@@ -267,8 +268,11 @@ pub(crate) struct Facts {
     pub restrictions: Relation,
     /// `{expression, start, end}`: where each one's operator is written.
     pub restriction_spans: Relation,
+    /// `{expression, operand}`: the expressions that are `not`, ◄NOT► of any relation, Booleans
+    /// among them, and their operands.
+    pub negations: Relation,
     /// `{expression, operator}`: the associative operators applied to lists of operands, as
-    /// written, such as `"or"`, `"+"`, or `"||"`. `and` is a combination instead.
+    /// written, such as `"+"` or `"||"`. `and` and `or` are combinations instead.
     pub nary: Relation,
     /// `{expression, operand}`: the operands of each, in no order, since none of the rules
     /// depends on one.
@@ -552,6 +556,10 @@ impl Facts {
                 rows.restrictions,
             )?,
             restriction_spans: relation(&spans("expression"), rows.restriction_spans)?,
+            negations: relation(
+                &[("expression", Integer), ("operand", Integer)],
+                rows.negations,
+            )?,
             nary: relation(&[("expression", Integer), ("operator", Text)], rows.nary)?,
             nary_operands: relation(
                 &[("expression", Integer), ("operand", Integer)],
@@ -684,6 +692,7 @@ struct Rows {
     in_row: Vec<Vec<Value>>,
     restrictions: Vec<Vec<Value>>,
     restriction_spans: Vec<Vec<Value>>,
+    negations: Vec<Vec<Value>>,
     nary: Vec<Vec<Value>>,
     nary_operands: Vec<Vec<Value>>,
     nary_spans: Vec<Vec<Value>>,
@@ -1250,11 +1259,11 @@ impl Rows {
                 self.restriction_spans.push(vec![id.into(), start, end]);
             }
             Expression::Nary {
-                operator: BinaryOperator::And,
+                operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
                 operands,
                 keyword,
                 ..
-            } => self.combination(id, routine, statement, "and", operands, keyword),
+            } => self.combination(id, routine, statement, operator.symbol(), operands, keyword),
             Expression::Nary {
                 operator,
                 operands,
@@ -1289,6 +1298,14 @@ impl Rows {
                 self.computed(id, routine, statement, attributes);
             }
             Expression::Unary {
+                operator: UnaryOperator::Not,
+                operand,
+                ..
+            } => {
+                let operand = self.expression(routine, statement, operand);
+                self.negations.push(vec![id.into(), operand.into()]);
+            }
+            Expression::Unary {
                 operator, operand, ..
             } => {
                 self.operations
@@ -1296,12 +1313,19 @@ impl Rows {
                 self.operand(id, routine, statement, operand, "operand");
             }
             Expression::Binary {
-                operator: BinaryOperator::And,
+                operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
                 left,
                 right,
                 span: at,
             } => {
-                self.combination(id, routine, statement, "and", [&**left, &**right], at);
+                self.combination(
+                    id,
+                    routine,
+                    statement,
+                    operator.symbol(),
+                    [&**left, &**right],
+                    at,
+                );
             }
             Expression::Binary {
                 operator,

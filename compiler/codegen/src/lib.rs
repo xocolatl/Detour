@@ -49,10 +49,11 @@
 //! `!`, which evaluate the right operand only when the left doesn't decide, and `a implies b` is
 //! `!a || b`, which does the same.
 //!
-//! A function's name used as a value is the relation the function defines, which is never built
-//! whole: in a join, the function is called for each tuple of the operands evaluated before it,
-//! once they give it the parameters the checker says something must, going through every value
-//! of the type of each other parameter (see [`Generator::joined`]).
+//! A function's name used as a value is the relation the function defines, and `not` and `or` of
+//! relations with attributes are ◄NOT► and ◄OR►. None of them is built whole: in a join, each is
+//! applied to the operands evaluated before it, once they give it what the checker says
+//! something must, going through every value of the type of each other attribute it needs (see
+//! [`Generator::joined`]).
 //!
 //! An `if` expression is Rust's `if`, so only the chosen branch is evaluated. Where its value is
 //! passed by reference, as a Text argument is, each branch gives a reference. A branch that is a
@@ -72,7 +73,7 @@
 //! didn't resolve, is a bug in the compiler, reported as an [`InternalError`].
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use detour_check::{Checked, Declaration, Source};
@@ -1078,7 +1079,7 @@ impl<'c> Generator<'c> {
         else {
             return internal("a combination that isn't one");
         };
-        if self.calls_functions(combination) {
+        if self.planned_as_join(combination) {
             return self.joined(scope, combination);
         }
         let Some(ty) = self.checked.expression_type(&combination.span()) else {
@@ -1154,7 +1155,7 @@ impl<'c> Generator<'c> {
         left: &Expression,
         right: &Expression,
     ) -> Result<String, InternalError> {
-        if self.calls_functions(operation) {
+        if self.planned_as_join(operation) {
             return self.joined(scope, operation);
         }
         let (Some(ty), Some(left_type)) = (
@@ -1185,117 +1186,216 @@ impl<'c> Generator<'c> {
         self.checked.function(&name.span).is_some()
     }
 
-    /// Whether functions used as values take part in `expression`: whether it is one, or a join
-    /// that has one among the operands the checker takes together with its own (see
-    /// [`Generator::joined`]).
-    fn calls_functions(&self, expression: &Expression) -> bool {
+    /// Whether the expression is a relation with attributes, as its type says.
+    fn attributed(&self, expression: &Expression) -> bool {
+        self.checked
+            .expression_type(&expression.span())
+            .is_some_and(|ty| ty != "Boolean")
+    }
+
+    /// What `expression` is to the planning of joins (see [`Generator::joined`]).
+    fn shape<'e>(&self, expression: &'e Expression) -> Shape<'e> {
         match expression {
-            Expression::Name(name) => self.is_function(name),
+            Expression::Name(name) if self.is_function(name) => Shape::Waits,
+            Expression::Unary {
+                operator: UnaryOperator::Not,
+                ..
+            }
+            | Expression::Binary {
+                operator: BinaryOperator::Or,
+                ..
+            }
+            | Expression::Nary {
+                operator: BinaryOperator::Or,
+                ..
+            } if self.attributed(expression) => Shape::Waits,
+            Expression::Binary {
+                operator: BinaryOperator::And,
+                left,
+                right,
+                ..
+            } if self.attributed(expression) => Shape::And(left, right),
+            Expression::Nary {
+                operator: BinaryOperator::And,
+                operands,
+                ..
+            } if self.attributed(expression) => Shape::Joins(operands),
+            Expression::Combination {
+                operator: Combiner::Join | Combiner::Times | Combiner::Intersect,
+                operands,
+                ..
+            } => Shape::Joins(operands),
             Expression::Combination {
                 operator: Combiner::Compose,
                 operands,
                 ..
-            } => operands.iter().any(|operand| self.joins_functions(operand)),
-            _ => self.joins_functions(expression),
+            } => Shape::Compose(operands),
+            _ => Shape::Alone,
         }
     }
 
-    /// Whether `operand` is a function used as a value, or one of the joins whose operands are
-    /// taken together with those around it, with such a function among them.
-    fn joins_functions(&self, operand: &Expression) -> bool {
-        match operand {
-            Expression::Name(name) => self.is_function(name),
-            Expression::Binary {
-                operator: BinaryOperator::And,
-                left,
-                right,
-                ..
-            } => self.joins_functions(left) || self.joins_functions(right),
-            Expression::Nary {
-                operator: BinaryOperator::And,
-                operands,
-                ..
-            } => operands.iter().any(|operand| self.joins_functions(operand)),
-            Expression::Combination {
-                operator, operands, ..
-            } if *operator != Combiner::Compose => {
-                operands.iter().any(|operand| self.joins_functions(operand))
-            }
-            _ => false,
+    /// Whether `expression` is planned as [`Generator::joined`] says: whether it is a function
+    /// used as a value, a `not` or an `or` of relations with attributes, or a join or `compose`
+    /// with one of those among the operands the checker takes together with its own.
+    fn planned_as_join(&self, expression: &Expression) -> bool {
+        match self.shape(expression) {
+            Shape::Compose(operands) => operands.iter().any(|operand| self.waits_in(operand)),
+            _ => self.waits_in(expression),
+        }
+    }
+
+    /// Whether `operand` waits for what the join around it gives it, or is one of the joins
+    /// whose operands are taken together with those around it, with such an operand among them.
+    fn waits_in(&self, operand: &Expression) -> bool {
+        match self.shape(operand) {
+            Shape::Waits => true,
+            Shape::And(left, right) => self.waits_in(left) || self.waits_in(right),
+            Shape::Joins(operands) => operands.iter().any(|operand| self.waits_in(operand)),
+            Shape::Compose(_) | Shape::Alone => false,
         }
     }
 
     /// Whether `operand` is functions used as values and nothing else, as one, or as the
-    /// operands of the joins whose operands are taken together with those around them.
+    /// operands of the joins whose operands are taken together with those around them. Unlike
+    /// a `not` or an `or`, a function evaluates nothing until it is given a tuple.
     fn only_functions(&self, operand: &Expression) -> bool {
-        match operand {
-            Expression::Name(name) => self.is_function(name),
-            Expression::Binary {
-                operator: BinaryOperator::And,
-                left,
-                right,
-                ..
-            } => self.only_functions(left) && self.only_functions(right),
-            Expression::Nary {
-                operator: BinaryOperator::And,
-                operands,
-                ..
-            } => operands.iter().all(|operand| self.only_functions(operand)),
-            Expression::Combination {
-                operator, operands, ..
-            } if *operator != Combiner::Compose => {
+        match (operand, self.shape(operand)) {
+            (Expression::Name(_), Shape::Waits) => true,
+            (_, Shape::And(left, right)) => self.only_functions(left) && self.only_functions(right),
+            (_, Shape::Joins(operands)) => {
                 operands.iter().all(|operand| self.only_functions(operand))
             }
             _ => false,
         }
     }
 
-    /// A join that functions used as values take part in, or such a function alone, as a Rust
-    /// expression whose value is its result. The checker takes the operands of `and`, `join`,
+    /// Whether `expression` can be evaluated given the attributes `given`, as the checker works
+    /// that out (see `detour_check`'s finiteness): every function, `not`, and `or` in it has
+    /// what it needs from `given`, or from the operands of its group that can be evaluated.
+    fn evaluable(&self, expression: &Expression, given: &BTreeSet<String>) -> bool {
+        let has = |needs: Vec<String>, given: &BTreeSet<String>| {
+            needs.iter().all(|attribute| given.contains(attribute))
+        };
+        match (expression, self.shape(expression)) {
+            (
+                Expression::Binary {
+                    operator: BinaryOperator::Or,
+                    left,
+                    right,
+                    ..
+                },
+                Shape::Waits,
+            ) => {
+                has(self.checked.needs(&expression.span()), given)
+                    && self.evaluable(left, given)
+                    && self.evaluable(right, given)
+            }
+            (
+                Expression::Nary {
+                    operator: BinaryOperator::Or,
+                    operands,
+                    ..
+                },
+                Shape::Waits,
+            ) => {
+                has(self.checked.needs(&expression.span()), given)
+                    && operands
+                        .iter()
+                        .all(|operand| self.evaluable(operand, given))
+            }
+            (_, Shape::Waits) => has(self.checked.needs(&expression.span()), given),
+            (_, Shape::And(..) | Shape::Joins(_)) => {
+                let mut leaves = Vec::new();
+                self.leaves(expression, &mut leaves);
+                self.closes(&leaves, given.clone())
+            }
+            (_, Shape::Compose(operands)) => {
+                let leaves: Vec<&Expression> = operands.iter().collect();
+                self.closes(&leaves, BTreeSet::new())
+            }
+            (_, Shape::Alone) => true,
+        }
+    }
+
+    /// Whether the operands of a group, `leaves`, can all be evaluated, starting from the
+    /// attributes `given`, and adding those of each operand once it can be.
+    fn closes(&self, leaves: &[&Expression], mut given: BTreeSet<String>) -> bool {
+        let mut pending: Vec<&Expression> = leaves.to_vec();
+        loop {
+            let before = pending.len();
+            pending.retain(|leaf| {
+                if !self.evaluable(leaf, &given) {
+                    return true;
+                }
+                if let Some(ty) = self.checked.expression_type(&leaf.span()) {
+                    given.extend(attributes_of(&ty).into_keys());
+                }
+                false
+            });
+            if pending.is_empty() {
+                return true;
+            }
+            if pending.len() == before {
+                return false;
+            }
+        }
+    }
+
+    /// The operands of `expression`'s group, with those of the joins among them in place of the
+    /// joins, and theirs in turn.
+    fn leaves<'e>(&self, expression: &'e Expression, leaves: &mut Vec<&'e Expression>) {
+        match self.shape(expression) {
+            Shape::And(left, right) => {
+                self.leaves(left, leaves);
+                self.leaves(right, leaves);
+            }
+            Shape::Joins(operands) => {
+                for operand in operands {
+                    self.leaves(operand, leaves);
+                }
+            }
+            Shape::Waits | Shape::Compose(_) | Shape::Alone => leaves.push(expression),
+        }
+    }
+
+    /// A join that takes part in it what waits for what the join gives it, or such an operand
+    /// alone, as a Rust expression whose value is its result. Those that wait are functions
+    /// used as values, `not`, and `or`. The checker takes the operands of `and`, `join`,
     /// `times`, and `intersect` nested in one another together, and those of a `compose`
-    /// together, and makes sure that every function among them gets each parameter whose type
-    /// has infinitely many values from them. So the operands are evaluated as each is written,
-    /// in order, joining each with what came before, and each function is called for every
-    /// tuple of that join as soon as it has those parameters, going through every value of the
-    /// type of each it still lacks. `and` between two operands is still evaluated only as far as
-    /// its left operand when that has no tuples, though it doesn't wait for a function in the
-    /// left operand that its right one gives parameters to.
+    /// together, and makes sure each that waits gets what it needs from them. So the operands
+    /// are evaluated as each is written, in order, joining each with what came before, and each
+    /// that waits is applied to that join as soon as it has what it needs:
+    ///
+    /// - a function is called for every tuple, going through every value of the type of each
+    ///   parameter it still lacks;
+    /// - `not r` keeps the tuples that `r`, evaluated with each of them, doesn't have, after
+    ///   going through every value of the type of each of `r`'s attributes still lacking;
+    /// - `r or s` is the union of `r` and `s`, each evaluated with the tuples, after going
+    ///   through every value of the type of each attribute it lacks.
+    ///
+    /// `and` between two operands is still evaluated only as far as its left operand when that
+    /// has no tuples, though it doesn't wait for what in the left operand its right one gives
+    /// what it needs.
     fn joined(&self, scope: &Scope, root: &Expression) -> Result<String, InternalError> {
         let Some(ty) = self.checked.expression_type(&root.span()) else {
             return internal("a join without a type");
         };
-        let operands: Vec<&Expression> = match root {
-            Expression::Combination {
-                operator: Combiner::Compose,
-                operands,
-                ..
-            } => operands.iter().collect(),
+        let operands: Vec<&Expression> = match self.shape(root) {
+            Shape::Compose(operands) => operands.iter().collect(),
             _ => vec![root],
         };
         let mut plan = Plan::default();
         for operand in operands {
             plan = self.planned(scope, operand, plan)?;
         }
-        if !plan.deferred.is_empty() {
-            return internal("a function that nothing gives its parameters");
-        }
-        let Some(joined) = plan.joined else {
-            return internal("a join with nothing in it");
-        };
-        let joined = joined.owned();
+        let joined = finished(plan)?;
 
         // `compose` drops the attributes its operands share, which leaves the attributes of its
         // type, and a result with none is a Boolean.
         if ty == "Boolean" {
             return Ok(format!("::detour_runtime::as_boolean(&{joined})"));
         }
-        if matches!(
-            root,
-            Expression::Combination {
-                operator: Combiner::Compose,
-                ..
-            }
-        ) {
+        if let Shape::Compose(_) = self.shape(root) {
             let kept: Vec<String> = attributes_of(&ty)
                 .into_keys()
                 .map(|name| format!("({name:?}, {name:?})"))
@@ -1308,28 +1408,23 @@ impl<'c> Generator<'c> {
         Ok(joined)
     }
 
-    /// `plan` with `operand` joined in, and every function it defers called that can be.
+    /// `plan` with `operand` joined in, and everything waiting applied that can be.
     fn planned<'e>(
         &self,
         scope: &Scope,
         operand: &'e Expression,
         mut plan: Plan<'e>,
     ) -> Result<Plan<'e>, InternalError> {
-        match operand {
-            Expression::Name(name) if self.is_function(name) => {
-                plan.deferred.push(name);
-                self.called(plan)
+        match self.shape(operand) {
+            Shape::Waits => {
+                plan.waiting.push(operand);
+                self.applied(scope, plan)
             }
 
             // `and` between two operands evaluates its right operand only if its left one, as
             // far as it can be evaluated, has tuples. A right operand that is only functions
             // calls them for each of those tuples, so it needs no test.
-            Expression::Binary {
-                operator: BinaryOperator::And,
-                left,
-                right,
-                ..
-            } if self.joins_functions(operand) => {
+            Shape::And(left, right) if self.waits_in(operand) => {
                 let left = self.planned(scope, left, plan)?;
                 let Some(evaluated) = left.joined.as_ref().filter(|_| !self.only_functions(right))
                 else {
@@ -1342,7 +1437,7 @@ impl<'c> Generator<'c> {
                     Plan {
                         joined: Some(Joined::Borrowed("__left".to_owned())),
                         heading: left.heading.clone(),
-                        deferred: left.deferred.clone(),
+                        waiting: left.waiting.clone(),
                     },
                 )?;
                 let Some(joined) = &right.joined else {
@@ -1362,16 +1457,7 @@ impl<'c> Generator<'c> {
                     ..right
                 })
             }
-            Expression::Nary {
-                operator: BinaryOperator::And,
-                operands,
-                ..
-            }
-            | Expression::Combination {
-                operands,
-                operator: Combiner::Join | Combiner::Times | Combiner::Intersect,
-                ..
-            } if self.joins_functions(operand) => {
+            Shape::Joins(operands) if self.waits_in(operand) => {
                 for operand in operands {
                     plan = self.planned(scope, operand, plan)?;
                 }
@@ -1392,72 +1478,182 @@ impl<'c> Generator<'c> {
                     )),
                 });
                 plan.heading.extend(attributes_of(&ty));
-                self.called(plan)
+                self.applied(scope, plan)
             }
         }
     }
 
-    /// `plan` with each function it defers called that has, among the attributes joined so far,
-    /// every parameter that the checker says something must give it, until none is left that
-    /// does. Its other parameters range over every value of their types.
-    fn called<'e>(&self, mut plan: Plan<'e>) -> Result<Plan<'e>, InternalError> {
-        while let Some(at) = plan.deferred.iter().position(|name| {
-            self.checked
-                .needs(&name.span)
+    /// `plan` with each operand waiting applied that has what it needs among the attributes
+    /// joined so far, until none is left that does.
+    fn applied<'e>(&self, scope: &Scope, mut plan: Plan<'e>) -> Result<Plan<'e>, InternalError> {
+        loop {
+            let given: BTreeSet<String> = plan.heading.keys().cloned().collect();
+            let Some(at) = plan
+                .waiting
                 .iter()
-                .all(|parameter| plan.heading.contains_key(parameter))
-        }) {
-            let name = plan.deferred.remove(at);
-            let Some(declaration) = self.checked.function(&name.span) else {
-                return internal(format!("`{}` is no function", name.text));
+                .position(|waiting| self.evaluable(waiting, &given))
+            else {
+                return Ok(plan);
             };
-            let (function, written) = self.callee(&declaration)?;
-            let Some(result) = &function.result else {
-                return internal(format!("`{}` has no result", name.text));
-            };
-
-            // The parameters nothing gives range over every value of their types.
-            let mut reads = Vec::new();
-            for parameter in &function.parameters {
-                let (attribute, ty) = (parameter.name.text.clone(), parameter.ty.text());
-                if !plan.heading.contains_key(&attribute) {
-                    let values = format!(
-                        "::detour_runtime::values({attribute:?}, {})",
-                        engine_type(&ty)?
-                    );
-                    plan.joined = Some(match plan.joined {
-                        None => Joined::Owned(values),
-                        Some(joined) => Joined::Owned(format!(
-                            "::detour_runtime::join(&[{}, &{values}])",
-                            joined.reference()
-                        )),
-                    });
-                    plan.heading.insert(attribute.clone(), ty.clone());
+            let waiting = plan.waiting.remove(at);
+            plan = match waiting {
+                Expression::Name(name) => self.called(name, plan)?,
+                Expression::Unary { operand, .. } => self.negated(scope, operand, plan)?,
+                Expression::Binary { left, right, .. } => {
+                    self.disjoined(scope, waiting, &[&**left, &**right], plan)?
                 }
-                reads.push((attribute, ty));
-            }
-            let joined = plan
-                .joined
-                .unwrap_or_else(|| Joined::Owned("::detour_runtime::as_relation(true)".to_owned()));
+                Expression::Nary { operands, .. } => {
+                    let operands: Vec<&Expression> = operands.iter().collect();
+                    self.disjoined(scope, waiting, &operands, plan)?
+                }
+                _ => return internal("an operand waiting that can't"),
+            };
+        }
+    }
 
-            // Each tuple's parameters are held as `const` parameters are, which is how the
-            // function takes them.
-            let passed: Vec<String> = reads.iter().map(|(name, _)| identifier(name)).collect();
-            let names: Vec<String> = reads.iter().map(|(name, _)| format!("{name:?}")).collect();
-            let result_type = result.text();
-            plan.joined = Some(Joined::Owned(format!(
-                "::detour_runtime::apply({}, &[{}], ({:?}, {}), |__tuple, __at| {{ {} \
-                 ::detour_runtime::Value::from({}) }})",
-                joined.reference(),
-                names.join(", "),
-                name.text,
-                engine_type(&result_type)?,
-                tuple_bindings(&reads).join(" "),
-                call(function, &written, &passed)?
-            )));
-            plan.heading.insert(name.text.clone(), result_type);
+    /// `plan` with every value of the type of each of `attributes` that it lacks joined in.
+    fn completed<'e>(
+        &self,
+        mut plan: Plan<'e>,
+        attributes: BTreeMap<String, String>,
+    ) -> Result<Plan<'e>, InternalError> {
+        for (attribute, ty) in attributes {
+            if plan.heading.contains_key(&attribute) {
+                continue;
+            }
+            let values = format!(
+                "::detour_runtime::values({attribute:?}, {})",
+                engine_type(&ty)?
+            );
+            plan.joined = Some(Joined::Owned(match plan.joined {
+                None => values,
+                Some(joined) => {
+                    format!(
+                        "::detour_runtime::join(&[{}, &{values}])",
+                        joined.reference()
+                    )
+                }
+            }));
+            plan.heading.insert(attribute, ty);
         }
         Ok(plan)
+    }
+
+    /// `plan` with the function `name` stands for called for each of its tuples, which give it
+    /// the parameters something must, after going through every value of the type of each
+    /// other parameter.
+    fn called<'e>(&self, name: &Name, plan: Plan<'e>) -> Result<Plan<'e>, InternalError> {
+        let Some(declaration) = self.checked.function(&name.span) else {
+            return internal(format!("`{}` is no function", name.text));
+        };
+        let (function, written) = self.callee(&declaration)?;
+        let Some(result) = &function.result else {
+            return internal(format!("`{}` has no result", name.text));
+        };
+        let reads: Vec<(String, String)> = function
+            .parameters
+            .iter()
+            .map(|parameter| (parameter.name.text.clone(), parameter.ty.text()))
+            .collect();
+        let mut plan = self.completed(plan, reads.iter().cloned().collect())?;
+        let joined = plan
+            .joined
+            .unwrap_or_else(|| Joined::Owned("::detour_runtime::as_relation(true)".to_owned()));
+
+        // Each tuple's parameters are held as `const` parameters are, which is how the function
+        // takes them.
+        let passed: Vec<String> = reads.iter().map(|(name, _)| identifier(name)).collect();
+        let names: Vec<String> = reads.iter().map(|(name, _)| format!("{name:?}")).collect();
+        let result_type = result.text();
+        plan.joined = Some(Joined::Owned(format!(
+            "::detour_runtime::apply({}, &[{}], ({:?}, {}), |__tuple, __at| {{ {} \
+             ::detour_runtime::Value::from({}) }})",
+            joined.reference(),
+            names.join(", "),
+            name.text,
+            engine_type(&result_type)?,
+            tuple_bindings(&reads).join(" "),
+            call(function, &written, &passed)?
+        )));
+        plan.heading.insert(name.text.clone(), result_type);
+        Ok(plan)
+    }
+
+    /// `plan` with `not operand` applied: the tuples that `operand`, evaluated with them, doesn't
+    /// have, after going through every value of the type of each of its attributes that `plan`
+    /// lacks.
+    fn negated<'e>(
+        &self,
+        scope: &Scope,
+        operand: &'e Expression,
+        plan: Plan<'e>,
+    ) -> Result<Plan<'e>, InternalError> {
+        let Some(ty) = self.checked.expression_type(&operand.span()) else {
+            return internal("a `not` without a type");
+        };
+        let plan = self.completed(plan, attributes_of(&ty))?;
+        let Some(joined) = &plan.joined else {
+            return internal("a `not` with no attributes");
+        };
+        let kept = finished(self.planned(
+            scope,
+            operand,
+            Plan {
+                joined: Some(Joined::Borrowed("__not".to_owned())),
+                heading: plan.heading.clone(),
+                waiting: Vec::new(),
+            },
+        )?)?;
+        Ok(Plan {
+            joined: Some(Joined::Owned(format!(
+                "{{ let __not = {}; ::detour_runtime::minus(__not, &{kept}) }}",
+                joined.reference()
+            ))),
+            ..plan
+        })
+    }
+
+    /// `plan` with the `or` of `operands`, `disjunction`, applied: the union of the operands,
+    /// each evaluated with its tuples, after going through every value of the type of each
+    /// attribute of the `or` that the operand lacks.
+    fn disjoined<'e>(
+        &self,
+        scope: &Scope,
+        disjunction: &Expression,
+        operands: &[&'e Expression],
+        plan: Plan<'e>,
+    ) -> Result<Plan<'e>, InternalError> {
+        let Some(ty) = self.checked.expression_type(&disjunction.span()) else {
+            return internal("an `or` without a type");
+        };
+        let mut branches = Vec::new();
+        for operand in operands {
+            let branch = self.planned(
+                scope,
+                operand,
+                Plan {
+                    joined: plan
+                        .joined
+                        .as_ref()
+                        .map(|_| Joined::Borrowed("__or".to_owned())),
+                    heading: plan.heading.clone(),
+                    waiting: Vec::new(),
+                },
+            )?;
+            let branch = finished(self.completed(branch, attributes_of(&ty))?)?;
+            branches.push(format!("&{branch}"));
+        }
+        let union = format!("::detour_runtime::or(&[{}])", branches.join(", "));
+        let mut heading = plan.heading;
+        heading.extend(attributes_of(&ty));
+        Ok(Plan {
+            joined: Some(Joined::Owned(match plan.joined {
+                None => union,
+                Some(joined) => format!("{{ let __or = {}; {union} }}", joined.reference()),
+            })),
+            heading,
+            waiting: plan.waiting,
+        })
     }
 
     /// Whether `operand` is a relation with attributes, rather than a Boolean.
@@ -1578,7 +1774,21 @@ impl<'c> Generator<'c> {
                 return Ok(format!("::detour_runtime::Integer::from({value}_i64)"));
             }
 
-            // The language's own operators.
+            // The language's own operators. `not` and `or` of relations with attributes are
+            // ◄NOT► and ◄OR►, planned as joins are, since they take what the join around them
+            // gives them.
+            Expression::Unary {
+                operator: UnaryOperator::Not,
+                ..
+            }
+            | Expression::Binary {
+                operator: BinaryOperator::Or,
+                ..
+            }
+            | Expression::Nary {
+                operator: BinaryOperator::Or,
+                ..
+            } if self.attributed(operation) => return self.joined(scope, operation),
             Expression::Unary {
                 operator: UnaryOperator::Not,
                 operand,
@@ -1636,7 +1846,7 @@ impl<'c> Generator<'c> {
                 for operand in operands {
                     attributed |= self.has_attributes(operand)?;
                 }
-                if *operator == BinaryOperator::And && self.calls_functions(operation) {
+                if *operator == BinaryOperator::And && self.planned_as_join(operation) {
                     return self.joined(scope, operation);
                 }
                 if *operator == BinaryOperator::And && attributed {
@@ -1957,16 +2167,42 @@ enum Held {
 /// Detour type.
 type Scope<'a> = HashMap<&'a str, (Held, String)>;
 
-/// A join being planned, with functions used as values among its operands (see
+/// A join being planned, with operands that wait for what it gives them (see
 /// [`Generator::joined`]).
 #[derive(Default)]
 struct Plan<'e> {
-    /// The join of the operands evaluated so far, with the functions called so far, if any.
+    /// The join of the operands evaluated so far, with those that waited applied, if any.
     joined: Option<Joined>,
     /// Its attributes, with their types.
     heading: BTreeMap<String, String>,
-    /// The functions whose parameters it doesn't have yet.
-    deferred: Vec<&'e Name>,
+    /// The operands that wait for what it doesn't have yet.
+    waiting: Vec<&'e Expression>,
+}
+
+/// The Rust for the relation `plan` has joined, where nothing is left waiting.
+fn finished(plan: Plan) -> Result<String, InternalError> {
+    if !plan.waiting.is_empty() {
+        return internal("an operand that nothing gives what it needs");
+    }
+    match plan.joined {
+        Some(joined) => Ok(joined.owned()),
+        None => internal("a join with nothing in it"),
+    }
+}
+
+/// What an expression is to the planning of joins (see [`Generator::joined`]).
+enum Shape<'e> {
+    /// A function used as a value, or `not` or `or` of relations with attributes, which waits
+    /// for what the join around it gives it.
+    Waits,
+    /// `and` between two operands with attributes, which joins them.
+    And(&'e Expression, &'e Expression),
+    /// `and` of a list of operands with attributes, or `join`, `times`, or `intersect`.
+    Joins(&'e [Expression]),
+    /// `compose`, whose operands are a group of their own.
+    Compose(&'e [Expression]),
+    /// Anything else, which is evaluated on its own.
+    Alone,
 }
 
 /// A relation, as Rust that gives it.
@@ -2754,6 +2990,46 @@ mod program {
         contains(
             &rust,
             "let mut b: ::core::primitive::bool = (true && (!false));",
+        );
+    }
+
+    #[test]
+    fn not_and_or_of_relations() {
+        // `not` keeps the tuples of the join around it that its operand, evaluated with them,
+        // doesn't have, and `or` is the union of its operands, each evaluated with them.
+        let rust = generated(
+            "program {} [
+                 const nums = Relation{ {a: 1}, {a: 2} };
+                 const one = Relation{ {a: 1} };
+                 const others = nums and not one;
+                 const some = nums and (one or nums);
+             ];",
+        );
+        contains(
+            &rust,
+            "{ let __not = __left; ::detour_runtime::minus(__not, \
+             &::detour_runtime::join(&[__not, &one])) }",
+        );
+        contains(
+            &rust,
+            "{ let __or = __left; ::detour_runtime::or(&[&::detour_runtime::join(&[__or, &one]), \
+             &::detour_runtime::join(&[__or, &nums])]) }",
+        );
+
+        // Attributes that nothing gives go through every value of their types.
+        let rust = generated("program {} [ const unflagged = not Relation{ {f: true} }; ];");
+        contains(
+            &rust,
+            "{ let __not = &::detour_runtime::values(\"f\", ::detour_runtime::Type::Boolean); \
+             ::detour_runtime::minus(__not, &::detour_runtime::join(&[__not, ",
+        );
+
+        // Between Booleans, they are still Rust's.
+        let rust = generated("program {} [ var b := not (1 < 2) or false; ];");
+        contains(
+            &rust,
+            "let mut b: ::core::primitive::bool = ((!(&::detour_runtime::Integer::from(1_i64) < \
+             &::detour_runtime::Integer::from(2_i64))) || false);",
         );
     }
 

@@ -269,33 +269,13 @@ program {var exit_code: Integer} [
     same name.</p>
 
     <p>A function used as a value has a tuple for each combination of values of its
-    parameters, at most, so it has finitely many tuples if all its parameters' types have
-    finitely many values (see <ref to="built-in-types"/>), and may have infinitely many
-    otherwise. A relation that may have infinitely many tuples can be used only where
-    something gives the function the parameters whose types have infinitely many values: it
-    must be an operand of a join (see <ref to="joins"/> and <ref to="boolean-operations"/>)
-    with another operand that has those parameters as attributes, and has finitely many
-    tuples. The operands of <code>and</code>, <code>join</code>, <code>times</code>, and
-    <code>intersect</code> nested in one another are taken together for this, since they are
-    all one join however they are grouped, while those of a <code>compose</code> are taken
-    together on their own, since it drops the attributes they share. An operand gives the
-    others its attributes once it has finitely many tuples, which another function can have
-    once something gives it its parameters, and a join has finitely many tuples when all its
-    operands do. It is an error for a function used as a value to have a parameter whose type
-    has infinitely many values and that nothing gives it.</p>
-
-    <p>A function in a join is called for each tuple of the join of the operands evaluated
-    before it, once those give it its parameters, as soon as they do, with the tuple's values
-    of the parameters as its arguments. Each parameter that nothing gives ranges over every
-    value of its type, of which there are finitely many, though there can be far too many to go
-    through: an implementation may limit how many values a parameter goes through, and going
-    through more is then a runtime error, as going through every Approximate is likely to be.
-    Where the tuple has an attribute named like the function already, the join
-    keeps it only if its value is the function's result. A runtime error in the function's
-    body is a runtime error of the expression. <code>and</code> between two operands evaluates
-    its right operand only when its left one has a tuple, as far as the left one can be
-    evaluated without the right one: a function in the left operand that the right one gives
-    parameters to is called after the right one is evaluated.</p>
+    parameters, at most, so it may have infinitely many, and can be used only where the join
+    around it gives it the parameters whose types have infinitely many values (see
+    <ref to="infinite-relations"/>). In a join, it is called for each tuple of the operands
+    evaluated before it, once they give it those parameters, with the tuple's values of the
+    parameters as its arguments, and the join keeps the tuple with the function's result, or
+    only if its value is the result where it has an attribute named like the function already.
+    A runtime error in the function's body is a runtime error of the expression.</p>
 
     <example kind="program" exit="15">
 function area{width: Integer, height: Integer} -> Integer [ width * height ];
@@ -313,14 +293,6 @@ program {var exit_code: Integer} [
     <code>xor</code> has a tuple for each of the four combinations of two Booleans, which
     nothing needs to give it, and <code>sixes</code> keeps the one area that is 6, so the
     program ends with exit status 2 + 8 + 5, which is 15.</p>
-
-    <example kind="declarations" valid="no">
-function area{width: Integer, height: Integer} -> Integer [ width * height ];
-function largest{} -> Integer [ count{area} ];
-    </example>
-
-    <p>Nothing gives <code>area</code> its parameters, which are Integers, so it may have
-    infinitely many tuples, and <code>count</code> can't count them.</p>
   </section>
 
   <section id="relation-literals">
@@ -507,8 +479,8 @@ count{true extend {a := 1}}                                 -- 1
     of its operands or how they are grouped, so the braces show neither. <code>compose</code>
     has no such form, since <code>(r compose s) compose t</code> and <code>r compose (s compose
     t)</code> can differ. The operands are evaluated in the order they are written, but for
-    functions used as values, which are called once the other operands give them their
-    parameters (see <ref to="function-values"/>).</p>
+    functions used as values, <code>not</code>, and <code>or</code>, which wait for what the
+    other operands give them (see <ref to="infinite-relations"/>).</p>
 
     <p>A Boolean shares no attributes, so it can be an operand of <code>times</code>, and of
     <code>intersect</code> with other Booleans: <code>r times true</code> is <code>r</code>, and
@@ -726,8 +698,8 @@ true = false       -- false
 false or 1 &lt; 2    -- true
     </example>
 
-    <p><code>not</code>, <code>or</code>, and <code>implies</code> take Booleans and produce a
-    Boolean, and so does <code>and</code> when it takes Booleans: <code>not a</code> is
+    <p><code>implies</code> takes Booleans and produces a Boolean, and so do <code>not</code>,
+    <code>and</code>, and <code>or</code> when they take Booleans: <code>not a</code> is
     <code>true</code> when <var>a</var> is <code>false</code>; <code>a and b</code> is
     <code>true</code> when both are; <code>a or b</code> is <code>true</code> when either is;
     and <code>a implies b</code>, which is <code>not a or b</code>, is <code>true</code> unless
@@ -742,14 +714,31 @@ false or 1 &lt; 2    -- true
     of one with every tuple of the other where they share none, and keeps a relation's tuples
     or none of them where one operand is a Boolean. As between Booleans, it evaluates its right
     operand only when its left one has a tuple, since otherwise the result has none, except for
-    a function in the left operand that the right one gives parameters to (see
-    <ref to="function-values"/>).</p>
+    what in the left operand waits for what the right one gives it (see
+    <ref to="infinite-relations"/>).</p>
+
+    <p><code>or</code> and <code>not</code> take any relations too. <code>r or s</code> is
+    ◄OR►: its heading has the attributes of both operands, which must give those they share the
+    same types, and it has every tuple of that heading that agrees with a tuple of
+    <var>r</var>, or with a tuple of <var>s</var>, on the attributes that operand has. So it is
+    the union of operands with the same attributes, and where an operand lacks an attribute,
+    each of its tuples goes with every value of that attribute's type. <code>not r</code> is
+    ◄NOT►: it has every tuple of <var>r</var>'s heading that <var>r</var> doesn't have. Either
+    can have infinitely many tuples, so where they can be used depends on what the join around
+    them gives them (see <ref to="infinite-relations"/>). Between relations with attributes,
+    <code>or</code> evaluates both operands, since neither can decide the result alone.</p>
 
     <example kind="expressions" given='const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Bo", pet: "dog"} };'>
 count{owned and Relation{ {pet: "cat", legs: 4} }}   -- 1: Ann's cat
 count{owned and Relation{ {x: 1}, {x: 2} }}          -- 4
 count{owned and 1 &lt; 2}                              -- 2
 count{owned and 2 &lt; 1}                              -- 0
+    </example>
+
+    <example kind="expressions" given='const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Bo", pet: "dog"} };'>
+count{owned or Relation{ {name: "Cy", pet: "fish"} }}        -- 3
+count{owned and not Relation{ {name: "Ann", pet: "cat"} }}   -- 1: Bo's dog
+count{not Relation{ {flag: true} }}                          -- 1: {flag: false}
     </example>
 
     <example kind="expressions" given="var n := 0;">
@@ -761,6 +750,82 @@ n &lt;> 0 implies 10 div n > 1 -- nor does this
       <p><code>implies</code> says the same as <code>not a or b</code>, but it reads as what is
       meant where a condition states a rule, as constraints do.</p>
     </note>
+  </section>
+
+  <section id="infinite-relations">
+    <title>Relations with infinitely many tuples</title>
+
+    <p>A function used as a value has a tuple for each combination of values of its parameters
+    that it gives a result for (see <ref to="function-values"/>), <code>not r</code> one for
+    each tuple of <var>r</var>'s heading that <var>r</var> doesn't have, and <code>r or
+    s</code> one for each tuple of <var>r</var> with every value of each attribute only
+    <var>s</var> has, and the other way around (see <ref to="boolean-operations"/>). So each
+    has finitely many tuples where the types of those attributes have finitely many values
+    (see <ref to="built-in-types"/>), and may have infinitely many otherwise. Each therefore
+    needs the join around it to give it the attributes whose types have infinitely many
+    values: a function its parameters, <code>not r</code> the attributes of <var>r</var>, and
+    <code>r or s</code> the attributes that not every operand has. It is an error if nothing
+    gives one of them all it needs.</p>
+
+    <p>What the join around an expression gives it is worked out as follows. The operands of
+    <code>and</code>, <code>join</code>, <code>times</code>, and <code>intersect</code> nested
+    in one another are taken together, since they are all one join however they are grouped,
+    and each operand that has finitely many tuples gives the others its attributes, as does
+    what the join itself is given. The operands of a <code>compose</code> are taken together on
+    their own, since it drops the attributes they share, and nothing around it gives them
+    anything. Each operand of an <code>or</code> is given what the <code>or</code> is given,
+    as far as it has those attributes, and the operand of a <code>not</code> is given all its
+    attributes. A join has finitely many tuples when all its operands do, a <code>not</code>
+    when it is given all it needs, and an <code>or</code> when it is, and all its operands have
+    finitely many. Any other operation gives its operands nothing.</p>
+
+    <p>The operands of a join are evaluated in order, and each of these is applied to the join
+    of those before it as soon as they give it what it needs: a function is called for each of
+    its tuples, <code>not r</code> keeps those of its tuples that <var>r</var>, evaluated with
+    them, doesn't have, and <code>r or s</code> is the union of <var>r</var> and <var>s</var>,
+    each evaluated with them. An attribute that it needs, but whose type has finitely many
+    values, ranges over every value of its type where nothing gives it, though there can be far
+    too many to go through: an implementation may limit how many values an attribute goes
+    through, and going through more is then a runtime error, as going through every
+    Approximate is likely to be. <code>and</code> between two operands evaluates its right
+    operand only when its left one has a tuple, as far as the left one can be evaluated without
+    the right one: what in the left operand waits for what the right one gives it is applied
+    after the right one is evaluated.</p>
+
+    <example kind="program" exit="216">
+function area{width: Integer, height: Integer} -> Integer [ width * height ];
+function xor{a: Boolean, b: Boolean} -> Boolean [ a &lt;> b ];
+
+program {var exit_code: Integer} [
+    const nums = Relation{ {a: 1}, {a: 2}, {a: 3} };
+    const one = Relation{ {a: 1} };
+    const flags = Relation{ {f: true} };
+    const sizes = Relation{ {width: 2, height: 3, area: 7}, {width: 2, height: 3, area: 6} };
+    exit_code := count{nums and not one}                    -- 2 and 3
+        + count{nums and (one or Relation{ {a: 3} })} * 10  -- 1 and 3
+        + count{not flags} * 100                            -- {f: false}
+        + count{nums and (one or flags)}                    -- 1 with both flags, 2 and 3 with true
+        + count{sizes and not area} * 10                    -- the area of 7
+        + count{not xor} * 20;                              -- 4 of the 8 tuples
+];
+    </example>
+
+    <p>The program ends with exit status 2 + 20 + 100 + 4 + 10 + 80, which is 216.</p>
+
+    <example kind="declarations" valid="no">
+function area{width: Integer, height: Integer} -> Integer [ width * height ];
+function largest{} -> Integer [ count{area} ];
+    </example>
+
+    <p>Nothing gives <code>area</code> its parameters, which are Integers, so it may have
+    infinitely many tuples, and <code>count</code> can't count them.</p>
+
+    <example kind="statements" valid="no">
+const others = not Relation{ {a: 1} };
+    </example>
+
+    <p>Nothing gives the <code>not</code> its attribute <var>a</var>, an Integer, so it may have
+    infinitely many tuples.</p>
   </section>
 
   <section id="conditional-expressions">

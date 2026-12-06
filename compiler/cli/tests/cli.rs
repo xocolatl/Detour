@@ -544,6 +544,33 @@ program {var exit_code: Integer} [ exit_code := count{half}; ];
 }
 
 #[test]
+fn not_and_or_take_any_relations() {
+    // `not` keeps what the join around it gives it that its operand doesn't have, or goes
+    // through every value of a type with finitely many, and `or` is the union of its operands,
+    // with every value of each attribute an operand lacks.
+    let file = program(
+        "not-or.detour",
+        r#"function area{width: Integer, height: Integer} -> Integer [ width * height ];
+function xor{a: Boolean, b: Boolean} -> Boolean [ a <> b ];
+program {var exit_code: Integer} [
+    const nums = Relation{ {a: 1}, {a: 2}, {a: 3} };
+    const one = Relation{ {a: 1} };
+    const flags = Relation{ {f: true} };
+    const sizes = Relation{ {width: 2, height: 3, area: 7}, {width: 2, height: 3, area: 6} };
+    exit_code := count{nums and not one}
+        + count{nums and (one or Relation{ {a: 3} })} * 10
+        + count{not flags} * 100
+        + count{nums and (one or flags)}
+        + count{sizes and not area} * 10
+        + count{not xor} * 20;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(216), "{}", stderr(&output));
+}
+
+#[test]
 fn a_routine_can_share_its_name_with_a_variable() {
     // Functions and procedures have names of their own kind, apart from variables'.
     let file = program(

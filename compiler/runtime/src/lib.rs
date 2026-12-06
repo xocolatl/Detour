@@ -221,6 +221,17 @@ pub fn join(relations: &[&Relation]) -> Relation {
     })
 }
 
+/// `r or s`, and its form in braces, where each operand has every attribute of the result,
+/// which the code generated for `or` makes sure of: the union of `relations`, at least two.
+pub fn or(relations: &[&Relation]) -> Relation {
+    let (first, rest) = relations.split_first().expect("an `or` with operands");
+    rest.iter().fold((*first).clone(), |union, next| {
+        union
+            .or(next)
+            .expect("operands with the same attributes, of the same types")
+    })
+}
+
 /// `left matching right`: the tuples of `left` that match a tuple of `right` on the attributes
 /// they share.
 pub fn matching(left: &Relation, right: &Relation) -> Relation {

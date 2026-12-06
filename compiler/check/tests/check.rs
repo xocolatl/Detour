@@ -1266,6 +1266,91 @@ fn functions_are_values() {
 }
 
 #[test]
+fn not_and_or_take_any_relations() {
+    // `not` and `or` keep their operands' heading, and `or` joins the headings, as `and` does.
+    // Booleans and Approximates are finitely many, so `not` of a relation of them, and an `or`
+    // whose operands lack some, have finitely many tuples, and so do those that the join around
+    // them gives what they need, however it is grouped. The operand of a `not` is given all it
+    // needs.
+    let src = format!(
+        "function area{{width: Integer, height: Integer}} -> Integer [ width * height ];
+         {}",
+        in_program(
+            "const nums = Relation{ {a: 1}, {a: 2} };
+             const flags = Relation{ {f: true} };
+             const others = nums and not Relation{ {a: 1} };
+             const before = not Relation{ {a: 1} } and nums;
+             const unflagged = not flags;
+             const more = nums or Relation{ {a: 3} };
+             const some = nums and (Relation{ {a: 1} } or Relation{ {a: 5} });
+             const wrong = Relation{ {width: 2, height: 3, area: 7} } and not area;
+             const pairs = nums and (Relation{ {a: 1} } or flags);
+             const twice = not not flags;
+             const neither = not (1 < 2) or false;"
+        )
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        ("others =", "Relation {a: Integer}"),
+        ("before =", "Relation {a: Integer}"),
+        ("unflagged =", "Relation {f: Boolean}"),
+        ("more =", "Relation {a: Integer}"),
+        ("some =", "Relation {a: Integer}"),
+        (
+            "wrong =",
+            "Relation {area: Integer, height: Integer, width: Integer}",
+        ),
+        ("pairs =", "Relation {a: Integer, f: Boolean}"),
+        ("twice =", "Relation {f: Boolean}"),
+        ("neither =", "Boolean"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    // Integers are infinitely many, so something must give a `not` the attributes of its
+    // operand, and an `or` the ones that not every operand has. A `not` that lacks them is the
+    // problem, not what it applies to.
+    let src = format!(
+        "function area{{width: Integer, height: Integer}} -> Integer [ width * height ];
+         {}",
+        in_program(
+            "const all_but = not Relation{ {a: 1} };
+             const either = Relation{ {a: 1} } or Relation{ {b: 1} };
+             const half = Relation{ {width: 2} } and not area;
+             const double = not not Relation{ {a: 1} };"
+        )
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "nothing gives `not` its `a`, so it may have infinitely many tuples",
+                "not Relation{ {a: 1} }"
+            ),
+            problem(
+                "nothing gives `or` its `a` and `b`, which not every operand has, so it may \
+                 have infinitely many tuples",
+                "Relation{ {a: 1} } or Relation{ {b: 1} }"
+            ),
+            problem(
+                "nothing gives `not` its `area` and `height`, so it may have infinitely many \
+                 tuples",
+                "not area"
+            ),
+            problem(
+                "nothing gives `not` its `a`, so it may have infinitely many tuples",
+                "not not Relation{ {a: 1} }"
+            ),
+        ]
+    );
+}
+
+#[test]
 fn only_the_prelude_takes_any_relation() {
     let src = format!("{PROGRAM}procedure p{{r: Relation}} [ ];");
     assert_eq!(
@@ -2003,17 +2088,18 @@ fn a_comparison_takes_two_operands_of_one_type() {
 }
 
 #[test]
-fn logical_operators_take_booleans() {
+fn and_or_and_not_take_relations_and_implies_booleans() {
     assert_eq!(
         problems(&in_program("var a := 1 and true;")),
         [problem("`and` takes relations, but this is `Integer`", "1")]
     );
     assert_eq!(
+        problems(&in_program("var a := true or 1;")),
+        [problem("`or` takes relations, but this is `Integer`", "1")]
+    );
+    assert_eq!(
         problems(&in_program("var a := not 1;")),
-        [problem(
-            "`not` takes `Boolean`, but this operand is `Integer`",
-            "1"
-        )]
+        [problem("`not` takes relations, but this is `Integer`", "1")]
     );
     assert_eq!(
         problems(&in_program(r#"var a := "x" implies true;"#)),

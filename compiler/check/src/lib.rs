@@ -67,9 +67,10 @@ pub struct Checked {
     /// `file` is `"prelude"` or `"program"`, and `function` is the byte position of the
     /// function's name in that file.
     pub functions: Relation,
-    /// `{start, end, parameter}`: the parameters of each function used as a value that other
-    /// operands of a join must give it, since their types have infinitely many values, by the
-    /// byte range of the function's name where it is used.
+    /// `{start, end, attribute}`: what the join around each function used as a value, `not`,
+    /// and `or` must give it, since the types have infinitely many values, by the byte range of
+    /// its text in the program: a function's parameters, the attributes of a `not`'s operand,
+    /// and the attributes that not every operand of an `or` has.
     pub needs: Relation,
     /// The prelude's syntax tree.
     pub prelude: File,
@@ -106,13 +107,13 @@ impl Checked {
         declaration(&self.functions.and(&range(span)).ok()?, "function")
     }
 
-    /// The parameters that other operands must give the function whose name, used as a value,
-    /// is the byte range `span` of the program.
+    /// What the join around the function used as a value, `not`, or `or` whose text is the byte
+    /// range `span` of the program must give it.
     pub fn needs(&self, span: &Span) -> Vec<String> {
         let Ok(found) = self.needs.and(&range(span)) else {
             return Vec::new();
         };
-        let Some(at) = found.position("parameter") else {
+        let Some(at) = found.position("attribute") else {
             return Vec::new();
         };
         found
@@ -284,7 +285,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
                 empty(&[
                     ("start", Type::Integer),
                     ("end", Type::Integer),
-                    ("parameter", Type::Text),
+                    ("attribute", Type::Text),
                 ]),
             )
         }
