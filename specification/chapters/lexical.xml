@@ -131,6 +131,7 @@ call writeln{"hi"};  -- It can follow code.
     <code>implies</code>,
     <code>intersect</code>, <code>join</code>, <code>loop</code>, <code>matching</code>,
     <code>minus</code>, <code>mod</code>, <code>not</code>, <code>or</code>, <code>out</code>,
+    <code>per</code>,
     <code>procedure</code>, <code>program</code>, <code>project</code>, <code>Relation</code>,
     <code>remove</code>, <code>rename</code>, <code>replace</code>, <code>tclose</code>,
     <code>then</code>, <code>times</code>, <code>type</code>, <code>ungroup</code>,
@@ -273,7 +274,7 @@ procedure type{out: Text} [
     <p>The remaining tokens are punctuation:</p>
 
     <grammar>
-      <production name="symbol"><t>{</t> | <t>}</t> | <t>[</t> | <t>]</t> | <t>(</t> | <t>)</t> | <t>,</t> | <t>;</t> | <t>:</t> | <t>:=</t> | <t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t> | <t>-></t> | <t>+</t> | <t>-</t> | <t>*</t> | <t>/</t> | <t>||</t></production>
+      <production name="symbol"><t>{</t> | <t>}</t> | <t>[</t> | <t>]</t> | <t>(</t> | <t>)</t> | <t>,</t> | <t>;</t> | <t>:</t> | <t>:=</t> | <t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t> | <t>-></t> | <t>+</t> | <t>-</t> | <t>*</t> | <t>/</t> | <t>||</t> | <t>...</t></production>
     </grammar>
   </section>
 </chapter>

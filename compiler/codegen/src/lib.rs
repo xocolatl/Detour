@@ -93,8 +93,52 @@ const BUILTINS: &[(&str, Builtin)] = {
     &[
         ("writeln{line: Text}", Function("::detour_runtime::writeln")),
         (
-            "count{relation: Relation}",
+            "count{relation: Relation {...}}",
             Function("::detour_runtime::count"),
+        ),
+        (
+            "sum{relation: Relation {sum: Integer, ...}}",
+            Function("::detour_runtime::aggregate::sum_integers"),
+        ),
+        (
+            "sum{relation: Relation {sum: Approximate, ...}}",
+            Function("::detour_runtime::aggregate::sum_approximates"),
+        ),
+        (
+            "avg{relation: Relation {avg: Approximate, ...}}",
+            Function("::detour_runtime::aggregate::avg"),
+        ),
+        (
+            "max{relation: Relation {max: Integer, ...}}",
+            Function("::detour_runtime::aggregate::max_integer"),
+        ),
+        (
+            "max{relation: Relation {max: Approximate, ...}}",
+            Function("::detour_runtime::aggregate::max_approximate"),
+        ),
+        (
+            "max{relation: Relation {max: Text, ...}}",
+            Function("::detour_runtime::aggregate::max_text"),
+        ),
+        (
+            "min{relation: Relation {min: Integer, ...}}",
+            Function("::detour_runtime::aggregate::min_integer"),
+        ),
+        (
+            "min{relation: Relation {min: Approximate, ...}}",
+            Function("::detour_runtime::aggregate::min_approximate"),
+        ),
+        (
+            "min{relation: Relation {min: Text, ...}}",
+            Function("::detour_runtime::aggregate::min_text"),
+        ),
+        (
+            "all{relation: Relation {all: Boolean, ...}}",
+            Function("::detour_runtime::aggregate::all"),
+        ),
+        (
+            "any{relation: Relation {any: Boolean, ...}}",
+            Function("::detour_runtime::aggregate::any"),
         ),
         ("equal{left: Boolean, right: Boolean}", Infix("==")),
         ("equal{left: Integer, right: Integer}", Infix("==")),
@@ -2117,9 +2161,17 @@ impl<'c> Generator<'c> {
             else {
                 return internal(format!("no argument for `{}`", parameter.name.text));
             };
-            // A Boolean passed where any relation is taken is passed as the relation it is.
+            // A Boolean passed where a relation of any of several types is taken is passed as
+            // the relation it is.
             let ty = parameter.ty.text();
-            let input = if ty == "Relation"
+            let open = matches!(
+                parameter.ty,
+                TypeExpression::Relation {
+                    others: Some(_),
+                    ..
+                }
+            );
+            let input = if open
                 && self.checked.expression_type(&value.span()).as_deref() == Some("Boolean")
             {
                 format!(
@@ -2412,7 +2464,8 @@ impl Joined {
 fn attributes_of(ty: &str) -> BTreeMap<String, String> {
     match parse_type(ty) {
         Some(TypeExpression::Relation {
-            heading: Some(heading),
+            heading,
+            others: None,
             ..
         }) => heading
             .iter()
@@ -2528,9 +2581,9 @@ fn builtin(operator: &Operator) -> Result<Builtin, InternalError> {
 }
 
 /// The Rust type that represents a Detour type. Only the prelude declares types so far, and every
-/// relation type, `Relation` alone included, is the engine's relation.
+/// relation type, one with `...` in its heading included, is the engine's relation.
 fn rust_type(name: &str) -> Result<String, InternalError> {
-    if name == "Relation" || name.starts_with("Relation {") {
+    if name.starts_with("Relation {") {
         return Ok("::detour_runtime::Relation".to_owned());
     }
     match name {
@@ -2554,7 +2607,8 @@ fn engine_type(name: &str) -> Result<String, InternalError> {
         "Approximate" => "Approximate",
         _ => {
             let Some(TypeExpression::Relation {
-                heading: Some(heading),
+                heading,
+                others: None,
                 ..
             }) = detour_syntax::parser::parse_type(name)
             else {
@@ -2581,7 +2635,8 @@ fn engine_type(name: &str) -> Result<String, InternalError> {
 /// The relation of the relation type `ty` with no tuples.
 fn empty_relation(ty: &str) -> Result<String, InternalError> {
     let Some(TypeExpression::Relation {
-        heading: Some(heading),
+        heading,
+        others: None,
         ..
     }) = parse_type(ty)
     else {
@@ -3167,6 +3222,24 @@ mod program {
             &rust,
             "let mut b: ::core::primitive::bool = (true && (!false));",
         );
+    }
+
+    #[test]
+    fn aggregates() {
+        // An aggregate calls the runtime's function for its overload, with the relation.
+        let rust = generated(
+            "program {} [
+                 const pets = Relation{ {name: \"Ann\", legs: 4} };
+                 const total = sum{pets rename {legs as sum}};
+                 const first = min{pets rename {name as min}};
+             ];",
+        );
+        contains(
+            &rust,
+            "::detour_runtime::aggregate::sum_integers(&::detour_runtime::rename(&pets, \
+             &[(\"legs\", \"sum\")]))",
+        );
+        contains(&rust, "::detour_runtime::aggregate::min_text(");
     }
 
     #[test]

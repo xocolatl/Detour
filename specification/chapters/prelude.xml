@@ -51,7 +51,19 @@ function quotient{left: Approximate, right: Approximate} -> Approximate;
 
 function concatenate{left: Text, right: Text} -> Text;
 
-function count{relation: Relation} -> Integer;
+function count{relation: Relation {...}} -> Integer;
+
+function sum{relation: Relation {sum: Integer, ...}} -> Integer;
+function sum{relation: Relation {sum: Approximate, ...}} -> Approximate;
+function avg{relation: Relation {avg: Approximate, ...}} -> Approximate;
+function max{relation: Relation {max: Integer, ...}} -> Integer;
+function max{relation: Relation {max: Approximate, ...}} -> Approximate;
+function max{relation: Relation {max: Text, ...}} -> Text;
+function min{relation: Relation {min: Integer, ...}} -> Integer;
+function min{relation: Relation {min: Approximate, ...}} -> Approximate;
+function min{relation: Relation {min: Text, ...}} -> Text;
+function all{relation: Relation {all: Boolean, ...}} -> Boolean;
+function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 
 procedure writeln{line: Text};
 

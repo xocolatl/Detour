@@ -724,6 +724,49 @@ count{parent join Relation{ {up: "Ann"} } tclose}      -- 1, Ann's children only
     </example>
   </section>
 
+  <section id="aggregates">
+    <title>Aggregates</title>
+
+    <p>The prelude's <term>aggregates</term> work on the values of one attribute in all of a
+    relation's tuples. Each takes a relation with an attribute named after it, among any others
+    (see <ref to="relation-types"/>), and the attribute's type chooses among its overloads (see
+    <ref to="prelude"/>): <code>sum</code> adds the values, of Integers or Approximates;
+    <code>avg</code> averages them, of Approximates; <code>max</code> and <code>min</code> give
+    the greatest and the least, of Integers, Approximates, or Texts, in the order of the
+    comparisons (see <ref to="boolean-operations"/>); and <code>all</code> and <code>any</code>
+    say whether every value, or some value, is <code>true</code>, of Booleans. An argument
+    written with <code>per</code> gives the relation that attribute (see <ref to="calls"/>):
+    <code>sum{qty * price per orders}</code> is <code>sum{orders extend {sum := qty *
+    price}}</code>.</p>
+
+    <p>Each tuple gives one value, so a value that several tuples have counts each time: the
+    sum of <code>legs</code> over two pets with four legs each is eight. Values are taken this
+    way, rather than as the set of values of the attribute alone, because projecting first
+    would merge them; projecting first is how to ask for distinct values. The sum of
+    Approximates is their exact sum, rounded once, and their average the exact sum divided by
+    how many there are, rounded once, so that neither depends on any order (see
+    <ref to="approximate-operations"/>), and neither can be too large unless the result is. Of a
+    relation with no tuples, <code>sum</code> is zero, <code>all</code> is <code>true</code>,
+    and <code>any</code> is <code>false</code>, while <code>avg</code>, <code>max</code>, and
+    <code>min</code> have no value, which is a runtime error. <code>count</code> gives the number
+    of tuples of a relation of any type.</p>
+
+    <example kind="expressions" given='const pets = Relation{ {name: "Ann", legs: 4}, {name: "Bo", legs: 2}, {name: "Cy", legs: 4} }; const owners = Relation{ {name: "Ann"}, {name: "Bo"}, {name: "Zed"} }; const owned = Relation{ {name: "Ann", qty: 2, price: 3}, {name: "Ann", qty: 1, price: 4}, {name: "Bo", qty: 5, price: 1} };'>
+sum{legs per pets}                       -- 10, Ann's and Cy's 4 both count
+max{legs per pets}                       -- 4
+min{name per pets}                       -- "Ann"
+all{legs > 0 per pets}                   -- true
+any{legs = 0 per pets}                   -- false
+sum{pets rename {legs as sum}}           -- 10, the same, with an attribute already there
+sum{Relation {sum: Integer} {}}          -- 0
+avg{Relation{ {k: 1, avg: 1e16}, {k: 2, avg: 1e0}, {k: 3, avg: 1e0} }}   -- 3333333333333334e0
+count{owners extend {total := sum{qty * price per image owned}} where total = 10}   -- 1, Ann
+    </example>
+
+    <p>The average is the exact sum, ten quadrillion and two, divided by three; adding the
+    values in turn would lose the twos first.</p>
+  </section>
+
   <section id="integer-operations">
     <title>Operations on Integers</title>
 

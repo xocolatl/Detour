@@ -92,6 +92,16 @@ const UNSUPPORTED_STATEMENTS: [&str; 2] = ["transaction", "return"];
 /// The loosest operators but `implies`, which share their precedence: `or` and `xor`.
 const DISJUNCTIONS: &[BinaryOperator] = &[BinaryOperator::Or, BinaryOperator::Xor];
 
+/// Whether a heading can have `...` among its attributes, for any others: only a type's own
+/// heading can, which the checker allows only in the prelude's functions' parameters, and not an
+/// attribute's relation type, nor a relation literal's heading.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Others {
+    Allowed,
+    Nested,
+    Literal,
+}
+
 /// Whether an attribute that a relational operator names can be given a new name with `as`.
 #[derive(Clone, Copy)]
 enum As {
@@ -455,9 +465,14 @@ impl<'s> Parser<'s> {
         Some(parameters)
     }
 
-    /// A type: a declared type's name, or `Relation`, followed by a heading for a relation type,
-    /// or alone for any relation type. `Relation` is a keyword wherever a type is.
+    /// A type: a declared type's name, or `Relation` followed by a heading, which can have `...`
+    /// among its attributes. `Relation` is a keyword wherever a type is.
     fn type_expression(&mut self) -> Option<TypeExpression> {
+        self.type_with(Others::Allowed)
+    }
+
+    /// A type, where `others` says whether its heading can have `...`.
+    fn type_with(&mut self, others: Others) -> Option<TypeExpression> {
         if self.word_at(0) != Some("Relation") {
             return self
                 .name("a type", Highlight::Type)
@@ -466,41 +481,70 @@ impl<'s> Parser<'s> {
 
         let keyword = self.keyword();
         if !self.at_symbol("{") {
+            self.error(
+                keyword.clone(),
+                "a relation type needs its heading: `Relation {...}` for any relation type, or \
+                 one such as `Relation {name: Text}`"
+                    .to_owned(),
+            );
+            // Taken as a relation with no attributes, which says nothing more about it.
             return Some(TypeExpression::Relation {
-                heading: None,
+                heading: Vec::new(),
+                others: None,
                 span: keyword,
             });
         }
-        let (heading, end) = self.attribute_types()?;
+        let (heading, rest, end) = self.attribute_types(others)?;
         Some(TypeExpression::Relation {
-            heading: Some(heading),
+            heading,
+            others: rest,
             span: keyword.start..end,
         })
     }
 
     /// `{name: Type, ...}`, the heading of a relation type, where a trailing comma is allowed,
-    /// and where its closing `}` ends. An attribute's type can be a relation type, but needs its
-    /// heading: an attribute holds relations of one type, not of any.
-    fn attribute_types(&mut self) -> Option<(Vec<AttributeType>, usize)> {
+    /// and where its closing `}` ends. Where `others` allows it, one of its attributes can be
+    /// `...`, for any others. An attribute's type can be a relation type, whose heading has
+    /// every attribute, since an attribute holds relations of one type. Returns the attributes,
+    /// where the `...` is, and where the heading ends.
+    fn attribute_types(
+        &mut self,
+        others: Others,
+    ) -> Option<(Vec<AttributeType>, Option<Span>, usize)> {
         self.expect_symbol("{")?;
 
         let mut attributes: Vec<AttributeType> = Vec::new();
+        let mut rest: Option<Span> = None;
         while !self.at_symbol("}") {
+            if self.at_symbol("...") {
+                let at = self.bump();
+                match (others, &rest) {
+                    (Others::Allowed, None) => rest = Some(at),
+                    (Others::Allowed, Some(_)) => self.error(
+                        at,
+                        "this heading already has `...`; it can have only one".to_owned(),
+                    ),
+                    (Others::Nested, _) => self.error(
+                        at,
+                        "an attribute's relation type has every attribute, so it can't have \
+                         `...`"
+                            .to_owned(),
+                    ),
+                    (Others::Literal, _) => self.error(
+                        at,
+                        "a relation literal's heading has every attribute, so it can't have \
+                         `...`"
+                            .to_owned(),
+                    ),
+                }
+                if !self.eat_symbol(",") {
+                    break;
+                }
+                continue;
+            }
             let name = self.name("an attribute name", Highlight::Parameter)?;
             self.expect_symbol(":")?;
-            let ty = self.type_expression()?;
-            if let TypeExpression::Relation {
-                heading: None,
-                span,
-            } = &ty
-            {
-                self.error(
-                    span.clone(),
-                    "an attribute's relation type needs its heading, as in \
-                     `Relation {name: Text}`"
-                        .to_owned(),
-                );
-            }
+            let ty = self.type_with(Others::Nested)?;
             if attributes.iter().any(|other| other.name.text == name.text) {
                 self.error(
                     name.span.clone(),
@@ -519,7 +563,7 @@ impl<'s> Parser<'s> {
         }
         let end = self.expect_symbol("}")?.end;
 
-        Some((attributes, end))
+        Some((attributes, rest, end))
     }
 
     /// An optional mode. A mode word is a keyword only when what follows it can't be read any
@@ -857,7 +901,7 @@ impl<'s> Parser<'s> {
     fn call(&mut self) -> Option<Call> {
         let start = self.keyword().start;
         let name = self.name("a procedure name", Highlight::Function)?;
-        let (arguments, _) = self.arguments()?;
+        let (arguments, _) = self.arguments(&name)?;
         let end = self.expect_symbol(";")?.end;
 
         Some(Call {
@@ -867,9 +911,15 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `{mode name: value, ...}`, where each name can be left out and a trailing comma is
-    /// allowed, and where the closing `}` ends.
-    fn arguments(&mut self) -> Option<(Vec<Argument>, usize)> {
+    /// `{mode name: value, ...}`, the arguments of a call of `called`, where each name can be left
+    /// out and a trailing comma is allowed, and where the closing `}` ends.
+    ///
+    /// An argument can give a relation's values for each of its tuples, with `per`, which is
+    /// short for `extend`: `value per relation` is `relation extend {called := value}`, whose new
+    /// attribute is named after what is called, as an aggregate's attribute is, and
+    /// `{a: value, b: other} per relation` is `relation extend {a := value, b := other}`. `per`
+    /// is the loosest thing in an argument, and a keyword only where an operand follows it.
+    fn arguments(&mut self, called: &Name) -> Option<(Vec<Argument>, usize)> {
         self.expect_symbol("{")?;
 
         let mut arguments = Vec::new();
@@ -883,7 +933,21 @@ impl<'s> Parser<'s> {
             } else {
                 None
             };
-            let value = self.expression()?;
+            let value = if self.at_symbol("{") {
+                self.values_per_tuple()?
+            } else {
+                let value = self.expression()?;
+                if self.word_at(0) == Some("per") && self.operand_follows() {
+                    let keyword = self.keyword();
+                    let attribute = Name {
+                        text: called.text.clone(),
+                        span: keyword,
+                    };
+                    self.per(vec![Computed { attribute, value }], start)?
+                } else {
+                    value
+                }
+            };
 
             let span = start..value.span().end;
             arguments.push(Argument {
@@ -899,6 +963,45 @@ impl<'s> Parser<'s> {
         let end = self.expect_symbol("}")?.end;
 
         Some((arguments, end))
+    }
+
+    /// `{a: value, b: other} per relation`, an argument that names the attributes it gives
+    /// `relation`'s tuples, at least one, each once.
+    fn values_per_tuple(&mut self) -> Option<Expression> {
+        let start = self.expect_symbol("{")?.start;
+        let mut attributes: Vec<Computed> = Vec::new();
+        loop {
+            let attribute = self.name("an attribute name", Highlight::Parameter)?;
+            if attributes
+                .iter()
+                .any(|other| other.attribute.text == attribute.text)
+            {
+                self.error(
+                    attribute.span.clone(),
+                    format!("`{}` is given more than once", attribute.text),
+                );
+            }
+            self.expect_symbol(":")?;
+            let value = self.expression()?;
+            attributes.push(Computed { attribute, value });
+            if !self.eat_symbol(",") || self.at_symbol("}") {
+                break;
+            }
+        }
+        self.expect_symbol("}")?;
+        self.expect_keyword("per")?;
+        self.per(attributes, start)
+    }
+
+    /// The relation after `per`, which `attributes` extend, as an argument that starts at
+    /// `start`.
+    fn per(&mut self, attributes: Vec<Computed>, start: usize) -> Option<Expression> {
+        let relation = self.expression()?;
+        Some(Expression::Extend {
+            span: start..relation.span().end,
+            operand: Box::new(relation),
+            attributes,
+        })
     }
 
     /// An expression, with its operators applied by precedence, from tightest to loosest:
@@ -1580,7 +1683,7 @@ impl<'s> Parser<'s> {
             // A name followed by `{` is a call of a function, such as `area{width: 3, height: 4}`.
             TokenKind::Word if self.symbol_at(1, "{") => {
                 let name = self.name("a function name", Highlight::Function)?;
-                let (arguments, end) = self.arguments()?;
+                let (arguments, end) = self.arguments(&name)?;
                 Some(Expression::Call(Call {
                     span: name.span.start..end,
                     name,
@@ -1624,7 +1727,7 @@ impl<'s> Parser<'s> {
         let heading = if self.symbol_at(1, "{") {
             None
         } else {
-            let (heading, end) = self.attribute_types()?;
+            let (heading, _, end) = self.attribute_types(Others::Literal)?;
             if !self.at_symbol("{") {
                 self.error(
                     start..end,
@@ -2861,13 +2964,27 @@ mod tests {
         };
 
         // A relation type's text puts its attributes in the order of their names, so that
-        // headings written in different orders give the same type. With no attributes, it is
-        // Boolean.
+        // headings written in different orders give the same type, and any `...` last. With no
+        // attributes, it is Boolean.
         assert_eq!(
             types(
-                "procedure p{r: Relation {name: Text, age: Integer}, s: Relation {}, t: Relation};"
+                "procedure p{r: Relation {name: Text, age: Integer}, s: Relation {}, \
+                 t: Relation {..., b: Text, a: Integer}, u: Relation {...}};"
             ),
-            ["Relation {age: Integer, name: Text}", "Boolean", "Relation"]
+            [
+                "Relation {age: Integer, name: Text}",
+                "Boolean",
+                "Relation {a: Integer, b: Text, ...}",
+                "Relation {...}",
+            ]
+        );
+        assert_eq!(
+            problems("procedure p{r: Relation};"),
+            [problem(
+                "a relation type needs its heading: `Relation {...}` for any relation type, or \
+                 one such as `Relation {name: Text}`",
+                "Relation"
+            )]
         );
         assert_eq!(
             problems("procedure p{r: Relation {a: Integer, a: Text}};"),
@@ -2884,14 +3001,19 @@ mod tests {
         assert_eq!(
             problems("procedure p{r: Relation {a: Relation}};"),
             [problem(
-                "an attribute's relation type needs its heading, as in `Relation {name: Text}`",
+                "a relation type needs its heading: `Relation {...}` for any relation type, or \
+                 one such as `Relation {name: Text}`",
                 "Relation"
             )]
         );
 
         // A type's canonical text parses back as the type.
-        let ty = "Relation {a: Integer, b: Relation {c: Integer, d: Text}}";
-        assert_eq!(parse_type(ty).map(|ty| ty.text()).as_deref(), Some(ty));
+        for ty in [
+            "Relation {a: Integer, b: Relation {c: Integer, d: Text}}",
+            "Relation {a: Integer, ...}",
+        ] {
+            assert_eq!(parse_type(ty).map(|ty| ty.text()).as_deref(), Some(ty));
+        }
         assert_eq!(parse_type("Integer;"), None);
     }
 
@@ -2948,6 +3070,30 @@ mod tests {
                 "say which attribute this value is for, as in `name: value`",
                 "1"
             )]
+        );
+    }
+
+    #[test]
+    fn per_is_short_for_extend() {
+        // An unnamed value per tuple goes into an attribute named after what is called.
+        assert_eq!(
+            grouped("sum{qty * price per image orders where qty > 1}"),
+            grouped("sum{(image orders where qty > 1) extend {sum := qty * price}}")
+        );
+        assert_eq!(
+            grouped("covar{{x: price, y: qty} per sales}"),
+            grouped("covar{sales extend {x := price, y := qty}}")
+        );
+        assert_eq!(
+            grouped("f{relation: legs per pets}"),
+            grouped("f{relation: pets extend {f := legs}}")
+        );
+
+        // `per` is a keyword only where an operand follows it.
+        assert_eq!(grouped("f{per}"), grouped("f{per}"));
+        assert_eq!(
+            problems("procedure p{} [ call f{{x: 1, x: 2} per r}; ];"),
+            [problem("`x` is given more than once", "x")]
         );
     }
 

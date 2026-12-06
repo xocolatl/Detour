@@ -142,9 +142,11 @@ pub(crate) struct Facts {
     pub type_uses: Relation,
     /// `{use, start, end}`
     pub use_spans: Relation,
-    /// `{use}`: each `Relation` written alone, for any relation type, in one of the program's
-    /// headings, results, or local variables. Its span is in `use_spans`.
-    pub any_relations: Relation,
+    /// `{use, place}`: each heading with `...` among its attributes, for any others, in a type in
+    /// one of the checked file's headings, results, or local variables, and where that type is:
+    /// `"function parameter"`, `"other parameter"`, `"result"`, or `"local"`. The span of its
+    /// `...` is in `use_spans`.
+    pub open_headings: Relation,
     /// `{routine}`: the program's routines that have a body.
     pub bodies: Relation,
     /// `{statement, routine, block, position}`: every statement in the program, the routine
@@ -367,7 +369,7 @@ impl Facts {
             )?,
             type_uses: relation(&[("use", Integer), ("type", Text)], rows.type_uses)?,
             use_spans: relation(&spans("use"), rows.use_spans)?,
-            any_relations: relation(&[("use", Integer)], rows.any_relations)?,
+            open_headings: relation(&[("use", Integer), ("place", Text)], rows.open_headings)?,
             bodies: relation(&[("routine", Integer)], rows.bodies)?,
             statements: relation(
                 &[
@@ -669,7 +671,7 @@ struct Rows {
     initializers: Vec<Vec<Value>>,
     type_uses: Vec<Vec<Value>>,
     use_spans: Vec<Vec<Value>>,
-    any_relations: Vec<Vec<Value>>,
+    open_headings: Vec<Vec<Value>>,
     bodies: Vec<Vec<Value>>,
     statements: Vec<Vec<Value>>,
     ancestors: Vec<Vec<Value>>,
@@ -817,9 +819,16 @@ impl Rows {
             return;
         }
 
-        let headings_types = parameters.iter().map(|p| &p.ty);
-        for ty in headings_types.chain(result) {
-            self.type_uses_in(ty);
+        let place = if result.is_some() {
+            "function parameter"
+        } else {
+            "other parameter"
+        };
+        for parameter in parameters {
+            self.type_uses_in(&parameter.ty, place);
+        }
+        if let Some(ty) = result {
+            self.type_uses_in(ty, "result");
         }
 
         if let Some(body) = body {
@@ -1006,19 +1015,18 @@ impl Rows {
         self.use_spans.push(vec![number.into(), start, end]);
     }
 
-    /// The uses of declared types in a type as written, and of `Relation` alone, any relation
-    /// type.
-    fn type_uses_in(&mut self, ty: &TypeExpression) {
+    /// The uses of declared types in a type as written, which is at `place` (see
+    /// [`Facts::open_headings`]), and of a heading with `...` among its attributes.
+    fn type_uses_in(&mut self, ty: &TypeExpression, place: &str) {
         for name in ty.names() {
             self.type_use(name);
         }
         if let TypeExpression::Relation {
-            heading: None,
-            span: at,
+            others: Some(at), ..
         } = ty
         {
             let number = self.number();
-            self.any_relations.push(vec![number.into()]);
+            self.open_headings.push(vec![number.into(), place.into()]);
             let [start, end] = span(at);
             self.use_spans.push(vec![number.into(), start, end]);
         }
@@ -1029,7 +1037,7 @@ impl Rows {
         let number = self.declare_local(place, statement, &local.name);
         if let Some(ty) = &local.ty {
             self.local_types.push(vec![number.into(), ty.text().into()]);
-            self.type_uses_in(ty);
+            self.type_uses_in(ty, "local");
         }
         if let Some(value) = &local.value {
             self.initializer(number, place.routine, statement, value);
@@ -1084,7 +1092,7 @@ impl Rows {
                     text(&attribute.name),
                     attribute.ty.text().into(),
                 ]);
-                self.type_uses_in(&attribute.ty);
+                self.type_uses_in(&attribute.ty, "literal");
             }
             let ty = relation_type(
                 heading

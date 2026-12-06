@@ -544,6 +544,65 @@ program {var exit_code: Integer} [ exit_code := count{half}; ];
 }
 
 #[test]
+fn aggregates_work_on_an_attribute_named_after_them() {
+    // Each tuple's value counts, so Ann's and Cy's 4 legs are both in the sum. Sums and averages
+    // of Approximates are exact, rounded once. With `image`, they summarize each tuple's group.
+    let file = program(
+        "aggregates.detour",
+        r#"program {var exit_code: Integer} [
+    const pets = Relation{ {name: "Ann", legs: 4}, {name: "Bo", legs: 2}, {name: "Cy", legs: 4} };
+    const owners = Relation{ {name: "Ann"}, {name: "Bo"}, {name: "Zed"} };
+    const owned = Relation{ {name: "Ann", qty: 2, price: 3}, {name: "Ann", qty: 1, price: 4}, {name: "Bo", qty: 5, price: 1} };
+    const totals = owners extend {total := sum{image owned extend {sum := qty * price}}};
+    const mean = avg{Relation{ {k: 1, avg: 1e16}, {k: 2, avg: 1e0}, {k: 3, avg: 1e0} }};
+    exit_code := sum{pets rename {legs as sum}}                          -- 10
+        + max{pets rename {legs as max}} * 10                            -- 4
+        + count{totals where total = 10} * 100                           -- Ann
+        + count{totals where total = 0}                                  -- Zed
+        + (if min{pets rename {name as min}} = "Ann" and all{pets extend {all := legs > 0}}
+              and any{pets extend {any := legs = 2}} and mean = 3333333333333334e0
+           then 50 else 0);
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(201), "{}", stderr(&output));
+
+    // `per` says the same more briefly.
+    let file = program(
+        "per.detour",
+        r#"program {var exit_code: Integer} [
+    const pets = Relation{ {name: "Ann", legs: 4}, {name: "Bo", legs: 2}, {name: "Cy", legs: 4} };
+    const owners = Relation{ {name: "Ann"}, {name: "Bo"}, {name: "Zed"} };
+    const owned = Relation{ {name: "Ann", qty: 2, price: 3}, {name: "Ann", qty: 1, price: 4}, {name: "Bo", qty: 5, price: 1} };
+    const totals = owners extend {total := sum{qty * price per image owned}};
+    exit_code := sum{legs per pets}
+        + max{legs per pets where name <> "Ann"} * 10
+        + count{totals where total = 10} * 100
+        + count{totals where total = 0}
+        + (if all{legs > 0 per pets} and any{legs = 2 per pets} and min{name per pets} = "Ann"
+           then 50 else 0);
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(201), "{}", stderr(&output));
+
+    // The greatest or least of no tuples has no value.
+    let file = program(
+        "no-max.detour",
+        r#"program {var exit_code: Integer} [ exit_code := max{Relation {max: Integer} {}}; ];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "error: `max` of a relation with no tuples has no value\n"
+    );
+}
+
+#[test]
 fn where_keeps_the_tuples_its_condition_holds_for() {
     // The condition takes the comparisons and the logical operators, and an operation on
     // relations after it applies to the result. `and` in a condition skips its right operand

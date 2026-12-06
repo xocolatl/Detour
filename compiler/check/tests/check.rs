@@ -11,9 +11,11 @@ const HELLO: &str = include_str!("../../../examples/hello.detour");
 /// A program needs a `program` declaration; tests about other rules add this one.
 const PROGRAM: &str = "program {} [ ];\n";
 
-/// Stand-in built-ins: overloads to resolve, `out` parameters to give values with, and a
-/// function to call by mistake.
+/// Stand-in built-ins: overloads to resolve, `out` parameters to give values with, a function
+/// to call by mistake, and one that takes relations of any heading with a `qty`.
 const TEST_BUILTINS: &str = "
+function total{r: Relation {qty: Integer, ...}} -> Integer;
+function total{r: Relation {qty: Text, ...}} -> Text;
 procedure show{n: Integer};
 procedure show{t: Text};
 procedure set{out x: Text};
@@ -523,7 +525,7 @@ fn relations_are_values() {
     assert_eq!(
         problems(&in_program("var n := count{1};")),
         [problem(
-            "`relation` takes `Relation`, but this argument is `Integer`",
+            "`relation` takes `Relation {...}`, but this argument is `Integer`",
             "1"
         )]
     );
@@ -1615,15 +1617,173 @@ fn not_and_or_take_any_relations() {
 }
 
 #[test]
-fn only_the_prelude_takes_any_relation() {
-    let src = format!("{PROGRAM}procedure p{{r: Relation}} [ ];");
+fn aggregates_take_an_attribute_named_after_them() {
+    // The attribute's type picks the overload, and so the result's type.
+    let src = in_program(
+        r#"const pets = Relation{ {name: "Ann", legs: 4} };
+           const total = sum{pets rename {legs as sum}};
+           const mean = avg{Relation{ {avg: 1e0} }};
+           const first = min{pets rename {name as min}};
+           const most = max{Relation{ {max: 2e0} }};
+           const every = all{pets extend {all := legs > 0}};
+           const some = any{pets extend {any := legs = 2}};"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        ("total =", "Integer"),
+        ("mean =", "Approximate"),
+        ("first =", "Text"),
+        ("most =", "Approximate"),
+        ("every =", "Boolean"),
+        ("some =", "Boolean"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    // Without the attribute, or with one of a type the aggregate doesn't take, none fits.
+    let src = in_program(
+        r#"const a = sum{Relation{ {qty: 1} }};
+           const b = max{Relation{ {max: true} }};
+           const c = avg{Relation{ {avg: 1} }};"#,
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem("none of the `sum` functions take these arguments", "sum"),
+            problem("none of the `max` functions take these arguments", "max"),
+            problem(
+                "`relation` takes `Relation {avg: Approximate, ...}`, but this argument is \
+                 `Relation {avg: Integer}`",
+                "Relation{ {avg: 1} }"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn per_gives_an_aggregate_its_values() {
+    // `value per relation` extends the relation with an attribute named after what is called,
+    // and the relation's attributes are in scope in the value.
+    let src = in_program(
+        r#"const pets = Relation{ {name: "Ann", legs: 4} };
+           const total = sum{legs per pets};
+           const named = sum{{sum: legs * 2} per pets where name <> "Bo"};
+           const every = all{legs > 0 per pets};
+           const per = 3;
+           const plain = per + 1;"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        ("total =", "Integer"),
+        ("named =", "Integer"),
+        ("every =", "Boolean"),
+        ("plain =", "Integer"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    // It is `extend`, so the attribute must be new. The call's own problem is only the
+    // argument's: an argument whose type isn't known doesn't make the call ambiguous.
+    let src = in_program(
+        r#"const pets = Relation{ {name: "Ann", legs: 4, sum: 1} };
+           const total = sum{legs per pets};"#,
+    );
     assert_eq!(
         problems(&src),
         [problem(
-            "`Relation` alone, any relation type, is for the prelude's built-ins; give a \
-             heading, as in `Relation {name: Text}`",
+            "the relation already has an attribute `sum`",
+            "per"
+        )]
+    );
+}
+
+#[test]
+fn a_parameter_with_others_takes_relations_with_its_attributes() {
+    // Any relation with a `qty` that is an Integer fits, whatever else it has.
+    // Which overload fits depends on the attribute's type, not on the argument alone.
+    let src = in_program(
+        r#"const orders = Relation{ {qty: 2, item: "pen"} };
+           const n = total{orders} + total{Relation{ {qty: 1} }};
+           const t = total{Relation{ {qty: "one"} }} || "!";"#,
+    );
+    assert_eq!(problems_with_builtins(&src), []);
+
+    let src = in_program(
+        r#"const a = total{Relation{ {price: 1} }};
+           const b = total{Relation{ {qty: 2e0} }};
+           const c = total{true};"#,
+    );
+    let none = "none of the `total` functions take these arguments";
+    assert_eq!(
+        problems_with_builtins(&src),
+        [
+            problem(none, "total"),
+            problem(none, "total"),
+            problem(none, "total"),
+        ]
+    );
+}
+
+#[test]
+fn only_the_preludes_functions_take_relations_of_any_heading() {
+    // `Relation` always has a heading, and `...` in one is for the prelude's functions'
+    // parameters.
+    assert_eq!(
+        problems(&format!("{PROGRAM}procedure p{{r: Relation}} [ ];")),
+        [problem(
+            "a relation type needs its heading: `Relation {...}` for any relation type, or one \
+             such as `Relation {name: Text}`",
             "Relation"
         )]
+    );
+    let only = "`...` is only for the parameters of the prelude's functions, for now";
+    assert_eq!(
+        problems(&format!(
+            "{PROGRAM}function f{{r: Relation {{a: Integer, ...}}}} -> Integer [ 1 ];"
+        )),
+        [problem(only, "...")]
+    );
+    assert_eq!(
+        prelude_problems(
+            "type Integer; function f{r: Relation {...}} -> Relation {...};
+             procedure p{r: Relation {...}}; program {};"
+        ),
+        [problem(only, "..."), problem(only, "...")]
+    );
+
+    // Nor can an attribute's type or a literal's heading have it, nor a heading two.
+    assert_eq!(
+        problems(&format!(
+            "{PROGRAM}procedure p{{r: Relation {{a: Relation {{...}}}}}} [
+                 const s = Relation {{a: Integer, ...}} {{}};
+             ];
+             function g{{r: Relation {{..., ...}}}} -> Integer [ 1 ];"
+        )),
+        [
+            problem(
+                "an attribute's relation type has every attribute, so it can't have `...`",
+                "..."
+            ),
+            problem(
+                "a relation literal's heading has every attribute, so it can't have `...`",
+                "..."
+            ),
+            problem(only, "..."),
+            problem(
+                "this heading already has `...`; it can have only one",
+                "..."
+            ),
+        ]
     );
     assert_eq!(
         problems(&format!(

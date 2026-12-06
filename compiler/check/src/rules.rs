@@ -92,6 +92,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     let bindings = Bindings::gather(f)?;
     let v = Variables::work_out(f, &catalog, &bindings)?;
     builtins(f, &mut found)?;
+    open_headings(f, &mut found)?;
     types(f, &mut found)?;
     parameters(f, &mut found)?;
     program(f, &mut found)?;
@@ -251,18 +252,6 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         )
     });
 
-    // `Relation` alone, any relation type, is what the prelude's built-ins take.
-    /*
-        const any_relations: Relation {use: Integer, start: Integer, end: Integer} =
-            f.any_relations join f.use_spans;
-    */
-    let any_relations = f.any_relations.and(&f.use_spans)?;
-    report(found, &any_relations, |_| {
-        "`Relation` alone, any relation type, is for the prelude's built-ins; give a heading, \
-         as in `Relation {name: Text}`"
-            .to_owned()
-    });
-
     // Type definitions can't be written yet, so every type a program declares is built in.
     /*
         const declared_types: Relation {
@@ -277,6 +266,28 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         )
     });
 
+    Ok(())
+}
+
+/// `...` in a heading, for any other attributes, is for the parameters of the prelude's functions,
+/// for now. Only the checked file's headings are gathered.
+fn open_headings(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const misplaced: Relation {use: Integer, place: Text, start: Integer, end: Integer} =
+            if f.checked = "prelude"
+            then f.open_headings where place <> "function parameter" join f.use_spans
+            else f.open_headings join f.use_spans;
+    */
+    let open_headings = if f.checked == PRELUDE {
+        f.open_headings
+            .and_not(&constant("place", "function parameter"))?
+    } else {
+        f.open_headings.clone()
+    };
+    let misplaced = open_headings.and(&f.use_spans)?;
+    report(found, &misplaced, |_| {
+        "`...` is only for the parameters of the prelude's functions, for now".to_owned()
+    });
     Ok(())
 }
 
@@ -1887,7 +1898,7 @@ impl FunctionValues {
             const generic: Relation {expression: Integer, name: Text} =
                 single
                 join union{f.parameters project {routine, type}, f.results}
-                where type = "Relation"
+                matching open_types{f.parameters project {type}}.types
                 project {expression, name};
 
             const resolved: Relation {expression: Integer, routine: Integer, name: Text} =
@@ -1910,9 +1921,10 @@ impl FunctionValues {
                     .rename("parameter", "name")?,
             )?
             .project(&["expression", "name"])?;
+        let (_, open) = open_types(&f.parameters.project(&["type"])?)?;
         let generic = single
             .and(&f.parameters.project(&["routine", "type"])?.or(&f.results)?)?
-            .and(&constant("type", "Relation"))?
+            .and(&open)?
             .project(&["expression", "name"])?;
         let resolved = single.and_not(&clashing)?.and_not(&generic)?;
         let attributes = resolved
@@ -3723,7 +3735,8 @@ fn headings_of_types(types: &Relation) -> Result<Relation, Error> {
             continue;
         }
         let Some(TypeExpression::Relation {
-            heading: Some(heading),
+            heading,
+            others: None,
             ..
         }) = parse_type(&ty)
         else {
@@ -3748,6 +3761,50 @@ fn headings_of_types(types: &Relation) -> Result<Relation, Error> {
         ],
         rows,
     )
+}
+
+/// `{type, attribute, attribute_type}` and `{type}`: the attributes that the relation types with
+/// `...` among the `type`s of `types` require, and those types, whether they require any or not.
+/// No attribute's type has `...`, so the attributes' own types are relation types with whole
+/// headings, if relation types at all. See [`headings_of_types`].
+fn open_types(types: &Relation) -> Result<(Relation, Relation), Error> {
+    let mut required: Vec<Vec<Value>> = Vec::new();
+    let mut open: Vec<Vec<Value>> = Vec::new();
+    for tuple in types.tuples() {
+        let row = Row {
+            relation: types,
+            tuple,
+        };
+        let ty = row.text("type");
+        let Some(TypeExpression::Relation {
+            heading,
+            others: Some(_),
+            ..
+        }) = parse_type(ty)
+        else {
+            continue;
+        };
+        open.push(vec![ty.into()]);
+        for attribute in heading {
+            required.push(vec![
+                ty.into(),
+                attribute.name.text.as_str().into(),
+                attribute.ty.text().as_str().into(),
+            ]);
+        }
+    }
+
+    Ok((
+        Relation::new(
+            vec![
+                Attribute::new("type", Type::Text),
+                Attribute::new("attribute", Type::Text),
+                Attribute::new("attribute_type", Type::Text),
+            ],
+            required,
+        )?,
+        Relation::new(vec![Attribute::new("type", Type::Text)], open)?,
+    ))
 }
 
 /// `{expression, type}`: for each of `expressions` (`{expression}`), the relation type of its
@@ -4073,10 +4130,15 @@ fn calls(
             join b.calls
             join f.call_spans;
 
+        -- A call with an argument whose type isn't known seems to fit every candidate, but the
+        -- argument's own problem is reported instead.
         const ambiguous: Relation {call: Integer} =
             fits
             project {call}
-            where count{fits{call}} > 1;
+            where count{fits{call}} > 1
+            not matching (f.arguments
+                not matching (v.expression_types project {expression})
+                project {call});
 
         const ambiguous_calls: Relation {
             call: Integer, name: Text, kind: Text, start: Integer, end: Integer,
@@ -4092,7 +4154,11 @@ fn calls(
             row.text("kind")
         )
     });
-    let ambiguous = more_than_one(&fits, "candidate", &["call"])?;
+    let untyped_calls = f
+        .arguments
+        .and_not(&v.expression_types.project(&["expression"])?)?
+        .project(&["call"])?;
+    let ambiguous = more_than_one(&fits, "candidate", &["call"])?.and_not(&untyped_calls)?;
     let ambiguous_calls = at_call(&ambiguous)?;
     report(found, &ambiguous_calls, |row| {
         format!("this call could mean more than one `{}`", row.text("name"))
@@ -4375,9 +4441,10 @@ impl Bindings {
     /// `{argument, call, candidate, parameter, type, parameter_type}`: the arguments whose type,
     /// as `types` (`{expression, type}`) has it, isn't their parameter's.
     fn wrong_type(&self, f: &Facts, types: &Relation) -> Result<Relation, Error> {
-        // A parameter of type `Relation` alone, which only built-ins have, takes any relation
-        // type: Boolean, the type of the relations with no attributes, and any type that isn't
-        // a declared type's name.
+        // A parameter whose relation type has `...` in its heading, which only built-ins have,
+        // takes any relation type that has the attributes it names, of the same types: Boolean,
+        // the type of the relations with no attributes, where it names none, and types that
+        // aren't declared types' names.
         /*
             const argument_types: Relation {argument: Integer, type: Text} =
                 f.arguments join types project {argument, type};
@@ -4391,13 +4458,28 @@ impl Bindings {
                 where type <> parameter_type
                 project {argument, call, candidate, parameter, type, parameter_type};
 
+            const open: Tuple {
+                required: Relation {type: Text, attribute: Text, attribute_type: Text},
+                types: Relation {type: Text},
+            } = open_types{unequal project {parameter_type as type}};
+
+            const generic: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+                type: Text, parameter_type: Text,
+            } = unequal
+                matching (open.types rename {type as parameter_type})
+                not matching (f.types where type <> "Boolean" project {type});
+
+            const lacking: Relation {argument: Integer, candidate: Integer} =
+                generic
+                join (open.required rename {type as parameter_type})
+                not matching headings_of_types{generic project {type}}
+                project {argument, candidate};
+
             const wrong_type: Relation {
                 argument: Integer, call: Integer, candidate: Integer, parameter: Text,
                 type: Text, parameter_type: Text,
-            } = unequal minus union{
-                unequal where parameter_type = "Relation" not matching f.types,
-                unequal where parameter_type = "Relation" and type = "Boolean",
-            };
+            } = unequal minus (generic not matching lacking);
         */
         let argument_types = f
             .arguments
@@ -4417,11 +4499,23 @@ impl Bindings {
                 "type",
                 "parameter_type",
             ])?;
-        let generic = unequal.and(&constant("parameter_type", "Relation"))?;
-        let any_relation = generic
-            .and_not(&f.types.project(&["type"])?)?
-            .or(&generic.and(&constant("type", "Boolean"))?)?;
-        unequal.and_not(&any_relation)
+        let (required, open) = open_types(
+            &unequal
+                .project(&["parameter_type"])?
+                .rename("parameter_type", "type")?,
+        )?;
+        let generic = unequal
+            .and(&open.rename("type", "parameter_type")?)?
+            .and_not(
+                &f.types
+                    .and_not(&constant("type", "Boolean"))?
+                    .project(&["type"])?,
+            )?;
+        let lacking = generic
+            .and(&required.rename("type", "parameter_type")?)?
+            .and_not(&headings_of_types(&generic.project(&["type"])?)?)?
+            .project(&["argument", "candidate"])?;
+        unequal.and_not(&generic.and_not(&lacking)?)
     }
 
     /// `{call, candidate}`: the operators whose headings each call's arguments fit, with the

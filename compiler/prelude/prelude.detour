@@ -65,9 +65,27 @@ function quotient{left: Approximate, right: Approximate} -> Approximate;
 -- `||`, which joins two texts.
 function concatenate{left: Text, right: Text} -> Text;
 
--- The number of tuples in `relation`, which can be a relation of any type: `Relation` alone, which
--- only the prelude writes, is any relation type.
-function count{relation: Relation} -> Integer;
+-- The number of tuples in `relation`, which can be a relation of any type: `...` in a heading,
+-- which only the prelude's functions' parameters have, stands for any other attributes.
+function count{relation: Relation {...}} -> Integer;
+
+-- The aggregates. Each takes a relation with an attribute named after it, among any others,
+-- and works on that attribute's values in all the relation's tuples, one for each tuple, so a
+-- value that several tuples have counts each time: `sum{orders extend {sum := qty * price}}`.
+-- An Approximate sum or average is the exact one, rounded once. Of no tuples, `sum` is zero,
+-- `all` is true, and `any` is false, while `avg`, `max`, and `min` have no value, which is an
+-- error.
+function sum{relation: Relation {sum: Integer, ...}} -> Integer;
+function sum{relation: Relation {sum: Approximate, ...}} -> Approximate;
+function avg{relation: Relation {avg: Approximate, ...}} -> Approximate;
+function max{relation: Relation {max: Integer, ...}} -> Integer;
+function max{relation: Relation {max: Approximate, ...}} -> Approximate;
+function max{relation: Relation {max: Text, ...}} -> Text;
+function min{relation: Relation {min: Integer, ...}} -> Integer;
+function min{relation: Relation {min: Approximate, ...}} -> Approximate;
+function min{relation: Relation {min: Text, ...}} -> Text;
+function all{relation: Relation {all: Boolean, ...}} -> Boolean;
+function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 
 -- Writes `line` to standard output, followed by a line break.
 procedure writeln{line: Text};

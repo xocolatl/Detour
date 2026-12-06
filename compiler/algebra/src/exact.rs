@@ -11,9 +11,11 @@
 //! than 2^1024 in size, so a sum is held exactly as a whole number of those multiples, in a
 //! fixed number of bits, with room for any number of carries a program could make. A product
 //! has no such bound, since each factor can add 53 bits to it, so it is held as a big integer
-//! and a power of two.
+//! and a power of two. An average is the exact sum divided by the number of values, rounded once
+//! too.
 
 use num_bigint::BigUint;
+use num_integer::Integer as _;
 
 use crate::Approximate;
 use crate::operators::Undefined;
@@ -75,6 +77,29 @@ impl Sum {
 
     /// The sum, rounded to the nearest Approximate, unless it is too large to be one.
     pub(crate) fn total(&self) -> Result<Approximate, Undefined> {
+        let (size, negative) = self.exact();
+        rounded(size, -1074, negative)
+    }
+
+    /// The exact sum divided by `divisor`, which isn't zero, rounded to the nearest
+    /// Approximate: the average of `divisor` values whose sum this is.
+    pub(crate) fn quotient(&self, divisor: u64) -> Result<Approximate, Undefined> {
+        let (size, negative) = self.exact();
+
+        // Shifting the sum up by 64 bits more than the divisor has leaves a quotient of at
+        // least 64 bits, far more than the 53 an Approximate keeps, so rounding only looks at
+        // its bits. A remainder that isn't zero means the exact quotient is a little more than
+        // that, which an extra bit at the bottom says, below any bit rounding looks at, so that
+        // a quotient just above halfway between two Approximates isn't taken for exactly
+        // halfway.
+        let shift = 64 + u64::from(u64::BITS - divisor.leading_zeros());
+        let (quotient, remainder) = (size << shift).div_rem(&BigUint::from(divisor));
+        let marked = (quotient << 1_u32) + u32::from(remainder.bits() > 0);
+        rounded(marked, -1074 - shift as i64 - 1, negative)
+    }
+
+    /// The exact sum, as its size in multiples of 2^-1074, and whether it is negative.
+    fn exact(&self) -> (BigUint, bool) {
         // The size of the sum is the larger of the two sums less the smaller, and its sign is
         // the larger's.
         let negative = self
@@ -97,7 +122,7 @@ impl Sum {
             size.push((difference >> 32) as u32);
         }
 
-        rounded(BigUint::new(size), -1074, negative)
+        (BigUint::new(size), negative)
     }
 }
 
@@ -265,6 +290,45 @@ mod tests {
         assert_eq!(sum(&[MAX, 2f64.powi(969)]), Ok(MAX));
         assert_eq!(sum(&[MAX, 2f64.powi(970)]), Err(Undefined::TooLarge));
         assert_eq!(sum(&[-MAX, -2f64.powi(970)]), Err(Undefined::TooLarge));
+    }
+
+    fn average(values: &[f64]) -> Result<f64, Undefined> {
+        let mut sum = Sum::new();
+        for value in values {
+            sum.add(approximate(*value));
+        }
+        sum.quotient(values.len() as u64).map(Approximate::value)
+    }
+
+    #[test]
+    fn an_average_is_rounded_once() {
+        // The reference values are the exact averages, rounded by Python's `fractions`.
+        // Adding in turn and then dividing would give 3333333333333333.5 for the first.
+        assert_eq!(average(&[1e16, 1.0, 1.0]), Ok(3333333333333334.0));
+        assert_eq!(average(&[1.0, 2.0]), Ok(1.5));
+        assert_eq!(average(&[0.1, 0.2, 0.3]), Ok(0.2));
+        assert_eq!(average(&[-1.0, 1.0, 1.0]), Ok(0.3333333333333333));
+        // No partial sum can be too large.
+        assert_eq!(average(&[1e308, 1e308]), Ok(1e308));
+        // Near zero, the quotient rounds as any result does, and one that isn't zero but
+        // rounds to it is too close to zero.
+        assert_eq!(average(&[5e-324, 5e-324, 5e-324, 0.0]), Ok(5e-324));
+        assert_eq!(average(&[5e-324, 0.0]), Err(Undefined::TooSmall));
+        assert_eq!(average(&[1.0, -1.0]), Ok(0.0));
+    }
+
+    #[test]
+    fn the_average_of_two_is_their_sum_halved() {
+        // Halving is exact away from the extremes, so it rounds only where the sum does.
+        let values: Vec<f64> = spread().take(20_000).collect();
+        for pair in values.chunks(2) {
+            let (left, right) = (moved(pair[0], 1.0, 200), moved(pair[1], 1.0, 200));
+            assert_eq!(
+                average(&[left, right]),
+                Ok((left + right) / 2.0),
+                "{left} {right}"
+            );
+        }
     }
 
     #[test]

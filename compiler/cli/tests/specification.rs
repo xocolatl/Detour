@@ -310,14 +310,17 @@ fn the_symbols_are_the_lexers() {
     let manifest = manifest();
     let specified: BTreeSet<&str> = manifest.symbols.iter().map(String::as_str).collect();
 
-    // A symbol is one or two ASCII punctuation characters, so trying every such pair finds
+    // A symbol is one to three ASCII punctuation characters, so trying every such string finds
     // all of the lexer's: those it reads as a single symbol.
     let punctuation: Vec<char> = (' '..='~').filter(char::is_ascii_punctuation).collect();
     let mut candidates: Vec<String> = punctuation.iter().map(char::to_string).collect();
-    for first in &punctuation {
-        for second in &punctuation {
-            candidates.push(format!("{first}{second}"));
-        }
+    for _ in 0..2 {
+        let longer: Vec<String> = candidates
+            .iter()
+            .filter(|candidate| candidate.len() == candidates.last().map_or(0, String::len))
+            .flat_map(|candidate| punctuation.iter().map(move |c| format!("{candidate}{c}")))
+            .collect();
+        candidates.extend(longer);
     }
     let read: BTreeSet<String> = candidates
         .into_iter()

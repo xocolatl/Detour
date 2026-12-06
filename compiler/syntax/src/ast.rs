@@ -93,11 +93,13 @@ pub struct Parameter {
 pub enum TypeExpression {
     /// The name of a declared type, such as `Integer`.
     Named(Name),
-    /// `Relation {name: Type, ...}`, the type of the relations with that heading. Without a
-    /// heading, `Relation` alone is any relation type, which only the prelude may write, for
-    /// its built-ins.
+    /// `Relation {name: Type}`, the type of the relations with that heading. A heading with
+    /// `...` among its attributes, as in `Relation {name: Type, ...}`, stands for the relation
+    /// types whose headings have those attributes and any others: a parameter of a built-in
+    /// takes a relation of any of them. `others` is where the `...` is.
     Relation {
-        heading: Option<Vec<AttributeType>>,
+        heading: Vec<AttributeType>,
+        others: Option<Span>,
         span: Span,
     },
 }
@@ -135,21 +137,23 @@ impl TypeExpression {
     }
 
     /// The type's canonical text, the same however the type is written: a declared type's
-    /// name, `Relation` alone for any relation type, or `Relation {a: A, b: B}`, with the
-    /// attributes in the order of their names, or for the relations with no attributes,
-    /// `Boolean`, which they are.
+    /// name, or `Relation {a: A, b: B}`, with the attributes in the order of their names and any
+    /// `...` last, or for the relations with no attributes, `Boolean`, which they are.
     pub fn text(&self) -> String {
         match self {
             TypeExpression::Named(name) => name.text.clone(),
-            TypeExpression::Relation { heading: None, .. } => "Relation".to_owned(),
             TypeExpression::Relation {
-                heading: Some(heading),
-                ..
-            } => relation_type(
-                heading
+                heading, others, ..
+            } => {
+                let attributes = heading
                     .iter()
-                    .map(|attribute| (attribute.name.text.clone(), attribute.ty.text())),
-            ),
+                    .map(|attribute| (attribute.name.text.clone(), attribute.ty.text()));
+                if others.is_some() {
+                    open_relation_type(attributes)
+                } else {
+                    relation_type(attributes)
+                }
+            }
         }
     }
 
@@ -160,7 +164,6 @@ impl TypeExpression {
             TypeExpression::Named(name) => vec![name],
             TypeExpression::Relation { heading, .. } => heading
                 .iter()
-                .flatten()
                 .flat_map(|attribute| attribute.ty.names())
                 .collect(),
         }
@@ -183,6 +186,21 @@ pub fn relation_type(attributes: impl IntoIterator<Item = (String, String)>) -> 
         .collect();
 
     format!("Relation {{{}}}", attributes.join(", "))
+}
+
+/// The canonical text of the relation types whose headings have these attributes and types, and
+/// any others: `Relation {a: A, b: B, ...}`, with the attributes in the order of their names, or
+/// `Relation {...}` with none, for any relation type.
+pub fn open_relation_type(attributes: impl IntoIterator<Item = (String, String)>) -> String {
+    let mut attributes: Vec<(String, String)> = attributes.into_iter().collect();
+    attributes.sort();
+    let mut written: Vec<String> = attributes
+        .iter()
+        .map(|(name, ty)| format!("{name}: {ty}"))
+        .collect();
+    written.push("...".to_owned());
+
+    format!("Relation {{{}}}", written.join(", "))
 }
 
 /// `[ statement; ... ]`, or `[ statement; ... value ]` for a function's body, which ends with

@@ -583,6 +583,23 @@ pub mod approximate {
         sum.total()
     }
 
+    /// The average of `operands`: their exact sum divided by how many there are, rounded once,
+    /// which doesn't depend on their order either. There is none of no operands.
+    pub fn average(
+        operands: impl IntoIterator<Item = Approximate>,
+    ) -> Result<Approximate, Undefined> {
+        let mut sum = Sum::new();
+        let mut count: u64 = 0;
+        for operand in operands {
+            sum.add(operand);
+            count += 1;
+        }
+        if count == 0 {
+            return Err(Undefined::DivisionByZero);
+        }
+        sum.quotient(count)
+    }
+
     /// `*{...}`: the exact product of `operands`, rounded once, which doesn't depend on their
     /// order either.
     pub fn product(

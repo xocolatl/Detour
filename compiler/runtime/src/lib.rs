@@ -530,6 +530,113 @@ pub fn count(relation: &Relation) -> Integer {
     Integer::from(cardinality)
 }
 
+/// The aggregates. Each takes a relation with an attribute named after it, and works on that
+/// attribute's values, one for each of the relation's tuples, so a value that several tuples have
+/// counts each time. The checker makes sure the relation has the attribute, of the type the
+/// function takes.
+pub mod aggregate {
+    use std::cmp::Ordering;
+
+    use detour_algebra::{Approximate, Integer, Relation, Text, Value, operators::approximate};
+
+    use super::{attribute, defined, fail};
+
+    /// The values of the attribute `name` in `relation`'s tuples, one for each tuple.
+    fn values<'r>(relation: &'r Relation, name: &str) -> impl Iterator<Item = &'r Value> {
+        let at = relation
+            .position(name)
+            .expect("an attribute that the checker found");
+        relation.tuples().iter().map(move |tuple| &tuple[at])
+    }
+
+    /// The greatest value of `name`, or where `greatest` is false, the least. There is none of
+    /// no tuples, which is an error.
+    fn most<'r>(relation: &'r Relation, name: &str, greatest: bool) -> &'r Value {
+        let pick = |left: &&Value, right: &&Value| -> Ordering {
+            let ordering = left.cmp(right);
+            if greatest {
+                ordering
+            } else {
+                ordering.reverse()
+            }
+        };
+        values(relation, name).max_by(pick).unwrap_or_else(|| {
+            fail(&format!(
+                "`{name}` of a relation with no tuples has no value"
+            ))
+        })
+    }
+
+    /// `sum{relation}` of Integers, which is 0 of no tuples.
+    pub fn sum_integers(relation: &Relation) -> Integer {
+        values(relation, "sum").fold(Integer::from(0), |sum, value| {
+            sum.add(&attribute::integer(value))
+        })
+    }
+
+    /// `sum{relation}` of Approximates: the exact sum, rounded once, which is 0 of no tuples.
+    pub fn sum_approximates(relation: &Relation) -> Approximate {
+        defined(
+            approximate::sum(values(relation, "sum").map(|value| *attribute::approximate(value))),
+            "an Approximate",
+        )
+    }
+
+    /// `avg{relation}`: the exact sum divided by the number of tuples, rounded once. There is
+    /// none of no tuples, which is an error.
+    pub fn avg(relation: &Relation) -> Approximate {
+        if relation.cardinality() == 0 {
+            fail("`avg` of a relation with no tuples has no value");
+        }
+        defined(
+            approximate::average(
+                values(relation, "avg").map(|value| *attribute::approximate(value)),
+            ),
+            "an Approximate",
+        )
+    }
+
+    /// `max{relation}` of Integers.
+    pub fn max_integer(relation: &Relation) -> Integer {
+        attribute::integer(most(relation, "max", true))
+    }
+
+    /// `max{relation}` of Approximates.
+    pub fn max_approximate(relation: &Relation) -> Approximate {
+        *attribute::approximate(most(relation, "max", true))
+    }
+
+    /// `max{relation}` of Texts.
+    pub fn max_text(relation: &Relation) -> Text {
+        attribute::text(most(relation, "max", true)).clone()
+    }
+
+    /// `min{relation}` of Integers.
+    pub fn min_integer(relation: &Relation) -> Integer {
+        attribute::integer(most(relation, "min", false))
+    }
+
+    /// `min{relation}` of Approximates.
+    pub fn min_approximate(relation: &Relation) -> Approximate {
+        *attribute::approximate(most(relation, "min", false))
+    }
+
+    /// `min{relation}` of Texts.
+    pub fn min_text(relation: &Relation) -> Text {
+        attribute::text(most(relation, "min", false)).clone()
+    }
+
+    /// `all{relation}`: whether every tuple's `all` is true, which it is of no tuples.
+    pub fn all(relation: &Relation) -> bool {
+        values(relation, "all").all(|value| *attribute::boolean(value))
+    }
+
+    /// `any{relation}`: whether some tuple's `any` is true, which none is of no tuples.
+    pub fn any(relation: &Relation) -> bool {
+        values(relation, "any").any(|value| *attribute::boolean(value))
+    }
+}
+
 /// The operators on Approximates, which the engine defines as PostgreSQL does for `double
 /// precision` (see `detour_algebra::operators::approximate`).
 pub mod approximate {

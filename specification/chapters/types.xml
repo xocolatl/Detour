@@ -70,8 +70,9 @@
     <title>Relation types</title>
 
     <grammar>
-      <production name="relation-type"><t>Relation</t> <nt>relation-heading</nt>?</production>
-      <production name="relation-heading"><t>{</t> ( <nt>attribute-type</nt> ( <t>,</t> <nt>attribute-type</nt> )* <t>,</t>? )? <t>}</t></production>
+      <production name="relation-type"><t>Relation</t> <nt>relation-heading</nt></production>
+      <production name="relation-heading"><t>{</t> ( <nt>heading-item</nt> ( <t>,</t> <nt>heading-item</nt> )* <t>,</t>? )? <t>}</t></production>
+      <production name="heading-item"><nt>attribute-type</nt> | <t>...</t></production>
       <production name="attribute-type"><nt>name</nt> <t>:</t> <nt>type</nt></production>
     </grammar>
 
@@ -96,10 +97,15 @@
     <code>pets</code>. Two relations are the same value when they have the same heading and the
     same tuples.</p>
 
-    <p><code>Relation</code> alone, with no heading, stands for any relation type. Only the
-    prelude can write it, in the headings of its built-ins, such as <code>count</code> (see
-    <ref to="prelude"/>), and an attribute's type can't be it, since an attribute's values all
-    have one type.</p>
+    <p>A heading can have <code>...</code> among its attributes, for any others, once and
+    anywhere among them. <code>Relation {name: Text, ...}</code> then stands for every relation
+    type whose heading has a <code>name</code> that is a Text, whatever its other attributes,
+    and <code>Relation {...}</code> for every relation type. A parameter of such a type takes a
+    relation of any of those types. For now, only the prelude can write it, and only in the
+    types of its functions' parameters, such as <code>count</code>'s (see <ref to="prelude"/>).
+    An attribute's relation type can't have <code>...</code>, since an attribute's values all
+    have one type, nor can a relation literal's heading, since a literal's tuples all have its
+    attributes. <code>Relation</code> is always followed by a heading.</p>
 
     <example kind="declarations">
 -- The number of people in `people`, twice.
@@ -109,8 +115,7 @@ function twice{people: Relation {name: Text, age: Integer}} -> Integer [
     </example>
 
     <note>
-      <p>Comparing relations other than Booleans, and the relational operators, aren't
-      specified yet.</p>
+      <p>Comparing relations other than Booleans isn't specified yet.</p>
     </note>
   </section>
 </chapter>

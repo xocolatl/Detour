@@ -58,9 +58,9 @@ pub struct Token {
 }
 
 /// Longer symbols come first so that, for example, `:=` isn't read as `:` then `=`.
-const SYMBOLS: [&str; 22] = [
-    ":=", "->", "<=", ">=", "<>", "||", "{", "}", "[", "]", "(", ")", ",", ";", ":", "=", "<", ">",
-    "+", "-", "*", "/",
+const SYMBOLS: [&str; 23] = [
+    "...", ":=", "->", "<=", ">=", "<>", "||", "{", "}", "[", "]", "(", ")", ",", ";", ":", "=",
+    "<", ">", "+", "-", "*", "/",
 ];
 
 /// Splits `src` into tokens, skipping whitespace.
