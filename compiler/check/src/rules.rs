@@ -24,6 +24,7 @@
 //!   out constants and `const` parameters;
 //! - a variable has a value before it is read, and an `out` parameter has one before its
 //!   procedure returns or the program ends;
+//! - `tclose` takes a relation with two attributes of the same type;
 //! - `and`, `or`, and `not` take relations, of any types, which give each attribute they share
 //!   one type;
 //! - every operator calls a function that is declared, a program's overloads of those
@@ -1493,6 +1494,31 @@ fn relational_chain(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Re
         format!("the result already has an attribute `{}`", row.text("name"))
     });
 
+    // `tclose` takes a relation with two attributes of the same type.
+    /*
+        const unclosable: Relation {
+            expression: Integer, operand: Integer, type: Text, start: Integer, end: Integer,
+        } = chain.relations
+            where operator = "tclose"
+            not matching closable{chain}
+            join f.chained
+            project {expression, operand, type}
+            join (f.expression_spans rename {expression as operand});
+    */
+    let unclosable = chain
+        .relations
+        .and(&constant("operator", "tclose"))?
+        .and_not(&closable(chain)?)?
+        .and(&f.chained)?
+        .project(&["expression", "operand", "type"])?
+        .and(&f.expression_spans.rename("expression", "operand")?)?;
+    report(found, &unclosable, |row| {
+        format!(
+            "`tclose` takes a relation with two attributes of the same type, but this is `{}`",
+            row.text("type")
+        )
+    });
+
     // `ungroup`'s attribute must hold relations with attributes, and none that it keeps.
     /*
         const ungroupings: Relation {expression: Integer} =
@@ -2685,6 +2711,63 @@ impl Projections {
             clashes,
         })
     }
+}
+
+/// `{expression}`: each `tclose` whose operand is a relation with two attributes, of the same
+/// type, as ◄TCLOSE► needs.
+fn closable(chain: &Chain) -> Result<Relation, Error> {
+    /*
+        const closures: Relation {expression: Integer} =
+            chain.relations where operator = "tclose" project {expression};
+
+        const attributes: Relation {expression: Integer, attribute: Text, type: Text} =
+            chain.attributes matching closures;
+
+        const alike: Relation {expression: Integer} =
+            attributes
+            join (attributes rename {attribute as other})
+            where attribute < other
+            project {expression};
+
+        const more: Relation {expression: Integer} =
+            attributes
+            join (attributes project {expression, attribute as second})
+            join (attributes project {expression, attribute as third})
+            where attribute < second and second < third
+            project {expression};
+
+        const closable: Relation {expression: Integer} = alike not matching more;
+    */
+    let closures = chain
+        .relations
+        .and(&constant("operator", "tclose"))?
+        .project(&["expression"])?;
+    let attributes = chain.attributes.and(&closures)?;
+    let alike = attributes
+        .and(&attributes.rename("attribute", "other")?)?
+        .and_relconst(&Relconst::less("attribute", "other"))?
+        .project(&["expression"])?;
+    let names = attributes.project(&["expression", "attribute"])?;
+    let more = names
+        .and(&names.rename("attribute", "second")?)?
+        .and(&names.rename("attribute", "third")?)?
+        .and_relconst(&Relconst::less("attribute", "second"))?
+        .and_relconst(&Relconst::less("second", "third"))?
+        .project(&["expression"])?;
+    alike.and_not(&more)
+}
+
+/// `{expression, type}`: the type of each `tclose` whose operand is a relation with two
+/// attributes of the same type, which is its operand's type.
+fn closure_types(chain: &Chain) -> Result<Relation, Error> {
+    /*
+        const closure_types: Relation {expression: Integer, type: Text} =
+            chain.relations matching closable{chain} project {expression, type};
+    */
+    chain
+        .relations
+        .and(&closable(chain)?)?
+        .project(&["expression", "type"])
 }
 
 /// `{expression, type}`: the type of each `project`, `remove`, or `rename` whose operand is a
@@ -4355,6 +4438,7 @@ impl Variables {
                     },
                     nary_signatures{f, catalog, types: expression_types} project {expression, type},
                     negation_types{f, chain: chain{f, types: expression_types}, types: expression_types},
+                    closure_types{chain{f, types: expression_types}},
                     FunctionValues{f, functions}.types,
                 };
 
@@ -4424,7 +4508,8 @@ impl Variables {
                 .or(&nary_signatures(f, catalog, &expression_types)?
                     .project(&["expression", "type"])?)?
                 .or(&attribute_types(f, &chain, &bound)?)?
-                .or(&negation_types(f, &chain, &expression_types)?)?;
+                .or(&negation_types(f, &chain, &expression_types)?)?
+                .or(&closure_types(&chain)?)?;
             let function_values = FunctionValues::new(f, &functions)?;
             let more = more.or(&function_values.types)?;
 

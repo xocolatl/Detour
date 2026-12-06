@@ -13,7 +13,7 @@
     <production name="conjunction"><nt>negation</nt> ( <t>and</t> <nt>negation</nt> )*</production>
     <production name="negation"><t>not</t> <nt>negation</nt> | <nt>comparison</nt></production>
     <production name="comparison"><nt>relational</nt> ( <nt>comparison-operator</nt> <nt>relational</nt> )?</production>
-    <production name="relational"><nt>concatenation</nt> ( <nt>projection</nt> | <nt>removal</nt> | <nt>renaming</nt> | <nt>extension</nt> | <nt>replacement</nt> | <nt>combination</nt> | <nt>restriction</nt> | <nt>grouping</nt> | <nt>ungrouping</nt> )*</production>
+    <production name="relational"><nt>concatenation</nt> ( <nt>projection</nt> | <nt>removal</nt> | <nt>renaming</nt> | <nt>extension</nt> | <nt>replacement</nt> | <nt>combination</nt> | <nt>restriction</nt> | <nt>grouping</nt> | <nt>ungrouping</nt> | <nt>closure</nt> )*</production>
     <production name="comparison-operator"><t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t></production>
     <production name="concatenation"><nt>sum</nt> ( <t>||</t> <nt>sum</nt> )*</production>
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
@@ -577,6 +577,33 @@ count{owned group {pet} as pets}                   -- 2: Ann's pets, and Bo's
 count{owned group {pet} as pets ungroup pets}      -- 3, as owned
 count{owned group {name, pet} as everything}       -- 1
 count{owned group {name} as name}                  -- 2: the cat's owners, and the dog's
+    </example>
+  </section>
+
+  <section id="transitive-closure">
+    <title>Transitive closure</title>
+
+    <grammar>
+      <production name="closure"><t>tclose</t></production>
+    </grammar>
+
+    <p><var>r</var> <code>tclose</code> is ◄TCLOSE►, the transitive closure of <var>r</var>,
+    which must have two attributes, of the same type. Its result has the same attributes, and a
+    tuple for each pair of values that a chain of <var>r</var>'s tuples leads from one to the
+    other, each tuple's value of one attribute being the next one's value of the other: every
+    tuple of <var>r</var>, and with <code>{a: x, b: y}</code> and <code>{a: y, b: z}</code>,
+    <code>{a: x, b: z}</code> too. Which attribute leads to the other makes no difference:
+    following the chains the other way gives the same pairs.</p>
+
+    <p><code>tclose</code> takes nothing after it, so it is the operator wherever it follows an
+    operand, and like the other operations on relations it applies to everything before it:
+    <code>r join s tclose</code> is <code>(r join s) tclose</code>, and <code>r tclose join
+    s</code> is <code>(r tclose) join s</code>.</p>
+
+    <example kind="expressions" given='const parent = Relation{ {up: "Ann", down: "Bo"}, {up: "Bo", down: "Cy"}, {up: "Cy", down: "Di"} };'>
+count{parent tclose}                                   -- 6
+count{parent tclose join Relation{ {up: "Ann"} }}      -- 3: Ann's descendants
+count{parent join Relation{ {up: "Ann"} } tclose}      -- 1: Ann's children only
     </example>
   </section>
 

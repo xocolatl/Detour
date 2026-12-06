@@ -825,6 +825,7 @@ impl<'c> Generator<'c> {
             } => return self.relation_literal(scope, heading.as_deref(), tuples),
             Expression::Group { .. }
             | Expression::Ungroup { .. }
+            | Expression::Tclose { .. }
             | Expression::Project { .. }
             | Expression::Remove { .. }
             | Expression::Rename { .. }
@@ -918,6 +919,7 @@ impl<'c> Generator<'c> {
             )),
             Expression::Group { .. }
             | Expression::Ungroup { .. }
+            | Expression::Tclose { .. }
             | Expression::Project { .. }
             | Expression::Remove { .. }
             | Expression::Rename { .. }
@@ -929,6 +931,7 @@ impl<'c> Generator<'c> {
             }
             Expression::Group { .. }
             | Expression::Ungroup { .. }
+            | Expression::Tclose { .. }
             | Expression::Project { .. }
             | Expression::Remove { .. }
             | Expression::Rename { .. }
@@ -981,6 +984,7 @@ impl<'c> Generator<'c> {
     fn chained(&self, scope: &Scope, operation: &Expression) -> Result<String, InternalError> {
         let (Expression::Group { operand, .. }
         | Expression::Ungroup { operand, .. }
+        | Expression::Tclose { operand, .. }
         | Expression::Project { operand, .. }
         | Expression::Remove { operand, .. }
         | Expression::Rename { operand, .. }
@@ -1037,6 +1041,7 @@ impl<'c> Generator<'c> {
                 "::detour_runtime::ungroup({relation}, {:?})",
                 attribute.text
             ),
+            Expression::Tclose { .. } => format!("::detour_runtime::tclose({relation})"),
             Expression::Project { attributes, .. } => format!(
                 "::detour_runtime::project({relation}, &[{}])",
                 renamings(attributes)
@@ -2990,6 +2995,20 @@ mod program {
         contains(
             &rust,
             "let mut b: ::core::primitive::bool = (true && (!false));",
+        );
+    }
+
+    #[test]
+    fn tclose() {
+        let rust = generated(
+            "program {} [
+                 const parent = Relation{ {up: 1, down: 2} };
+                 const ancestors = parent tclose join parent;
+             ];",
+        );
+        contains(
+            &rust,
+            "::detour_runtime::join(&[&::detour_runtime::tclose(&parent), &parent])",
         );
     }
 

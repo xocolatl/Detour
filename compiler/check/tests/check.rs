@@ -1266,6 +1266,54 @@ fn functions_are_values() {
 }
 
 #[test]
+fn tclose_takes_two_attributes_of_one_type() {
+    let src = in_program(
+        r#"const parent = Relation{ {up: "Ann", down: "Bo"} };
+           const ancestors = parent tclose;
+           const from_ann = parent tclose join Relation{ {up: "Ann"} };
+           const tclose = 1;"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for local in ["ancestors =", "from_ann ="] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some("Relation {down: Text, up: Text}"),
+            "{local}"
+        );
+    }
+
+    let src = in_program(
+        r#"const one = Relation{ {x: 1} } tclose;
+           const mixed = Relation{ {x: 1, y: "a"} } tclose;
+           const three = Relation{ {x: 1, y: 2, z: 3} } tclose;
+           const flag = true tclose;
+           const number = 5 tclose;"#,
+    );
+    let unclosable = |ty: &str| {
+        format!(
+            "`tclose` takes a relation with two attributes of the same type, but this is `{ty}`"
+        )
+    };
+    assert_eq!(
+        problems(&src),
+        [
+            (unclosable("Relation {x: Integer}"), "Relation{ {x: 1} }"),
+            (
+                unclosable("Relation {x: Integer, y: Text}"),
+                "Relation{ {x: 1, y: \"a\"} }"
+            ),
+            (
+                unclosable("Relation {x: Integer, y: Integer, z: Integer}"),
+                "Relation{ {x: 1, y: 2, z: 3} }"
+            ),
+            (unclosable("Boolean"), "true"),
+            problem("`tclose` takes a relation, but this is `Integer`", "5"),
+        ]
+    );
+}
+
+#[test]
 fn not_and_or_take_any_relations() {
     // `not` and `or` keep their operands' heading, and `or` joins the headings, as `and` does.
     // Booleans and Approximates are finitely many, so `not` of a relation of them, and an `or`

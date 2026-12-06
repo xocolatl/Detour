@@ -1093,7 +1093,8 @@ impl<'s> Parser<'s> {
     /// everything before it. Each operator's word is a keyword only where what follows it can
     /// continue the operator: an operand for `join`, `times`, `intersect`, `compose`,
     /// `matching`, `not matching`, `minus`, and `i_minus`, whose right operand is everything up
-    /// to the next operator of the chain, a name for `ungroup`, and `{` for the others.
+    /// to the next operator of the chain, a name for `ungroup`, and `{` for the others but
+    /// `tclose`, which takes nothing more, so it is the operator wherever it follows an operand.
     fn relational(&mut self) -> Option<Expression> {
         let mut operand = self.binary(0)?;
         loop {
@@ -1121,6 +1122,13 @@ impl<'s> Parser<'s> {
                         span: start..attribute.span.end,
                         operand: Box::new(operand),
                         attribute,
+                    }
+                }
+                Some("tclose") => {
+                    let keyword = self.keyword();
+                    Expression::Tclose {
+                        span: start..keyword.end,
+                        operand: Box::new(operand),
                     }
                 }
                 Some("project") if braces => {
@@ -2074,6 +2082,7 @@ mod tests {
                 Expression::Ungroup {
                     operand, attribute, ..
                 } => format!("({} ungroup {})", show(operand), attribute.text),
+                Expression::Tclose { operand, .. } => format!("({} tclose)", show(operand)),
                 Expression::Project {
                     operand,
                     attributes,
@@ -2868,6 +2877,22 @@ mod tests {
                 "1"
             )]
         );
+    }
+
+    #[test]
+    fn tclose_chains_from_left_to_right() {
+        assert_eq!(grouped("r tclose"), "(r tclose)");
+        assert_eq!(grouped("r join s tclose"), "((join r, s) tclose)");
+        assert_eq!(grouped("r tclose join s"), "(join (r tclose), s)");
+        assert_eq!(grouped("r tclose tclose = s"), "(((r tclose) tclose) = s)");
+        assert_eq!(
+            grouped("join{r tclose, s, t}"),
+            grouped("join{(r tclose), s, t}")
+        );
+
+        // `tclose` takes nothing more, so it is the operator wherever it follows an operand,
+        // and a name anywhere else.
+        assert_eq!(grouped("tclose + 1"), "(tclose + 1)");
     }
 
     #[test]

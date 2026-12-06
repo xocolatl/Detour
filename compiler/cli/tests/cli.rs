@@ -544,6 +544,22 @@ program {var exit_code: Integer} [ exit_code := count{half}; ];
 }
 
 #[test]
+fn tclose_follows_chains_of_tuples() {
+    let file = program(
+        "tclose.detour",
+        r#"program {var exit_code: Integer} [
+    const parent = Relation{ {up: "Ann", down: "Bo"}, {up: "Bo", down: "Cy"}, {up: "Cy", down: "Di"} };
+    exit_code := count{parent tclose} * 10
+        + count{parent tclose join Relation{ {up: "Ann"} }}
+        + count{parent join Relation{ {up: "Ann"} } tclose} * 100;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(163), "{}", stderr(&output));
+}
+
+#[test]
 fn not_and_or_take_any_relations() {
     // `not` keeps what the join around it gives it that its operand doesn't have, or goes
     // through every value of a type with finitely many, and `or` is the union of its operands,

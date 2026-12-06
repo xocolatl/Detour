@@ -349,6 +349,12 @@ pub enum Expression {
         attribute: Name,
         span: Span,
     },
+    /// `operand tclose`: ◄TCLOSE►, the transitive closure of `operand`, a relation with two
+    /// attributes of the same type.
+    Tclose {
+        operand: Box<Expression>,
+        span: Span,
+    },
     /// `operand project {a, b as c}`: the relation `operand` with only the attributes named,
     /// each renamed if `as` gives it a name.
     Project {
@@ -694,6 +700,7 @@ impl Expression {
             | Expression::Relation { span, .. }
             | Expression::Group { span, .. }
             | Expression::Ungroup { span, .. }
+            | Expression::Tclose { span, .. }
             | Expression::Project { span, .. }
             | Expression::Remove { span, .. }
             | Expression::Rename { span, .. }

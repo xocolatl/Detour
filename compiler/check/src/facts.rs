@@ -229,7 +229,7 @@ pub(crate) struct Facts {
     pub attribute_spans: Relation,
     /// `{expression, operand, operator}`: the operations of the relational chain, the
     /// expression each applies to, and its operator as written: `"group"`, `"ungroup"`,
-    /// `"project"`, `"remove"`, `"rename"`, `"extend"`, or `"replace"`.
+    /// `"tclose"`, `"project"`, `"remove"`, `"rename"`, `"extend"`, or `"replace"`.
     pub chained: Relation,
     /// `{expression, attribute, becomes}`: the attributes of its operand that each operation of
     /// the relational chain names, and the name each has in the result: its own, unless `as`
@@ -1196,6 +1196,9 @@ impl Rows {
             } => {
                 self.chained(id, routine, statement, operand, "ungroup");
                 self.listed(id, attribute, attribute);
+            }
+            Expression::Tclose { operand, .. } => {
+                self.chained(id, routine, statement, operand, "tclose");
             }
             Expression::Project {
                 operand,

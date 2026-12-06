@@ -176,6 +176,18 @@ pub fn ungroup(relation: &Relation, name: &str) -> Relation {
         .expect("an ungrouping that the checker accepted")
 }
 
+/// `relation tclose`: ◄TCLOSE►, the transitive closure of `relation`, which has two attributes
+/// of the same type: every pair of values that a chain of its tuples leads from one to the
+/// other, whichever attribute is taken to lead to the other, since the closure of the reversed
+/// relation is the closure reversed.
+pub fn tclose(relation: &Relation) -> Relation {
+    // The checker makes sure `relation` has two attributes, of the same type, which is all the
+    // engine requires.
+    relation
+        .tclose()
+        .expect("a transitive closure that the checker accepted")
+}
+
 /// `relation project {a, b as c}`: `relation` with only the first attribute of each pair in
 /// `attributes`, renamed to the second.
 pub fn project(relation: &Relation, attributes: &[(&str, &str)]) -> Relation {
