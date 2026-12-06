@@ -1,8 +1,9 @@
 //! A language server for Detour.
 //!
 //! It provides two things so far, both straight from the compiler: semantic tokens from the
-//! parser, so that the editor never needs a grammar of its own, and diagnostics from the parser
-//! and the checker, which put the compiler's errors in the editor as you type. The compiler's
+//! parser, so that the editor never needs a grammar of its own, refined by the checker where
+//! only it can tell what a word is, and diagnostics from the parser and the checker, which put
+//! the compiler's errors in the editor as you type. The compiler's
 //! own prelude is checked as a prelude, since it declares the built-ins that a program may not.
 //!
 //! The server is single-threaded and synchronous. It keeps the full text of every open
@@ -15,7 +16,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 
-use detour_check::{PRELUDE_PATH, check, check_prelude};
+use detour_check::{Checked, PRELUDE_PATH, check, check_prelude};
 use detour_syntax::ast::Span;
 use detour_syntax::highlight::{Highlight, highlight};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
@@ -113,7 +114,7 @@ fn respond(request: Request, documents: &Documents) -> Response {
                 Ok(params) => {
                     let data = documents
                         .get(params.text_document.uri.as_str())
-                        .map(|text| semantic_tokens(text))
+                        .map(|text| semantic_tokens(&params.text_document.uri, text))
                         .unwrap_or_default();
                     let tokens = SemanticTokens {
                         result_id: None,
@@ -172,13 +173,7 @@ fn update(documents: &mut Documents, notification: Notification) -> Option<Uri> 
 /// LSP diagnostics.
 pub fn diagnostics(uri: &Uri, text: &str) -> Vec<Diagnostic> {
     let lines = LineIndex::new(text);
-    let checked = if is_prelude(uri) {
-        check_prelude(text)
-    } else {
-        check(text)
-    };
-
-    checked
+    checked(uri, text)
         .diagnostics
         .into_iter()
         .map(|d| Diagnostic {
@@ -189,6 +184,16 @@ pub fn diagnostics(uri: &Uri, text: &str) -> Vec<Diagnostic> {
             ..Default::default()
         })
         .collect()
+}
+
+/// `text`, the document at `uri`, checked: as a prelude if it is the compiler's own, and as a
+/// program otherwise.
+fn checked(uri: &Uri, text: &str) -> Checked {
+    if is_prelude(uri) {
+        check_prelude(text)
+    } else {
+        check(text)
+    }
 }
 
 /// Whether the document at `uri` is the compiler's own prelude. Paths are compared after
@@ -208,18 +213,26 @@ fn is_prelude(uri: &Uri) -> bool {
     }
 }
 
-/// Encodes the highlighted tokens of `text` as LSP semantic tokens.
+/// Encodes the highlighted tokens of `text`, the document at `uri`, as LSP semantic tokens.
+///
+/// The parser can't tell a function's name used as a value from a variable's, so the checker
+/// says which names stand for functions.
 ///
 /// The protocol gives each token's position relative to the token before it: a change of line,
 /// then a column that is relative to the previous token's column when both are on the same
 /// line. A token can't span lines, so a block comment that does is sent as one token for each
 /// line it is on.
-pub fn semantic_tokens(text: &str) -> Vec<SemanticToken> {
+pub fn semantic_tokens(uri: &Uri, text: &str) -> Vec<SemanticToken> {
     let lines = LineIndex::new(text);
+    let checked = checked(uri, text);
 
     let mut result = Vec::new();
     let mut previous = Position::new(0, 0);
     for (span, class) in highlight(text) {
+        let class = match class {
+            Highlight::Variable if checked.function(&span).is_some() => Highlight::Function,
+            _ => class,
+        };
         for piece in lines.split(span) {
             let start = lines.position(piece.start);
             result.push(SemanticToken {
@@ -318,7 +331,7 @@ mod tests {
     /// (delta line, delta start, length) for each token. Numbers are highlighted wherever they
     /// appear, so they make convenient tokens to position.
     fn positions(text: &str) -> Vec<(u32, u32, u32)> {
-        semantic_tokens(text)
+        semantic_tokens(&"file:///test.detour".parse().unwrap(), text)
             .into_iter()
             .map(|t| (t.delta_line, t.delta_start, t.length))
             .collect()
@@ -348,6 +361,30 @@ mod tests {
         assert_eq!(
             positions("1\r\n2\r3\n4"),
             [(0, 0, 1), (1, 0, 1), (1, 0, 1), (1, 0, 1)]
+        );
+    }
+
+    #[test]
+    fn a_functions_name_used_as_a_value_is_a_function() {
+        // The parser takes `area` alone for a variable, as it takes `sizes`; the checker knows
+        // better.
+        let text = "function area{width: Integer, height: Integer} -> Integer [ width * height ];\n\
+                    program {} [ const sizes = Relation{ {width: 2, height: 3} }; \
+                    const areas = sizes and area; ];";
+        let class = |h: Highlight| Highlight::ALL.iter().position(|&c| c == h).unwrap() as u32;
+        let tokens: Vec<(u32, u32)> =
+            semantic_tokens(&"file:///test.detour".parse().unwrap(), text)
+                .into_iter()
+                .map(|t| (t.length, t.token_type))
+                .collect();
+        // The last three are `sizes`, `and`, and `area`.
+        assert_eq!(
+            tokens[tokens.len() - 3..],
+            [
+                (5, class(Highlight::Variable)),
+                (3, class(Highlight::Keyword)),
+                (4, class(Highlight::Function)),
+            ]
         );
     }
 

@@ -86,6 +86,27 @@ mod tests {
     }
 
     #[test]
+    fn the_operators_on_relations_are_keywords() {
+        let src = "program {} [ const x = not r or s xor t implies u; \
+                   const y = r union s d_union t xunion u tclose; \
+                   const z = union{r, s} join xor{r, s} compose r; \
+                   const w = r extend {n := count{image s}}; ];";
+        let keywords: Vec<&str> = classes(src)
+            .into_iter()
+            .filter(|(_, class)| *class == Keyword)
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(
+            keywords,
+            [
+                "program", "const", "not", "or", "xor", "implies", "const", "union", "d_union",
+                "xunion", "tclose", "const", "union", "join", "xor", "compose", "const", "extend",
+                "image",
+            ]
+        );
+    }
+
+    #[test]
     fn unhandled_code_keeps_only_its_comments_and_literals() {
         assert_eq!(
             classes("type Square is Rectangle { constraint side = 1, }; -- later"),
