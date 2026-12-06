@@ -401,7 +401,7 @@ pub enum Expression {
         keyword: Span,
         span: Span,
     },
-    /// `and{a, b, c}`, `or{a, b, c}`, or `||[a, b, c]`: an associative operator applied to two
+    /// `and{a, b, c}`, `+{a, b, c}`, or `||[a, b, c]`: an associative operator applied to two
     /// or more operands at once. An operator that is commutative too takes them in braces, since
     /// neither their order nor their grouping matters, and one that isn't takes them in
     /// brackets, since their order does. `keyword` is where the operator is written.
@@ -512,6 +512,23 @@ impl Restrictor {
             Restrictor::IncludedMinus => "i_minus",
         }
     }
+}
+
+/// The types of the lists of operands an operator takes, and what its result on one is. A
+/// list has no order, so neither may the result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListForm {
+    /// It takes no list.
+    Never,
+    /// It takes a list of any type it takes, a program's own included, since its laws make it
+    /// associative: the result is the operator applied to the operands in turn, which any
+    /// other grouping gives too.
+    Folded,
+    /// It takes a list of these of the prelude's types only, and the result is the exact one,
+    /// rounded once to their type: the exact sum for `+`, and the exact product for `*`. On
+    /// Integers, which aren't rounded, that is the operator applied in turn, but on
+    /// Approximates, which are rounded at each step, it can differ.
+    Exact(&'static [&'static str]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -635,15 +652,17 @@ impl BinaryOperator {
         }
     }
 
-    /// Whether the operator's laws make it associative for every type it takes: grouping its
-    /// operands another way changes neither its result nor whether it has one. `+` and `*` are
-    /// associative on Integers, which have no bound, but not on Approximates, which are rounded
-    /// at each step.
-    pub fn associative(self) -> bool {
-        matches!(
-            self,
-            BinaryOperator::And | BinaryOperator::Or | BinaryOperator::Concatenate
-        )
+    /// The lists of operands the operator takes.
+    pub fn list_form(self) -> ListForm {
+        match self {
+            BinaryOperator::And | BinaryOperator::Or | BinaryOperator::Concatenate => {
+                ListForm::Folded
+            }
+            BinaryOperator::Add | BinaryOperator::Multiply => {
+                ListForm::Exact(&["Integer", "Approximate"])
+            }
+            _ => ListForm::Never,
+        }
     }
 
     /// Whether the operator's laws make it commutative: swapping its operands changes neither

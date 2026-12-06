@@ -429,6 +429,19 @@ pub mod approximate {
     pub fn divide(left: Approximate, right: Approximate) -> Approximate {
         defined(approximate::divide(left, right), "an Approximate")
     }
+
+    /// Approximate `+{...}`: the exact sum of `operands`, rounded once.
+    pub fn sum(operands: &[Approximate]) -> Approximate {
+        defined(approximate::sum(operands.iter().copied()), "an Approximate")
+    }
+
+    /// Approximate `*{...}`: the exact product of `operands`, rounded once.
+    pub fn product(operands: &[Approximate]) -> Approximate {
+        defined(
+            approximate::product(operands.iter().copied()),
+            "an Approximate",
+        )
+    }
 }
 
 /// The result of an operation whose results are `kind`, such as "an Integer", or the error that

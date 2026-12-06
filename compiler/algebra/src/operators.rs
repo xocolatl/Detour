@@ -519,10 +519,12 @@ pub fn concatenate(left: &Text, right: &Text) -> Text {
 /// The operators on Approximates, as PostgreSQL defines them for `double precision`: IEEE 754
 /// arithmetic, except that a result too large to be finite, or a nonzero product or quotient too
 /// close to zero to be anything but zero, has no value, nor has a division by zero. The results
-/// are Approximates, so never negative zero.
+/// are Approximates, so never negative zero. The sum and the product of a list of Approximates
+/// are exact, and rounded once, so that they don't depend on the list's order.
 pub mod approximate {
     use super::Undefined;
     use crate::Approximate;
+    use crate::exact::{self, Sum};
 
     /// A result as an Approximate, unless it is too large to be one.
     #[inline]
@@ -558,6 +560,24 @@ pub mod approximate {
         }
 
         Ok(product)
+    }
+
+    /// `+{...}`: the exact sum of `operands`, rounded once, which doesn't depend on their order
+    /// (see [`crate::exact`]).
+    pub fn sum(operands: impl IntoIterator<Item = Approximate>) -> Result<Approximate, Undefined> {
+        let mut sum = Sum::new();
+        for operand in operands {
+            sum.add(operand);
+        }
+        sum.total()
+    }
+
+    /// `*{...}`: the exact product of `operands`, rounded once, which doesn't depend on their
+    /// order either.
+    pub fn product(
+        operands: impl IntoIterator<Item = Approximate>,
+    ) -> Result<Approximate, Undefined> {
+        exact::product(operands)
     }
 
     /// `left / right`.

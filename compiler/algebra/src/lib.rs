@@ -20,6 +20,7 @@
 //! the order they are worked out: `a.and(&b)?.project(&["x"])?`.
 
 mod error;
+mod exact;
 mod integer;
 mod methods;
 pub mod operators;

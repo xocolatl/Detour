@@ -967,7 +967,11 @@ fn associative_operators_take_lists_of_operands() {
     let src = in_program(
         r#"const all = and{true, 1 < 2, not false};
            const any = or{false, false};
-           const text = ||["a", "b", "c"];"#,
+           const text = ||["a", "b", "c"];
+           const sum = +{1, 2, 3};
+           const product = *{2, 3, 7};
+           const exact_sum = +{1e16, 1e0, 1e0};
+           const exact_product = *{1e-200, 1e-200, 1e200};"#,
     );
     let checked = check(&src);
     assert_eq!(found(check(&src), &src), []);
@@ -975,6 +979,10 @@ fn associative_operators_take_lists_of_operands() {
         ("all =", "Boolean"),
         ("any =", "Boolean"),
         ("text =", "Text"),
+        ("sum =", "Integer"),
+        ("product =", "Integer"),
+        ("exact_sum =", "Approximate"),
+        ("exact_product =", "Approximate"),
     ] {
         assert_eq!(
             checked.local_type(position(&src, local, 0)).as_deref(),
@@ -993,12 +1001,16 @@ fn associative_operators_take_lists_of_operands() {
     );
 
     // A program's own overload of the function an operator calls is one of its signatures, so
-    // the list's operands must all be of one type that some signature takes. (Programs can't
-    // define types yet, so `Word` is reported too.)
+    // the list's operands must all be of one type that some signature takes. `+` takes a list
+    // of a type only where its result is exact, which only the prelude's types have, so it
+    // takes no list of Words. (Programs can't define types yet, so `Word` is reported too.)
     let src = format!(
         "{PROGRAM}type Word;
          function concatenate{{left: Word, right: Word}} -> Word [ left ];
-         procedure p{{w: Word}} [ const same = ||[w, w, w]; const r = ||[w, \"a\"]; ];"
+         function add{{left: Word, right: Word}} -> Word [ left ];
+         procedure p{{w: Word}} [
+             const same = ||[w, w, w]; const r = ||[w, \"a\"]; const sum = +{{w, w}};
+         ];"
     );
     let checked = check(&src);
     assert_eq!(
@@ -1011,6 +1023,10 @@ fn associative_operators_take_lists_of_operands() {
             problem(
                 "`||` takes operands of one type, but these are `Text` and `Word`",
                 "||"
+            ),
+            problem(
+                "`+` can't take a list of `Word`, since no law makes it associative on it",
+                "+"
             ),
         ]
     );

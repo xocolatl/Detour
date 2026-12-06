@@ -248,8 +248,8 @@ program {} [
     // So when two of them fail, the error is the first one's.
     let file = program(
         "argument-errors.detour",
-        r#"procedure p{a: Integer, b: Integer} [];
-program {} [ call p{b: 1 div 0, a: 9223372036854775807 + 1}; ];
+        r#"procedure p{a: Approximate, b: Integer} [];
+program {} [ call p{b: 1 div 0, a: 1e308 * 1e1}; ];
 "#,
     );
     let output = detour(&["run", &file]);
@@ -734,20 +734,47 @@ program {var exit_code: Integer} [
         "error: `i_minus` can't take away a tuple its left operand doesn't have\n"
     );
 
-    // `and` and `or` apply to lists of operands, and `||` to an ordered list. Equal tuples are
-    // one, so a relation of the list's result and the Text it should be has one tuple.
+    // `and`, `or`, `+`, and `*` apply to lists of operands, and `||` to an ordered list. Equal
+    // tuples are one, so a relation of the list's result and the Text it should be has one
+    // tuple. A sum or product of Approximates is exact, and rounded once.
     let file = program(
         "lists.detour",
         r#"program {var exit_code: Integer} [
     const joined = count{Relation{ {t: ||["a", "b", "c"]}, {t: "abc"} }};
     exit_code := joined * 100
         + (if and{true, 1 < 2, not false} then 10 else 0)
-        + (if or{false, false} then 0 else 1);
+        + (if or{false, false} then 0 else 1)
+        + +{1, 2, 3} * *{2, 3, 7} - 252
+        + (if and{
+            +{1e16, 1e0, 1e0} = 1.0000000000000002e16,
+            +{1e308, 1e308, -1e308} = 1e308,
+            *{1e-200, 1e-200, 1e200} = 1e-200,
+        } then 0 else 100);
 ];
 "#,
     );
     let output = detour(&["run", &file]);
     assert_eq!(output.status.code(), Some(111), "{}", stderr(&output));
+
+    // Only the final sum or product of Approximates can be too large, or too close to zero.
+    for (list, message) in [
+        (
+            "+{1.7976931348623157e308, 1e292}",
+            "the result is too large for an Approximate",
+        ),
+        (
+            "*{1e-300, 1e-300}",
+            "the result is too close to zero for an Approximate",
+        ),
+    ] {
+        let file = program(
+            "list-limits.detour",
+            &format!("program {{}} [ const r = {list}; ];\n"),
+        );
+        let output = detour(&["run", &file]);
+        assert_eq!(output.status.code(), Some(1), "{list}");
+        assert_eq!(stderr(&output), format!("error: {message}\n"));
+    }
 
     // Unlike `and` between two operands, `and` on a list evaluates every operand, whatever the
     // others' values.
@@ -763,7 +790,7 @@ program {var exit_code: Integer} [
     // the error is the first one's.
     let file = program(
         "tuple-errors.detour",
-        "program {} [ const r = Relation{ {b: 1 div 0, a: 9223372036854775807 + 1} }; ];\n",
+        "program {} [ const r = Relation{ {b: 1 div 0, a: 1e308 * 1e1} }; ];\n",
     );
     let output = detour(&["run", &file]);
     assert_eq!(output.status.code(), Some(1));

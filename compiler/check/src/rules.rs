@@ -4089,9 +4089,26 @@ fn closed_signatures(catalog: &Catalog) -> Result<Relation, Error> {
         .and(&role("right")?)
 }
 
-/// `{expression, signature, type}`: the signature that each associative operator applied to a
-/// list of operands is of, with its type, which is the result's: one of the operator's
-/// [`closed_signatures`], whose type every operand has, as `types` (`{expression, type}`) has
+/// `{operator, signature, type}`: the [`closed_signatures`] an operator can be applied to a
+/// list of operands with: every one of an operator whose laws make it associative, and those
+/// of an operator whose result on a list is the exact one whose type is one it has that for.
+fn list_signatures(f: &Facts, catalog: &Catalog) -> Result<Relation, Error> {
+    /*
+        const list_signatures: Relation {operator: Text, signature: Integer, type: Text} =
+            union{
+                closed_signatures{catalog} matching f.folded_lists,
+                closed_signatures{catalog} matching f.exact_lists,
+            };
+    */
+    let closed = closed_signatures(catalog)?;
+    closed
+        .and(&f.folded_lists)?
+        .or(&closed.and(&f.exact_lists)?)
+}
+
+/// `{expression, signature, type}`: the signature that each operator applied to a list of
+/// operands is of, with its type, which is the result's: one of the operator's
+/// [`list_signatures`], whose type every operand has, as `types` (`{expression, type}`) has
 /// them.
 fn nary_signatures(f: &Facts, catalog: &Catalog, types: &Relation) -> Result<Relation, Error> {
     /*
@@ -4114,7 +4131,7 @@ fn nary_signatures(f: &Facts, catalog: &Catalog, types: &Relation) -> Result<Rel
             operand_types
             matching typed
             not matching mixed
-            join closed_signatures{catalog}
+            join list_signatures{f, catalog}
             project {expression, signature, type};
     */
     let operand_types = f
@@ -4138,12 +4155,14 @@ fn nary_signatures(f: &Facts, catalog: &Catalog, types: &Relation) -> Result<Rel
     operand_types
         .and(&typed)?
         .and_not(&mixed)?
-        .and(&closed_signatures(catalog)?)?
+        .and(&list_signatures(f, catalog)?)?
         .project(&["expression", "signature", "type"])
 }
 
-/// An associative operator applied to a list of operands takes operands of one type, which its
-/// signatures take as both their operands and their result.
+/// An operator applied to a list of operands takes operands of one type, which its signatures
+/// take as both their operands and their result, and which it has a list form for: any type,
+/// for an operator whose laws make it associative, or one of the prelude's types it has an
+/// exact result for.
 fn nary_operations(
     f: &Facts,
     v: &Variables,
@@ -4164,6 +4183,14 @@ fn nary_operations(
         } = operand_types
             not matching taken
             join (f.expression_spans rename {expression as operand});
+
+        const unlisted: Relation {
+            expression: Integer, operator: Text, type: Text, start: Integer, end: Integer,
+        } = operand_types
+            matching taken
+            not matching list_signatures{f, catalog}
+            project {expression, operator, type}
+            join f.nary_spans;
 
         const mixed: Relation {
             expression: Integer, operator: Text, type: Text, other: Text, start: Integer,
@@ -4193,6 +4220,16 @@ fn nary_operations(
     let typed = operand_types
         .and(&taken)?
         .project(&["expression", "operator", "type"])?;
+    let unlisted = typed
+        .and_not(&list_signatures(f, catalog)?.project(&["operator", "type"])?)?
+        .and(&f.nary_spans)?;
+    report(found, &unlisted, |row| {
+        format!(
+            "`{}` can't take a list of `{}`, since no law makes it associative on it",
+            row.text("operator"),
+            row.text("type")
+        )
+    });
     let mixed = typed
         .and(
             &typed

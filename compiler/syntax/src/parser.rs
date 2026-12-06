@@ -1336,9 +1336,10 @@ impl<'s> Parser<'s> {
         Some(operator)
     }
 
-    /// `+operand`, `-operand`, or a primary expression.
+    /// `+operand`, `-operand`, or a primary expression. A `+` followed by `{` isn't a prefix
+    /// but the start of a sum of the operands in the braces, which is a primary expression.
     fn unary(&mut self) -> Option<Expression> {
-        let operator = if self.at_symbol("+") {
+        let operator = if self.at_symbol("+") && !self.symbol_at(1, "{") {
             UnaryOperator::Plus
         } else if self.at_symbol("-") {
             UnaryOperator::Minus
@@ -1370,11 +1371,15 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `and{a, b, c}` or `or{a, b, c}`, an operator that is associative and commutative, applied
-    /// to the operands in its braces, or `||[a, b, c]`, one that is only associative, applied to
-    /// the operands in its brackets.
+    /// `and{a, b, c}` or `+{a, b, c}`, an operator that is associative and commutative,
+    /// applied to the operands in its braces, or `||[a, b, c]`, one that is only associative,
+    /// applied to the operands in its brackets. Which types it is associative on is left to the
+    /// checker.
     fn nary(&mut self, operator: BinaryOperator) -> Option<Expression> {
-        let keyword = if operator.commutative() {
+        let keyword = if self
+            .peek()
+            .is_some_and(|token| token.kind == TokenKind::Word)
+        {
             self.keyword()
         } else {
             self.bump()
@@ -1470,6 +1475,17 @@ impl<'s> Parser<'s> {
                     BinaryOperator::And
                 } else {
                     BinaryOperator::Or
+                };
+                self.nary(operator)
+            }
+            // `+` or `*` followed by `{` applies to the operands in the braces too.
+            TokenKind::Symbol
+                if self.symbol_at(1, "{") && matches!(&self.src[span.clone()], "+" | "*") =>
+            {
+                let operator = if &self.src[span.clone()] == "+" {
+                    BinaryOperator::Add
+                } else {
+                    BinaryOperator::Multiply
                 };
                 self.nary(operator)
             }
@@ -2987,8 +3003,14 @@ mod tests {
             grouped("and{a, b or c, not d,} or ||[x, \"y\", z || w] = v"),
             "((and a, (b or c), (not d)) or ((|| x, \"y\", (z || w)) = v))"
         );
+        // `+` and `*` take braces too, and a `+` before them is no prefix.
+        assert_eq!(
+            grouped("-+{a, b * c} * *{d, e}"),
+            "((-(+ a, (b * c))) * (* d, e))"
+        );
         // Where no braces follow, the words are names or operators as before.
         assert_eq!(grouped("a and b"), "(a and b)");
+        assert_eq!(grouped("+a + b"), "((+a) + b)");
 
         assert_eq!(
             problems("procedure p{} [ x := or{a}; ];"),

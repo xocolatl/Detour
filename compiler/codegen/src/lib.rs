@@ -176,6 +176,21 @@ const BUILTINS: &[(&str, Builtin)] = {
     ]
 };
 
+/// The runtime functions that apply a built-in operator to a whole list of operands at once,
+/// by the heading of the function the operator calls, as in [`BUILTINS`]. They are the ones whose
+/// result on a list isn't that function applied to the operands in turn: the exact sum and
+/// product of Approximates, rounded once. Every other list is folded.
+const LISTS: &[(&str, &str)] = &[
+    (
+        "add{left: Approximate, right: Approximate}",
+        "::detour_runtime::approximate::sum",
+    ),
+    (
+        "multiply{left: Approximate, right: Approximate}",
+        "::detour_runtime::approximate::product",
+    ),
+];
+
 /// How a call of an operator is written in Rust.
 enum Written {
     /// As a built-in is.
@@ -1383,11 +1398,12 @@ impl<'c> Generator<'c> {
         self.invoke(scope, &declaration, &arguments)
     }
 
-    /// An associative operator applied to a list of operands, as a Rust expression whose value
-    /// is its result: the operands evaluated in order, into locals of their own, and then the
-    /// function the checker resolved the operator to applied to the first two, then to that
-    /// and the third, and so on. The operator's associativity makes that the same as any other
-    /// grouping.
+    /// An operator applied to a list of operands, as a Rust expression whose value is its
+    /// result: the operands evaluated in order, into locals of their own that hold them as they
+    /// are passed, and then the runtime function in [`LISTS`] applied to them all, if there is
+    /// one for the function the checker resolved the operator to. Otherwise that function is
+    /// applied to the first two, then to that and the third, and so on, which the operator's
+    /// associativity makes the same as any other grouping.
     fn fold(
         &self,
         scope: &Scope,
@@ -1406,26 +1422,38 @@ impl<'c> Generator<'c> {
         for (i, operand) in operands.iter().enumerate() {
             lets.push(format!(
                 "let __operand{i} = {};",
-                self.value(scope, operand, &ty)?
+                self.argument(scope, operand, &ty)?
             ));
         }
-        let pass = |value: String| {
-            if is_copy(&ty) {
-                value
-            } else {
-                format!("&{value}")
-            }
-        };
-        let mut folded = "__operand0".to_owned();
+        if let Written::Builtin(_) = written
+            && let Some((_, list)) = LISTS.iter().find(|(h, _)| *h == heading(function))
+        {
+            let names: Vec<String> = (0..operands.len())
+                .map(|i| format!("__operand{i}"))
+                .collect();
+            return Ok(format!(
+                "{{ {} {list}(&[{}]) }}",
+                lets.join(" "),
+                names.join(", ")
+            ));
+        }
+        // Each application's result is the next one's left operand, passed the same way.
+        let mut left = "__operand0".to_owned();
+        let mut folded = String::new();
         for i in 1..operands.len() {
             let mut passed = Vec::new();
             for parameter in &function.parameters {
                 passed.push(match parameter.name.text.as_str() {
-                    "left" => pass(folded.clone()),
-                    _ => pass(format!("__operand{i}")),
+                    "left" => left.clone(),
+                    _ => format!("__operand{i}"),
                 });
             }
             folded = call(function, &written, &passed)?;
+            left = if is_copy(&ty) {
+                folded.clone()
+            } else {
+                format!("&{folded}")
+            };
         }
 
         Ok(format!("{{ {} {folded} }}", lets.join(" ")))
@@ -1895,6 +1923,9 @@ mod program {
                 Item::Type(ty) => assert!(rust_type(&ty.name.text).is_ok(), "{}", ty.name.text),
             }
         }
+        for (heading, _) in LISTS {
+            assert!(BUILTINS.iter().any(|(h, _)| h == heading), "{heading}");
+        }
     }
 
     #[test]
@@ -1991,6 +2022,37 @@ mod program {
              &::detour_runtime::Text::literal(\"z\")));",
         );
         contains(&rust, "*exit_code = ::detour_runtime::negate(&b);");
+    }
+
+    #[test]
+    fn lists_of_operands() {
+        let rust = generated(
+            r#"program {var exit_code: Integer} [
+                   const a = 4;
+                   const x = 1e16;
+                   exit_code := +{a, 2, a} - *{a, 2};
+                   const y = +{x, 1e0, 1e0} * *{x, 2e0};
+               ];"#,
+        );
+        // The operands are evaluated first, in order, and borrowed where they can be.
+        contains(
+            &rust,
+            "*exit_code = ::detour_runtime::subtract(&{ let __operand0 = &a; \
+             let __operand1 = &::detour_runtime::Integer::from(2_i64); let __operand2 = &a; \
+             ::detour_runtime::add(&::detour_runtime::add(__operand0, __operand1), __operand2) }, \
+             &{ let __operand0 = &a; let __operand1 = &::detour_runtime::Integer::from(2_i64); \
+             ::detour_runtime::multiply(__operand0, __operand1) });",
+        );
+        // A list of Approximates is summed, or multiplied, all at once, and rounded once.
+        contains(
+            &rust,
+            "::detour_runtime::approximate::multiply({ let __operand0 = x; \
+             let __operand1 = ::detour_runtime::Approximate::literal(1e0_f64); \
+             let __operand2 = ::detour_runtime::Approximate::literal(1e0_f64); \
+             ::detour_runtime::approximate::sum(&[__operand0, __operand1, __operand2]) }, \
+             { let __operand0 = x; let __operand1 = ::detour_runtime::Approximate::literal(2e0_f64); \
+             ::detour_runtime::approximate::product(&[__operand0, __operand1]) })",
+        );
     }
 
     #[test]

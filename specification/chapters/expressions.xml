@@ -167,7 +167,7 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
     is <code>1.0000000000000002e16</code>.</p>
 
     <grammar>
-      <production name="braced-operation">( <t>and</t> | <t>or</t> ) <t>{</t> <nt>expression</nt> ( <t>,</t> <nt>expression</nt> )+ <t>,</t>? <t>}</t></production>
+      <production name="braced-operation">( <t>and</t> | <t>or</t> | <t>+</t> | <t>*</t> ) <t>{</t> <nt>expression</nt> ( <t>,</t> <nt>expression</nt> )+ <t>,</t>? <t>}</t></production>
       <production name="bracketed-operation"><t>||</t> <t>[</t> <nt>expression</nt> ( <t>,</t> <nt>expression</nt> )+ <t>,</t>? <t>]</t></production>
     </grammar>
 
@@ -181,14 +181,27 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
     in brackets, which keep their order: <code>||[a, b, c]</code> is <code>(a || b) ||
     c</code>, which its law makes <code>a || (b || c)</code> too, and its operands are
     evaluated in the order they are written. The operands of either form are all of one type,
-    which the operator takes as both its operands and gives as its result. So far only
-    operators that are associative on every type they take have these forms, so
-    <code>+</code> and <code>*</code>, which aren't on Approximates, have neither.</p>
+    which the operator takes as both its operands and gives as its result.</p>
+
+    <p><code>+</code> and <code>*</code> take operands in braces too, of the built-in types they
+    take: <code>+{a, b, c}</code> is the exact sum of its operands, and <code>*{a, b, c}</code>
+    their exact product, rounded once to their type. On Integers, which are never rounded, that
+    is the same as adding or multiplying them in turn. On Approximates it can differ, since
+    <code>a + b + c</code> rounds after each <code>+</code>, but the braces have no order to
+    round in: <code>+{1e16, 1e0, 1e0}</code> is <code>1.0000000000000002e16</code>, while
+    <code>1e16 + 1e0 + 1e0</code> is <code>1e16</code>. Nor can any partial sum or product be
+    too large, or too close to zero, only the result (see <ref to="approximate-operations"/>):
+    <code>+{1e308, 1e308, -1e308}</code> is <code>1e308</code>. The braces take operands of a
+    type a program declares only where a law makes the operator associative on that type, and
+    no law does that for <code>+</code> or <code>*</code>.</p>
 
     <example kind="expressions">
 and{true, 1 &lt; 2, not false}         -- true
 or{false, false}                    -- false
 ||["a", "b", "c"] = "abc"           -- true
++{1, 2, 3} * *{2, 3, 7}             -- 252
++{1e16, 1e0, 1e0}                   -- 1.0000000000000002e16
+*{1e-200, 1e-200, 1e200}            -- 1e-200
     </example>
 
     <example kind="expressions">
@@ -583,12 +596,14 @@ count{owned group {name} as name}                  -- 2: the cat's owners, and t
       <row><cell><var>a</var> <code>-</code> <var>b</var></cell><cell>the difference</cell></row>
       <row><cell><var>a</var> <code>*</code> <var>b</var></cell><cell>the product</cell></row>
       <row><cell><var>a</var> <code>/</code> <var>b</var></cell><cell>the quotient</cell></row>
+      <row><cell><code>+{</code><var>a</var>, <var>b</var>, …<code>}</code></cell><cell>the sum of them all</cell></row>
+      <row><cell><code>*{</code><var>a</var>, <var>b</var>, …<code>}</code></cell><cell>the product of them all</cell></row>
     </table>
 
     <p>An operation whose rounded result would be too large to be finite is a runtime error (see
     <ref to="errors"/>). So is a <code>/</code> whose right operand is zero, and a
-    <code>*</code> or <code>/</code> whose operands aren't zero, but whose rounded result
-    is. A result that
+    <code>*</code>, <code>*{...}</code>, or <code>/</code> whose operands aren't zero, but
+    whose rounded result is. A result that
     would be negative zero is zero. No operation therefore produces anything but an
     Approximate, and two Approximates are equal exactly when they are the same number.</p>
 

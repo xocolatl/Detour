@@ -50,8 +50,8 @@
 use detour_algebra::{Approximate, Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{
     Assignment, AttributeType, BinaryOperator, Block, Call, Computed, Constant, Expression, File,
-    Item, Jump, Local, Loop, Mode, Name, OperatorKind, Parameter, Span, Statement, TupleLiteral,
-    TypeExpression, UnaryOperator, relation_type,
+    Item, Jump, ListForm, Local, Loop, Mode, Name, OperatorKind, Parameter, Span, Statement,
+    TupleLiteral, TypeExpression, UnaryOperator, relation_type,
 };
 
 /// Where the statements being gathered are: their routine, the file it's in, the statements that
@@ -115,6 +115,12 @@ pub(crate) struct Facts {
     /// passes the operands as the parameters `left` and `right`, or `operand`. The operators
     /// the language has of its own, such as `and`, call none, so they aren't in it.
     pub symbols: Relation,
+    /// `{operator}`: the binary operators that take a list of operands of any type they take,
+    /// a program's own included, since their laws make them associative, as they are written.
+    pub folded_lists: Relation,
+    /// `{operator, type}`: the binary operators that take a list of operands of some of the
+    /// prelude's types only, whose result is the exact one, rounded once, and those types.
+    pub exact_lists: Relation,
     /// `{declaration, file, start, end}`: where each type, routine, parameter, local variable,
     /// and local constant is declared, as the span of its name, or of the `program` keyword for
     /// the program.
@@ -259,7 +265,7 @@ pub(crate) struct Facts {
     /// `{expression, start, end}`: where each one's operator is written.
     pub restriction_spans: Relation,
     /// `{expression, operator}`: the associative operators applied to lists of operands, as
-    /// written: `"and"`, `"or"`, or `"||"`.
+    /// written, such as `"or"`, `"+"`, or `"||"`. `and` is a combination instead.
     pub nary: Relation,
     /// `{expression, operand}`: the operands of each, in no order, since none of the rules
     /// depends on one.
@@ -283,6 +289,7 @@ impl Facts {
             rows.file(program, PROGRAM, true);
         }
 
+        let (folded_lists, exact_lists) = lists();
         use Type::{Integer, Text};
         Ok(Facts {
             checked: if program.is_some() { PROGRAM } else { PRELUDE },
@@ -311,6 +318,8 @@ impl Facts {
                 &[("operator", Text), ("arity", Integer), ("function", Text)],
                 symbols(),
             )?,
+            folded_lists: relation(&[("operator", Text)], folded_lists)?,
+            exact_lists: relation(&[("operator", Text), ("type", Text)], exact_lists)?,
             declarations: relation(
                 &[
                     ("declaration", Integer),
@@ -564,6 +573,25 @@ fn symbols() -> Vec<Vec<Value>> {
         .chain(binary)
         .map(|(symbol, arity, function)| vec![symbol.into(), arity.into(), function.into()])
         .collect()
+}
+
+/// The rows of [`Facts::folded_lists`] and [`Facts::exact_lists`], from the operators' list
+/// forms.
+fn lists() -> (Vec<Vec<Value>>, Vec<Vec<Value>>) {
+    let mut folded = Vec::new();
+    let mut exact = Vec::new();
+    for operator in BinaryOperator::ALL {
+        match operator.list_form() {
+            ListForm::Never => {}
+            ListForm::Folded => folded.push(vec![operator.symbol().into()]),
+            ListForm::Exact(types) => {
+                for ty in types {
+                    exact.push(vec![operator.symbol().into(), (*ty).into()]);
+                }
+            }
+        }
+    }
+    (folded, exact)
 }
 
 /// The heading of a relation of spans, `{key, start, end}`.
