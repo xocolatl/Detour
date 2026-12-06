@@ -1,7 +1,7 @@
 use detour_algebra::{
     Attribute, Error, Heading, Integer, Relation, Relconst, Type, Value, and, and_not,
     and_not_relconst, and_relconst, compose, extend, group, not, or, remove, rename, rename_all,
-    replace, tclose, ungroup,
+    replace, restrict, tclose, ungroup,
 };
 
 /// `rel!({a: Integer, b: Text} [1, "x"] [2, "y"])` builds a relation in the given layout.
@@ -486,6 +486,18 @@ fn group_gathers_tuples_by_their_other_attributes() {
         group(&owned, &["legs"], "pets"),
         Err(Error::UnknownAttribute("legs".into()))
     );
+}
+
+#[test]
+fn restrict_keeps_the_tuples_it_is_told_to() {
+    let r = rel!({a: Integer, b: Text} [1, "x"] [2, "y"] [3, "z"]);
+    let at = r.position("a").unwrap();
+    let odd = restrict(&r, |tuple| match &tuple[at] {
+        Value::Integer(n) => n % 2 == 1,
+        other => panic!("{other} isn't an Integer"),
+    });
+    assert_eq!(odd, rel!({a: Integer, b: Text} [1, "x"] [3, "z"]));
+    assert_eq!(r.restrict(|_| false), rel!({a: Integer, b: Text}));
 }
 
 #[test]

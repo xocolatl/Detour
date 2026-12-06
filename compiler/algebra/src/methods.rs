@@ -104,6 +104,12 @@ impl Relation {
         crate::ops::extend(self, attributes, values)
     }
 
+    /// RESTRICT: see [`crate::restrict`].
+    #[inline]
+    pub fn restrict(&self, keep: impl FnMut(&Tuple) -> bool) -> Relation {
+        crate::ops::restrict(self, keep)
+    }
+
     /// REPLACE: see [`crate::replace`].
     #[inline]
     pub fn replace(

@@ -229,7 +229,7 @@ pub(crate) struct Facts {
     pub attribute_spans: Relation,
     /// `{expression, operand, operator}`: the operations of the relational chain, the
     /// expression each applies to, and its operator as written: `"group"`, `"ungroup"`,
-    /// `"tclose"`, `"project"`, `"remove"`, `"rename"`, `"extend"`, or `"replace"`.
+    /// `"tclose"`, `"where"`, `"project"`, `"remove"`, `"rename"`, `"extend"`, or `"replace"`.
     pub chained: Relation,
     /// `{expression, attribute, becomes}`: the attributes of its operand that each operation of
     /// the relational chain names, and the name each has in the result: its own, unless `as`
@@ -248,10 +248,13 @@ pub(crate) struct Facts {
     /// attribute it gives values.
     pub computed_spans: Relation,
     /// `{expression, operation}`: the variables named, and the `image` operations, in the values
-    /// that `extend` and `replace` compute, each with every such operation it is in, whose
-    /// operand's tuple is in scope there: its attributes can be named like variables, and
-    /// `image` takes the image of a relation in it.
+    /// that `extend` and `replace` compute and in the conditions of `where`, each with every
+    /// such operation it is in, whose operand's tuple is in scope there: its attributes can be
+    /// named like variables, and `image` takes the image of a relation in it.
     pub in_row: Relation,
+    /// `{expression, condition}`: the `where` operations, and the expression that is each one's
+    /// condition.
+    pub where_conditions: Relation,
     /// `{expression, operator}`: the combinations of relations, with their operators as
     /// written: the joins, `"join"`, `"times"`, `"intersect"`, and `"compose"`, the unions,
     /// `"union"`, `"d_union"`, and `"xunion"`, `"and"`, `"or"`, and `"xor"`, which are ◄AND►,
@@ -544,6 +547,10 @@ impl Facts {
                 &[("expression", Integer), ("operation", Integer)],
                 rows.in_row,
             )?,
+            where_conditions: relation(
+                &[("expression", Integer), ("condition", Integer)],
+                rows.where_conditions,
+            )?,
             combinations: relation(
                 &[("expression", Integer), ("operator", Text)],
                 rows.combinations,
@@ -702,6 +709,7 @@ struct Rows {
     computed: Vec<Vec<Value>>,
     computed_spans: Vec<Vec<Value>>,
     in_row: Vec<Vec<Value>>,
+    where_conditions: Vec<Vec<Value>>,
     restrictions: Vec<Vec<Value>>,
     restriction_spans: Vec<Vec<Value>>,
     images: Vec<Vec<Value>>,
@@ -1213,6 +1221,16 @@ impl Rows {
             }
             Expression::Tclose { operand, .. } => {
                 self.chained(id, routine, statement, operand, "tclose");
+            }
+            Expression::Where {
+                operand, condition, ..
+            } => {
+                self.chained(id, routine, statement, operand, "where");
+                self.rows.push(id);
+                let condition = self.expression(routine, statement, condition);
+                self.rows.pop();
+                self.where_conditions
+                    .push(vec![id.into(), condition.into()]);
             }
             Expression::Image {
                 operand, keyword, ..

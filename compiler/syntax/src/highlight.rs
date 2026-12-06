@@ -90,7 +90,7 @@ mod tests {
         let src = "program {} [ const x = not r or s xor t implies u; \
                    const y = r union s d_union t xunion u tclose; \
                    const z = union{r, s} join xor{r, s} compose r; \
-                   const w = r extend {n := count{image s}}; ];";
+                   const w = r extend {n := count{image s}} where n > 1; ];";
         let keywords: Vec<&str> = classes(src)
             .into_iter()
             .filter(|(_, class)| *class == Keyword)
@@ -101,7 +101,7 @@ mod tests {
             [
                 "program", "const", "not", "or", "xor", "implies", "const", "union", "d_union",
                 "xunion", "tclose", "const", "union", "join", "xor", "compose", "const", "extend",
-                "image",
+                "image", "where",
             ]
         );
     }

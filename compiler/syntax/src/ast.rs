@@ -357,6 +357,14 @@ pub enum Expression {
         keyword: Span,
         span: Span,
     },
+    /// `operand where condition`: the tuples of the relation `operand` for which `condition`,
+    /// with the tuple's attributes in scope, is `true`. `keyword` is where `where` is written.
+    Where {
+        operand: Box<Expression>,
+        condition: Box<Expression>,
+        keyword: Span,
+        span: Span,
+    },
     /// `operand tclose`: ◄TCLOSE►, the transitive closure of `operand`, a relation with two
     /// attributes of the same type.
     Tclose {
@@ -741,6 +749,7 @@ impl Expression {
             | Expression::Group { span, .. }
             | Expression::Ungroup { span, .. }
             | Expression::Tclose { span, .. }
+            | Expression::Where { span, .. }
             | Expression::Image { span, .. }
             | Expression::Project { span, .. }
             | Expression::Remove { span, .. }

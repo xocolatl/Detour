@@ -153,6 +153,20 @@ pub fn extend(
     Ok(Relation::from_sorted(layout.into(), body))
 }
 
+/// RESTRICT: the tuples of `r` that `keep` keeps, which code outside the engine decides. The
+/// result has `r`'s heading.
+///
+/// Filtering keeps the tuples in the order they are in, so the result is sorted as `r` is.
+pub fn restrict(r: &Relation, mut keep: impl FnMut(&Tuple) -> bool) -> Relation {
+    let body = r
+        .tuples()
+        .iter()
+        .filter(|tuple| keep(tuple))
+        .cloned()
+        .collect();
+    Relation::from_sorted(r.layout_arc(), body)
+}
+
 /// REPLACE: each tuple of `r` with the values of its attributes `attributes` replaced by those
 /// `values` computes from the tuple, one for each, in their order. The attributes keep their
 /// names, but take the types `attributes` gives them, which can differ from `r`'s. Tuples that

@@ -368,6 +368,19 @@ pub fn extend(
         .expect("an extension that the checker accepted")
 }
 
+/// `relation where condition`: the tuples of `relation` for which `condition` holds, which it
+/// works out from each tuple. `condition` is given the tuple's values, and where in them the
+/// attributes `reads` are, in that order.
+pub fn restrict(
+    relation: &Relation,
+    reads: &[&str],
+    condition: impl Fn(&[Value], &[usize]) -> bool,
+) -> Relation {
+    // The checker makes sure `relation` has the attributes `reads`.
+    let at = positions(relation, reads);
+    relation.restrict(|tuple| condition(tuple, &at))
+}
+
 /// `relation replace {a := value}`: each tuple of `relation` with the values of the attributes
 /// `heading` replaced by those that `values` computes from it, of the heading's types. `values` is
 /// given the tuple's values, and where in them the attributes `reads` are, in that order.

@@ -1266,6 +1266,55 @@ fn functions_are_values() {
 }
 
 #[test]
+fn where_keeps_the_tuples_its_condition_holds_for() {
+    // The tuple's attributes are in scope in the condition, and the result has the operand's
+    // type. An operation on relations after the condition applies to the result.
+    let src = in_program(
+        r#"const pets = Relation{ {name: "Ann", legs: 4} };
+           const owners = Relation{ {name: "Ann"} };
+           const four = pets where legs = 4 or legs = 0;
+           const named = pets where legs > 0 project {name};
+           const many = owners where count{image pets} > 1;
+           const flag = true where 1 < 2;
+           var where := 1;
+           where := where + 1;"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        ("four =", "Relation {legs: Integer, name: Text}"),
+        ("named =", "Relation {name: Text}"),
+        ("many =", "Relation {name: Text}"),
+        ("flag =", "Boolean"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    // The attributes are in scope only in the condition.
+    let src = in_program(
+        r#"const pets = Relation{ {name: "Ann", legs: 4} };
+           const counted = pets where legs;
+           const number = 5 where true;
+           const outside = (pets where legs = 4) and legs = 2;"#,
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "a condition must be a `Boolean`, but this is `Integer`",
+                "legs"
+            ),
+            problem("`where` takes a relation, but this is `Integer`", "5"),
+            problem("there is no `legs` here", "legs"),
+        ]
+    );
+}
+
+#[test]
 fn image_takes_the_image_in_the_tuple_in_scope() {
     // The image of a relation in the tuple in scope keeps the attributes it doesn't share with
     // it, and is a Boolean where it shares them all.

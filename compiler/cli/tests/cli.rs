@@ -544,6 +544,29 @@ program {var exit_code: Integer} [ exit_code := count{half}; ];
 }
 
 #[test]
+fn where_keeps_the_tuples_its_condition_holds_for() {
+    // The condition takes the comparisons and the logical operators, and an operation on
+    // relations after it applies to the result. `and` in a condition skips its right operand
+    // where its left is false, so nothing is divided by zero.
+    let file = program(
+        "where.detour",
+        r#"program {var exit_code: Integer} [
+    const pets = Relation{ {name: "Ann", legs: 4}, {name: "Bo", legs: 2}, {name: "Cy", legs: 0}, {name: "Di", legs: 4} };
+    const owners = Relation{ {name: "Ann"}, {name: "Bo"}, {name: "Zed"} };
+    const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Ann", pet: "dog"}, {name: "Bo", pet: "cat"} };
+    exit_code := count{pets where legs = 4}                         -- 2
+        + count{pets where legs = 4 or legs = 0 project {name}} * 10 -- 3
+        + count{pets where legs > 0 where name <> "Ann"} * 50        -- 2
+        + count{owners where count{image owned} > 1} * 5             -- 1
+        + count{pets where legs <> 0 and 10 div legs > 1};           -- 3
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(140), "{}", stderr(&output));
+}
+
+#[test]
 fn image_takes_the_image_in_the_tuple_in_scope() {
     let file = program(
         "image.detour",

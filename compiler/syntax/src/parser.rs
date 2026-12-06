@@ -110,6 +110,9 @@ struct Parser<'s> {
     /// The loops around the statement being parsed, innermost last, with their names if they
     /// have them. `break` and `continue` can only be in a loop, and can name only these.
     loops: Vec<Option<String>>,
+    /// Whether an operation on relations can follow an operand here. It can't at the top of a
+    /// `where`'s condition, which it ends, though it can inside any brackets there.
+    chain: bool,
 }
 
 impl<'s> Parser<'s> {
@@ -121,6 +124,7 @@ impl<'s> Parser<'s> {
             diagnostics: Vec::new(),
             highlights: Vec::new(),
             loops: Vec::new(),
+            chain: true,
         };
 
         // Deal first with what doesn't depend on the grammar. Comments and literals are
@@ -905,7 +909,7 @@ impl<'s> Parser<'s> {
     /// | `*`, `/`, `div`, `mod`                      | left          |
     /// | `+`, `-`                                    | left          |
     /// | `||`                                        | left          |
-    /// | `group`, `ungroup`, the relational chain    | left          |
+    /// | `group`, `ungroup`, `where`, the chain      | left          |
     /// | `=`, `<>`, `<`, `<=`, `>`, `>=`             | none          |
     /// | `not`                                       | right         |
     /// | `and`                                       | left          |
@@ -918,7 +922,32 @@ impl<'s> Parser<'s> {
     ///
     /// An `if` expression is looser still: its branches extend as far as they can, so it is an
     /// operand only in parentheses, and `else if` needs no rule of its own.
+    ///
+    /// Every expression in brackets is parsed from here, so operations on relations can follow
+    /// its operands again, even inside a `where`'s condition (see [`Parser::condition`]).
     fn expression(&mut self) -> Option<Expression> {
+        self.expression_where_chain_is(true)
+    }
+
+    /// A `where`'s condition: an expression up to the next operation on relations, which ends
+    /// it, so that the operation applies to the `where`'s result. The comparisons and the
+    /// logical operators, which are looser than the operations on relations, are all part of
+    /// the condition.
+    fn condition(&mut self) -> Option<Expression> {
+        self.expression_where_chain_is(false)
+    }
+
+    /// An expression, where `chain` says whether operations on relations can follow its
+    /// operands outside brackets.
+    fn expression_where_chain_is(&mut self, chain: bool) -> Option<Expression> {
+        let outer = std::mem::replace(&mut self.chain, chain);
+        let expression = self.loosest();
+        self.chain = outer;
+        expression
+    }
+
+    /// An `if` expression, or an implication.
+    fn loosest(&mut self) -> Option<Expression> {
         if self.word_at(0) == Some("if") && self.operand_follows() {
             return self.conditional();
         }
@@ -1099,10 +1128,16 @@ impl<'s> Parser<'s> {
     /// everything before it. Each operator's word is a keyword only where what follows it can
     /// continue the operator: an operand for `join`, `times`, `intersect`, `compose`,
     /// `matching`, `not matching`, `minus`, and `i_minus`, whose right operand is everything up
-    /// to the next operator of the chain, a name for `ungroup`, and `{` for the others but
-    /// `tclose`, which takes nothing more, so it is the operator wherever it follows an operand.
+    /// to the next operator of the chain, a name for `ungroup`, an operand for `where`, whose
+    /// condition is everything up to the next operator of the chain (see [`Parser::condition`]),
+    /// and `{` for the others but `tclose`, which takes nothing more, so it is the operator
+    /// wherever it follows an operand. Inside a `where`'s condition, outside brackets, there is
+    /// no chain, since an operator of the chain ends the condition.
     fn relational(&mut self) -> Option<Expression> {
         let mut operand = self.binary(0)?;
+        if !self.chain {
+            return Some(operand);
+        }
         loop {
             let start = operand.span().start;
             let braces = self.symbol_at(1, "{");
@@ -1128,6 +1163,16 @@ impl<'s> Parser<'s> {
                         span: start..attribute.span.end,
                         operand: Box::new(operand),
                         attribute,
+                    }
+                }
+                Some("where") if self.operand_follows() => {
+                    let keyword = self.keyword();
+                    let condition = self.condition()?;
+                    Expression::Where {
+                        span: start..condition.span().end,
+                        keyword,
+                        operand: Box::new(operand),
+                        condition: Box::new(condition),
                     }
                 }
                 Some("tclose") => {
@@ -2106,6 +2151,9 @@ mod tests {
                     operand, attribute, ..
                 } => format!("({} ungroup {})", show(operand), attribute.text),
                 Expression::Tclose { operand, .. } => format!("({} tclose)", show(operand)),
+                Expression::Where {
+                    operand, condition, ..
+                } => format!("({} where {})", show(operand), show(condition)),
                 Expression::Image { operand, .. } => format!("(image {})", show(operand)),
                 Expression::Project {
                     operand,
@@ -2901,6 +2949,50 @@ mod tests {
                 "1"
             )]
         );
+    }
+
+    #[test]
+    fn a_wheres_condition_runs_to_the_next_operation_on_relations() {
+        // The condition takes the comparisons and the logical operators.
+        assert_eq!(
+            grouped("r where a = 1 and b = 2"),
+            "(r where ((a = 1) and (b = 2)))"
+        );
+        assert_eq!(grouped("r where a or b"), "(r where (a or b))");
+        assert_eq!(grouped("r where not a"), "(r where (not a))");
+
+        // An operation on relations ends it, and applies to the result.
+        assert_eq!(
+            grouped("pets where legs = 4 project {name}"),
+            "((pets where (legs = 4)) project {name})"
+        );
+        assert_eq!(
+            grouped("r where a = 1 where b = 2"),
+            "((r where (a = 1)) where (b = 2))"
+        );
+        assert_eq!(
+            grouped("r join s where c or d"),
+            "((join r, s) where (c or d))"
+        );
+        assert_eq!(
+            grouped("r where c not matching s"),
+            "((r where c) not matching s)"
+        );
+
+        // `where` is in the chain, which binds tighter than `and`.
+        assert_eq!(
+            grouped("r and s where c or d"),
+            "(r and (s where (c or d)))"
+        );
+
+        // Inside brackets, operations on relations are back.
+        assert_eq!(
+            grouped("r where count{s join t} = (u join v)"),
+            "(r where (count{(join s, t)} = (join u, v)))"
+        );
+
+        // `where` is a keyword only where an operand follows it.
+        assert_eq!(grouped("where + 1"), "(where + 1)");
     }
 
     #[test]

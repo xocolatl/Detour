@@ -827,6 +827,7 @@ impl<'c> Generator<'c> {
             Expression::Group { .. }
             | Expression::Ungroup { .. }
             | Expression::Tclose { .. }
+            | Expression::Where { .. }
             | Expression::Project { .. }
             | Expression::Remove { .. }
             | Expression::Rename { .. }
@@ -922,6 +923,7 @@ impl<'c> Generator<'c> {
             Expression::Group { .. }
             | Expression::Ungroup { .. }
             | Expression::Tclose { .. }
+            | Expression::Where { .. }
             | Expression::Project { .. }
             | Expression::Remove { .. }
             | Expression::Rename { .. }
@@ -934,6 +936,7 @@ impl<'c> Generator<'c> {
             Expression::Group { .. }
             | Expression::Ungroup { .. }
             | Expression::Tclose { .. }
+            | Expression::Where { .. }
             | Expression::Project { .. }
             | Expression::Remove { .. }
             | Expression::Rename { .. }
@@ -989,6 +992,7 @@ impl<'c> Generator<'c> {
         let (Expression::Group { operand, .. }
         | Expression::Ungroup { operand, .. }
         | Expression::Tclose { operand, .. }
+        | Expression::Where { operand, .. }
         | Expression::Project { operand, .. }
         | Expression::Remove { operand, .. }
         | Expression::Rename { operand, .. }
@@ -1011,6 +1015,16 @@ impl<'c> Generator<'c> {
             operation,
             Expression::Extend { .. } | Expression::Replace { .. }
         );
+        // A Boolean has one tuple or none, so its `where` has a tuple if it does and its
+        // condition holds, which is evaluated only if it does.
+        if let (Expression::Where { condition, .. }, "Boolean") = (operation, operand_type.as_str())
+        {
+            return Ok(format!(
+                "({} && {})",
+                self.argument(scope, operand, "Boolean")?,
+                self.argument(scope, condition, "Boolean")?
+            ));
+        }
         let relation = match operand_type.as_str() {
             "Boolean" if !extension => return self.value(scope, operand, "Boolean"),
             "Boolean" => format!(
@@ -1046,6 +1060,9 @@ impl<'c> Generator<'c> {
                 attribute.text
             ),
             Expression::Tclose { .. } => format!("::detour_runtime::tclose({relation})"),
+            Expression::Where { condition, .. } => {
+                self.restricted(scope, &relation, &operand_type, condition)?
+            }
             Expression::Project { attributes, .. } => format!(
                 "::detour_runtime::project({relation}, &[{}])",
                 renamings(attributes)
@@ -1771,8 +1788,7 @@ impl<'c> Generator<'c> {
 
     /// An `extend` or a `replace`, as the call of `function` in the runtime, on `relation`, the
     /// Rust for its operand, whose type is `operand_type`, with the values of `attributes`
-    /// computed for each tuple by a closure. The closure has the tuple's attributes in scope, as
-    /// a routine has its `const` parameters, and declares the temporaries its values need.
+    /// computed for each tuple by a closure (see [`Generator::per_tuple`]).
     fn extension(
         &self,
         scope: &Scope,
@@ -1781,54 +1797,78 @@ impl<'c> Generator<'c> {
         operand_type: &str,
         attributes: &[Computed],
     ) -> Result<String, InternalError> {
-        // The operand's attributes, which the values can name.
-        let reads: Vec<(String, String)> = match parse_type(operand_type) {
-            Some(TypeExpression::Relation {
-                heading: Some(heading),
-                ..
-            }) => heading
-                .iter()
-                .map(|attribute| (attribute.name.text.clone(), attribute.ty.text()))
-                .collect(),
-            _ => Vec::new(),
-        };
+        let mut heading = Vec::new();
+        let (names, body) = self.per_tuple(scope, operand_type, |row| {
+            let mut values = Vec::new();
+            for computed in attributes {
+                let Some(ty) = self.checked.expression_type(&computed.value.span()) else {
+                    return internal(format!("`{}` has no type", computed.attribute.text));
+                };
+                heading.push(format!(
+                    "({:?}, {})",
+                    computed.attribute.text,
+                    engine_type(&ty)?
+                ));
+                values.push(format!(
+                    "::detour_runtime::Value::from({})",
+                    self.value(row, &computed.value, &ty)?
+                ));
+            }
+            Ok(format!("::std::vec![{}]", values.join(", ")))
+        })?;
+        Ok(format!(
+            "::detour_runtime::{function}({relation}, &[{names}], &[{}], |__tuple, __at| {{ \
+             {body} }})",
+            heading.join(", ")
+        ))
+    }
+
+    /// A `where`, as the call of the runtime's `restrict` on `relation`, the Rust for its
+    /// operand, whose type is `operand_type`, with `condition` worked out for each tuple by a
+    /// closure (see [`Generator::per_tuple`]).
+    fn restricted(
+        &self,
+        scope: &Scope,
+        relation: &str,
+        operand_type: &str,
+        condition: &Expression,
+    ) -> Result<String, InternalError> {
+        let (names, body) = self.per_tuple(scope, operand_type, |row| {
+            self.argument(row, condition, "Boolean")
+        })?;
+        Ok(format!(
+            "::detour_runtime::restrict({relation}, &[{names}], |__tuple, __at| {{ {body} }})"
+        ))
+    }
+
+    /// What a closure that works something out for each tuple of a relation of type
+    /// `operand_type` needs: the names of the attributes it reads, as the runtime takes them,
+    /// and its body. The body gives each attribute of the tuple its name, held as a `const`
+    /// parameter is, declares the temporaries that what it works out needs, apart from the
+    /// statement's, and ends with the Rust that `computed` writes, given the scope with the
+    /// attributes in it.
+    fn per_tuple(
+        &self,
+        scope: &Scope,
+        operand_type: &str,
+        computed: impl FnOnce(&Scope) -> Result<String, InternalError>,
+    ) -> Result<(String, String), InternalError> {
+        let reads: Vec<(String, String)> = attributes_of(operand_type).into_iter().collect();
         let mut row: Scope = scope.clone();
         for (name, ty) in &reads {
             row.insert(name.as_str(), (Held::Shared, ty.clone()));
         }
-        let mut bindings = tuple_bindings(&reads);
+        let mut body = tuple_bindings(&reads);
 
-        // The values, with the temporaries they need kept apart from the statement's.
         let outer = self.pending.take();
-        let mut heading = Vec::new();
-        let mut values = Vec::new();
-        for computed in attributes {
-            let Some(ty) = self.checked.expression_type(&computed.value.span()) else {
-                return internal(format!("`{}` has no type", computed.attribute.text));
-            };
-            heading.push(format!(
-                "({:?}, {})",
-                computed.attribute.text,
-                engine_type(&ty)?
-            ));
-            values.push(format!(
-                "::detour_runtime::Value::from({})",
-                self.value(&row, &computed.value, &ty)?
-            ));
-        }
+        let result = computed(&row);
         for temporary in self.pending.replace(outer) {
-            bindings.push(format!("let mut {temporary};"));
+            body.push(format!("let mut {temporary};"));
         }
+        body.push(result?);
 
         let names: Vec<String> = reads.iter().map(|(name, _)| format!("{name:?}")).collect();
-        Ok(format!(
-            "::detour_runtime::{function}({relation}, &[{}], &[{}], |__tuple, __at| {{ {} \
-             ::std::vec![{}] }})",
-            names.join(", "),
-            heading.join(", "),
-            bindings.join(" "),
-            values.join(", ")
-        ))
+        Ok((names.join(", "), body.join(" ")))
     }
 
     /// An operation or a call of a function, as a Rust expression whose value is its result.
@@ -3126,6 +3166,32 @@ mod program {
         contains(
             &rust,
             "let mut b: ::core::primitive::bool = (true && (!false));",
+        );
+    }
+
+    #[test]
+    fn where_restricts() {
+        // The condition is worked out for each tuple by a closure that holds its attributes,
+        // as `extend`'s values are, and a Boolean's `where` is `&&`.
+        let rust = generated(
+            "program {} [
+                 const pets = Relation{ {name: \"Ann\", legs: 4} };
+                 const four = pets where legs = 4;
+                 var flag := true where 1 < 2;
+             ];",
+        );
+        contains(
+            &rust,
+            "let four: ::detour_runtime::Relation = ::detour_runtime::restrict(&pets, \
+             &[\"legs\", \"name\"], |__tuple, __at| { \
+             let legs = &::detour_runtime::attribute::integer(&__tuple[__at[0]]); \
+             let name = ::detour_runtime::attribute::text(&__tuple[__at[1]]); \
+             (legs == &::detour_runtime::Integer::from(4_i64)) });",
+        );
+        contains(
+            &rust,
+            "let mut flag: ::core::primitive::bool = (true && \
+             (&::detour_runtime::Integer::from(1_i64) < &::detour_runtime::Integer::from(2_i64)));",
         );
     }
 

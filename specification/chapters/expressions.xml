@@ -13,7 +13,7 @@
     <production name="conjunction"><nt>negation</nt> ( <t>and</t> <nt>negation</nt> )*</production>
     <production name="negation"><t>not</t> <nt>negation</nt> | <nt>comparison</nt></production>
     <production name="comparison"><nt>relational</nt> ( <nt>comparison-operator</nt> <nt>relational</nt> )?</production>
-    <production name="relational"><nt>concatenation</nt> ( <nt>projection</nt> | <nt>removal</nt> | <nt>renaming</nt> | <nt>extension</nt> | <nt>replacement</nt> | <nt>combination</nt> | <nt>restriction</nt> | <nt>grouping</nt> | <nt>ungrouping</nt> | <nt>closure</nt> )*</production>
+    <production name="relational"><nt>concatenation</nt> ( <nt>projection</nt> | <nt>removal</nt> | <nt>renaming</nt> | <nt>extension</nt> | <nt>replacement</nt> | <nt>combination</nt> | <nt>restriction</nt> | <nt>selection</nt> | <nt>grouping</nt> | <nt>ungrouping</nt> | <nt>closure</nt> )*</production>
     <production name="comparison-operator"><t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t></production>
     <production name="concatenation"><nt>sum</nt> ( <t>||</t> <nt>sum</nt> )*</production>
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
@@ -440,12 +440,58 @@ count{true extend {a := 1}}                                 -- 1
     </example>
   </section>
 
+  <section id="selection">
+    <title>Where</title>
+
+    <grammar>
+      <production name="selection"><t>where</t> <nt>condition</nt></production>
+      <production name="condition"><nt>expression</nt></production>
+    </grammar>
+
+    <p><var>r</var> <code>where</code> <var>c</var> has the tuples of <var>r</var> for which
+    the condition <var>c</var> is <code>true</code>, and <var>r</var>'s attributes. Inside
+    <var>c</var>, the attributes of the tuple it is worked out for are in scope as names, as
+    they are in the values that <code>extend</code> computes (see <ref to="extension"/>), and
+    <var>c</var> must be a Boolean. It is worked out for each tuple of <var>r</var>, and for no
+    others, in no order a program can rely on, so where it fails for more than one tuple, the
+    error can be any of those failures.</p>
+
+    <p>The condition is everything up to the next operation on relations: it takes the
+    comparisons, <code>not</code>, <code>and</code>, <code>or</code>, <code>xor</code>, and
+    <code>implies</code>, which are looser than the operations on relations, and an operation on
+    relations ends it and applies to the result of the <code>where</code>, like any operation
+    of the relational chain. So <code>r where a = 1 and b = 2</code> is <code>r where (a = 1
+    and b = 2)</code>, <code>r where c project {a}</code> is <code>(r where c) project
+    {a}</code>, and <code>r where c where d</code> is <code>(r where c) where d</code>. Inside
+    brackets in the condition, operations on relations are part of it again, as in <code>r
+    where count{image s} > 1</code>. Since the condition reaches as far as it can, <code>r
+    and s where c or d</code> is <code>r and (s where (c or d))</code>, and <code>(r where c)
+    or d</code> needs its parentheses. <code>where</code> is a keyword only where an operand
+    follows it.</p>
+
+    <example kind="expressions" given='const pets = Relation{ {name: "Ann", legs: 4}, {name: "Bo", legs: 2}, {name: "Cy", legs: 0} }; const owners = Relation{ {name: "Ann"}, {name: "Bo"} }; const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Ann", pet: "dog"} };'>
+count{pets where legs = 4}                            -- 1, Ann
+count{pets where legs = 4 or legs = 0}                -- 2, Ann and Cy
+count{pets where legs > 0 project {legs}}             -- 2, 4 and 2
+count{pets where legs > 0 where legs &lt; 4}            -- 1, Bo
+count{pets where legs &lt;> 0 and 8 div legs > 2}       -- 1, Bo: Cy is never divided by
+count{owners where count{image owned} > 1}            -- 1, Ann
+    </example>
+
+    <example kind="statements" valid="no" given='const pets = Relation{ {name: "Ann", legs: 4} };'>
+const either = (pets where legs = 4) or legs = 2;
+    </example>
+
+    <p>The attributes are in scope only in the condition, so the second <code>legs</code> is
+    an error.</p>
+  </section>
+
   <section id="images">
     <title>Image relations</title>
 
     <p><code>image r</code>, inside a value that <code>extend</code> or <code>replace</code>
-    computes for a tuple (see <ref to="extension"/>), is the image of <var>r</var> in that
-    tuple: the tuples of <var>r</var> that agree with it on the attributes they share, without
+    computes for a tuple (see <ref to="extension"/>), or in a <code>where</code>'s condition
+    (see <ref to="selection"/>), is the image of <var>r</var> in that tuple: the tuples of <var>r</var> that agree with it on the attributes they share, without
     those attributes. It is <var>r</var> <code>compose</code> the tuple (see
     <ref to="joins"/>), so the attributes they share are worked out rather than listed, and
     its result has a tuple for each combination of <var>r</var>'s other attributes' values that
@@ -454,7 +500,7 @@ count{true extend {a := 1}}                                 -- 1
     mistake about a heading; only the attributes of the tuples in scope count, not variables
     or constants; and where values are computed inside one another, an attribute that
     <var>r</var> shares with two of the tuples in scope is an error. <code>image</code>
-    anywhere else is an error.</p>
+    anywhere a tuple isn't in scope is an error.</p>
 
     <p><code>image</code> binds as tightly as unary <code>-</code>, so <code>image r join
     s</code> is <code>(image r) join s</code>. It is a keyword only where a name or

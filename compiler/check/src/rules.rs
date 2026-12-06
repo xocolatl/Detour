@@ -719,8 +719,8 @@ fn operations(
     Ok(())
 }
 
-/// Conditions, of `if` expressions, `if` statements, and loops, must be Booleans, and an `if`
-/// expression's branches must have the same type, which is the type of the expression.
+/// Conditions, of `if` expressions, `if` statements, loops, and `where`, must be Booleans, and
+/// an `if` expression's branches must have the same type, which is the type of the expression.
 fn conditionals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     /*
         const not_boolean: Relation {
@@ -728,6 +728,7 @@ fn conditionals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result
         } = union{
                 f.conditionals project {condition as expression},
                 f.conditions project {expression},
+                f.where_conditions project {condition as expression},
             }
             join v.expression_types
             where type <> "Boolean"
@@ -740,6 +741,7 @@ fn conditionals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result
             .conditions
             .project(&["expression"])?
             .rename("expression", "condition")?)?
+        .or(&f.where_conditions.project(&["condition"])?)?
         .and(&v.expression_types.rename("expression", "condition")?)?
         .and_not(&constant("type", "Boolean"))?
         .rename("condition", "expression")?
@@ -2802,6 +2804,19 @@ impl Projections {
     }
 }
 
+/// `{expression, type}`: the type of each `where` whose operand is a relation, which is its
+/// operand's type.
+fn where_types(chain: &Chain) -> Result<Relation, Error> {
+    /*
+        const where_types: Relation {expression: Integer, type: Text} =
+            chain.relations where operator = "where" project {expression, type};
+    */
+    chain
+        .relations
+        .and(&constant("operator", "where"))?
+        .project(&["expression", "type"])
+}
+
 /// `{expression}`: each `tclose` whose operand is a relation with two attributes, of the same
 /// type, as ◄TCLOSE► needs.
 fn closable(chain: &Chain) -> Result<Relation, Error> {
@@ -4747,6 +4762,7 @@ impl Variables {
                     nary_signatures{f, catalog, types: expression_types} project {expression, type},
                     negation_types{f, chain: chain{f, types: expression_types}, types: expression_types},
                     closure_types{chain{f, types: expression_types}},
+                    where_types{chain{f, types: expression_types}},
                     image_types{f, chain: chain{f, types: expression_types}, types: expression_types},
                     FunctionValues{f, functions}.types,
                 };
@@ -4819,6 +4835,7 @@ impl Variables {
                 .or(&attribute_types(f, &chain, &bound)?)?
                 .or(&negation_types(f, &chain, &expression_types)?)?
                 .or(&closure_types(&chain)?)?
+                .or(&where_types(&chain)?)?
                 .or(&image_types(f, &chain, &expression_types)?)?;
             let function_values = FunctionValues::new(f, &functions)?;
             let more = more.or(&function_values.types)?;
