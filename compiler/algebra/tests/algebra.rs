@@ -187,7 +187,7 @@ fn and_not_keeps_unmatched_tuples() {
     );
     assert_eq!(
         and_not(&suppliers(), &rel!({n: Integer})).unwrap_err(),
-        Error::Infinite {
+        Error::TooMany {
             operator: "◄NOT►",
             attribute: "n".into()
         }
@@ -195,7 +195,7 @@ fn and_not_keeps_unmatched_tuples() {
 }
 
 #[test]
-fn not_of_finite_headings() {
+fn not_of_listable_headings() {
     assert_eq!(not(&Relation::dee()).unwrap(), Relation::dum());
     assert_eq!(not(&Relation::dum()).unwrap(), Relation::dee());
     assert_eq!(
@@ -204,7 +204,7 @@ fn not_of_finite_headings() {
     );
     assert_eq!(
         not(&rel!({a: Integer} [1])).unwrap_err(),
-        Error::Infinite {
+        Error::TooMany {
             operator: "◄NOT►",
             attribute: "a".into()
         }
@@ -220,7 +220,7 @@ fn or_is_union_for_equal_headings() {
 }
 
 #[test]
-fn or_ranges_over_finite_missing_attributes() {
+fn or_ranges_over_listable_missing_attributes() {
     assert_eq!(
         or(
             &rel!({a: Integer} [1]),
@@ -231,7 +231,7 @@ fn or_ranges_over_finite_missing_attributes() {
     );
     assert_eq!(
         or(&rel!({a: Integer}), &rel!({b: Integer})).unwrap_err(),
-        Error::Infinite {
+        Error::TooMany {
             operator: "◄OR►",
             attribute: "b".into()
         }
@@ -618,14 +618,14 @@ fn equal_extends_with_a_copy_when_one_attribute_is_supplied() {
 }
 
 #[test]
-fn not_equal_extends_only_over_finite_types() {
+fn not_equal_extends_only_over_listable_types() {
     assert_eq!(
         and_relconst(&rel!({p: Boolean} [true]), &Relconst::not_equal("p", "q")).unwrap(),
         rel!({p: Boolean, q: Boolean} [true, false])
     );
     assert_eq!(
         and_relconst(&rel!({a: Integer} [1]), &Relconst::not_equal("a", "b")).unwrap_err(),
-        Error::Infinite {
+        Error::TooMany {
             operator: "◄AND►",
             attribute: "b".into()
         }
@@ -637,7 +637,7 @@ fn relconsts_need_an_attribute_of_one_type_from_the_relation() {
     let r = rel!({a: Integer, b: Text} [1, "x"]);
     assert_eq!(
         and_relconst(&r, &Relconst::equal("x", "y")).unwrap_err(),
-        Error::Infinite {
+        Error::TooMany {
             operator: "◄AND►",
             attribute: "x".into()
         }
@@ -712,7 +712,7 @@ fn orderings_are_for_integers_and_texts() {
     );
     assert_eq!(
         and_relconst(&rel!({a: Integer} [1]), &Relconst::less("a", "b")).unwrap_err(),
-        Error::Infinite {
+        Error::TooMany {
             operator: "◄AND►",
             attribute: "b".into()
         }
@@ -833,7 +833,7 @@ fn arithmetic_relconsts_run_backwards_from_any_key() {
             &Relconst::multiply("a", "b", "c")
         )
         .unwrap_err(),
-        Error::Infinite {
+        Error::TooMany {
             operator: "◄AND►",
             attribute: "b".into()
         }
@@ -863,7 +863,7 @@ fn arithmetic_relconsts_restrict_when_every_attribute_is_supplied() {
             &Relconst::add("a", "b", "c")
         )
         .unwrap_err(),
-        Error::Infinite {
+        Error::TooMany {
             operator: "◄NOT►",
             attribute: "c".into()
         }

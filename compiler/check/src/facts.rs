@@ -121,6 +121,9 @@ pub(crate) struct Facts {
     /// `{operator, type}`: the binary operators that take a list of operands of some of the
     /// prelude's types only, whose result is the exact one, rounded once, and those types.
     pub exact_lists: Relation,
+    /// `{type}`: the prelude's scalar types that have finitely many values, by name, though
+    /// there can be far too many to list.
+    pub finite_types: Relation,
     /// `{declaration, file, start, end}`: where each type, routine, parameter, local variable,
     /// and local constant is declared, as the span of its name, or of the `program` keyword for
     /// the program.
@@ -320,6 +323,7 @@ impl Facts {
             )?,
             folded_lists: relation(&[("operator", Text)], folded_lists)?,
             exact_lists: relation(&[("operator", Text), ("type", Text)], exact_lists)?,
+            finite_types: relation(&[("type", Text)], finite_types())?,
             declarations: relation(
                 &[
                     ("declaration", Integer),
@@ -592,6 +596,15 @@ fn lists() -> (Vec<Vec<Value>>, Vec<Vec<Value>>) {
         }
     }
     (folded, exact)
+}
+
+/// The rows of [`Facts::finite_types`], as the engine knows them.
+fn finite_types() -> Vec<Vec<Value>> {
+    [Type::Boolean, Type::Integer, Type::Text, Type::Approximate]
+        .into_iter()
+        .filter(Type::is_finite)
+        .map(|ty| vec![ty.to_string().as_str().into()])
+        .collect()
 }
 
 /// The heading of a relation of spans, `{key, start, end}`.

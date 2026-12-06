@@ -16,8 +16,8 @@
 //! A relconst is almost always infinite, so it is never built. ◄AND► with one is worked out from
 //! the finite operand instead, which must supply a key of the relconst: a set of roles whose
 //! values determine the rest (see [`Operator::keys`]). Where the finite operand doesn't supply
-//! one, the result is finite only if the missing roles' types have finitely many values, so
-//! that every value can be tried; otherwise it is an [`Error::Infinite`]. A tuple whose key has
+//! one, the result can be worked out only if the missing roles' types have few enough values to
+//! list, so that every value can be tried; otherwise it is an [`Error::TooMany`]. A tuple whose key has
 //! no matching values in the relconst, such as a quotient whose divisor is zero, simply has no
 //! match.
 
@@ -197,7 +197,7 @@ pub fn and_not_relconst(r: &Relation, c: &Relconst) -> Result<Relation, Error> {
     let positions: Vec<Option<usize>> = c.attributes.iter().map(|a| r.position(a)).collect();
     signature(r, c, &positions)?;
     if let Some(role) = positions.iter().position(Option::is_none) {
-        return Err(Error::Infinite {
+        return Err(Error::TooMany {
             operator: "◄NOT►",
             attribute: c.attributes[role].clone(),
         });
@@ -261,7 +261,7 @@ fn signature(
     // With none of the roles in `r`, every value of every role would be tried, and not even
     // their types are known.
     if positions.iter().all(Option::is_none) {
-        return Err(Error::Infinite {
+        return Err(Error::TooMany {
             operator: "◄AND►",
             attribute: c.attributes[0].clone(),
         });
@@ -346,7 +346,7 @@ fn extend_by_trying(
     // Every combination of values of the missing roles, in sorted order.
     let mut combinations: Vec<Vec<Value>> = vec![Vec::new()];
     for &role in missing {
-        let values = types[role].values().ok_or_else(|| Error::Infinite {
+        let values = types[role].values().ok_or_else(|| Error::TooMany {
             operator: "◄AND►",
             attribute: c.attributes[role].clone(),
         })?;

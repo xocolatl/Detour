@@ -55,6 +55,11 @@
       </row>
     </table>
 
+    <p>Boolean and Approximate have finitely many values, while Integer and Text have
+    infinitely many. A relation type has finitely many values when all its attributes' types
+    do (see <ref to="relation-types"/>). Whether a type has finitely many values matters to
+    functions used as values (see <ref to="function-values"/>).</p>
+
     <p>A <term>character</term> is a Unicode scalar value: any code point from
     <code>0</code> to <code>10FFFF</code> except the surrogates, from <code>D800</code> to
     <code>DFFF</code>. Two Texts are equal when they have the same characters in the same order.

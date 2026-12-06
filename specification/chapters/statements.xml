@@ -20,7 +20,9 @@
     of the block that declares it, including inside the blocks of the statements in between. A
     parameter is in scope throughout its routine. A declaration is an error if a variable or
     constant of the same name is in scope where it is made, so a name always means one
-    thing.</p>
+    thing. A variable or constant can have the name of a function, and its name alone then
+    means the variable or constant where it is in scope, rather than the function (see
+    <ref to="function-values"/>).</p>
 
     <p>A variable declared without a value has none until a statement gives it one, and a
     statement that reads it where it might not have one is an error: it must have a value

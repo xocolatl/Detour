@@ -501,6 +501,49 @@ program {} [
 }
 
 #[test]
+fn functions_are_values() {
+    // A function's name alone is the relation it defines, called for each tuple that gives it
+    // its parameters, and for every value of a parameter's type that nothing gives, where there
+    // are finitely many. Where the result is there already, the tuples kept are those that
+    // agree with it, so the left operand of the last `and` has no tuples, and its right operand
+    // is never evaluated.
+    let file = program(
+        "function-values.detour",
+        r#"function area{width: Integer, height: Integer} -> Integer [ width * height ];
+function xor{a: Boolean, b: Boolean} -> Boolean [ a <> b ];
+function pick{flag: Boolean, n: Integer} -> Integer [ if flag then n else 0 - n ];
+function size{r: Relation {a: Boolean}} -> Integer [ count{r} ];
+program {var exit_code: Integer} [
+    const sizes = Relation{ {width: 2, height: 3}, {width: 4, height: 5} };
+    const areas = area and sizes;
+    const sixes = sizes and (area and Relation{ {area: 6} });
+    const picked = Relation{ {n: 5} } and pick;
+    const wrong = Relation{ {width: 2, height: 3, area: 7} };
+    const never = (wrong and area) and (1 div 0 = 1);
+    exit_code := count{areas} + count{sizes compose area} * 10 + count{sixes} * 100
+        + count{xor} + count{picked} * 10 + count{size} + count{never};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(150), "{}", stderr(&output));
+
+    // Approximates are finitely many, but too many to go through.
+    let file = program(
+        "too-many.detour",
+        r#"function half{x: Approximate} -> Approximate [ x / 2e0 ];
+program {var exit_code: Integer} [ exit_code := count{half}; ];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "error: there are more than 4294967296 values of Approximate, too many to go through\n"
+    );
+}
+
+#[test]
 fn a_routine_can_share_its_name_with_a_variable() {
     // Functions and procedures have names of their own kind, apart from variables'.
     let file = program(

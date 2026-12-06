@@ -37,12 +37,85 @@ pub enum Type {
 }
 
 impl Type {
-    /// Every value of this type, if there are finitely many and they can be listed.
-    pub fn values(&self) -> Option<Vec<Value>> {
+    /// The most values [`Type::values`] lists: 2^32, already some hundred gigabytes of them.
+    pub const LISTED: u128 = 1 << 32;
+
+    /// How many values the type has, if finitely many, or `u128::MAX` where that is fewer.
+    /// Boolean has two, and Approximate one for each binary64 bit pattern but the infinities,
+    /// the NaNs, and negative zero. A relation of a relation type is any set of its tuples, of
+    /// which there are as many as combinations of its attributes' values. Integer and Text
+    /// have infinitely many.
+    pub fn count(&self) -> Option<u128> {
         match self {
-            Type::Boolean => Some(vec![Value::Boolean(false), Value::Boolean(true)]),
-            Type::Integer | Type::Text | Type::Approximate | Type::Relation(_) => None,
+            Type::Boolean => Some(2),
+            Type::Approximate => Some((1 << 64) - (1 << 53) - 1),
+            Type::Integer | Type::Text => None,
+            Type::Relation(heading) => {
+                let mut tuples: u128 = 1;
+                for attribute in heading.attributes() {
+                    tuples = tuples.saturating_mul(attribute.ty.count()?);
+                }
+                Some(
+                    u32::try_from(tuples)
+                        .ok()
+                        .and_then(|n| 1_u128.checked_shl(n))
+                        .unwrap_or(u128::MAX),
+                )
+            }
         }
+    }
+
+    /// Whether the type has finitely many values, though there can be far too many to list, as
+    /// there are Approximates.
+    pub fn is_finite(&self) -> bool {
+        self.count().is_some()
+    }
+
+    /// Every value of this type, if there are finitely many, and no more than [`Type::LISTED`].
+    pub fn values(&self) -> Option<Vec<Value>> {
+        if self.count()? > Type::LISTED {
+            return None;
+        }
+        Some(match self {
+            Type::Boolean => vec![Value::Boolean(false), Value::Boolean(true)],
+            Type::Relation(heading) => {
+                // The tuples a relation of this type can have: every combination of values of
+                // its attributes, in the order of the heading, which is how a relation value is
+                // laid out. There are no more than 32, or there would be too many relations.
+                let mut tuples: Vec<Vec<Value>> = vec![Vec::new()];
+                for attribute in heading.attributes() {
+                    let values = attribute.ty.values()?;
+                    tuples = tuples
+                        .iter()
+                        .flat_map(|tuple| {
+                            values.iter().map(move |value| {
+                                let mut extended = tuple.clone();
+                                extended.push(value.clone());
+                                extended
+                            })
+                        })
+                        .collect();
+                }
+
+                // The bits of each number below 2^n say which of the n tuples a relation has.
+                (0..1_u64 << tuples.len())
+                    .map(|set| {
+                        let chosen = tuples
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| set >> i & 1 == 1)
+                            .map(|(_, tuple)| tuple.clone());
+                        let relation = Relation::new(heading.attributes().to_vec(), chosen)
+                            .expect("tuples of the relation's own heading");
+                        Value::from(relation)
+                    })
+                    .collect()
+            }
+            // Integer and Text have infinitely many values, and Approximate more than the limit.
+            Type::Integer | Type::Text | Type::Approximate => {
+                unreachable!("a type with more values than the limit")
+            }
+        })
     }
 }
 
@@ -576,8 +649,6 @@ mod tests {
 
     use super::*;
 
-    /// Every tuple holds one `Value` per attribute, so a larger `Value` costs memory and sorting
-    /// time everywhere. Text's two forms fit in the space its reference count already needed.
     #[test]
     fn approximates_are_finite_numbers_without_negative_zero() {
         assert_eq!(Approximate::new(f64::INFINITY), None);
@@ -593,9 +664,75 @@ mod tests {
         );
     }
 
+    /// Every tuple holds one `Value` per attribute, so a larger `Value` costs memory and sorting
+    /// time everywhere. Text's two forms fit in the space its reference count already needed.
     #[test]
     fn values_stay_small() {
         assert_eq!(std::mem::size_of::<Value>(), 24);
+    }
+
+    #[test]
+    fn a_finite_type_has_its_values_listed_if_there_are_few_enough() {
+        let heading = |types: &[(&str, Type)]| {
+            Type::Relation(
+                Heading::new(
+                    types
+                        .iter()
+                        .map(|(name, ty)| Attribute::new(name, ty.clone()))
+                        .collect(),
+                )
+                .unwrap(),
+            )
+        };
+
+        // A relation of one Boolean attribute has none, either, or both of its two tuples.
+        let flags = heading(&[("flag", Type::Boolean)]);
+        assert!(flags.is_finite());
+        let values = flags.values().unwrap();
+        let mut cardinalities: Vec<usize> = values
+            .iter()
+            .map(|value| match value {
+                Value::Relation(relation) => {
+                    assert!(value.is_of(&flags));
+                    relation.relation().cardinality()
+                }
+                other => panic!("{other} isn't a relation"),
+            })
+            .collect();
+        cardinalities.sort();
+        assert_eq!(cardinalities, [0, 1, 1, 2]);
+        assert_eq!(values.iter().collect::<HashSet<_>>().len(), 4);
+
+        // Two Boolean attributes give four tuples, and so sixteen relations.
+        let pairs = heading(&[("a", Type::Boolean), ("b", Type::Boolean)]);
+        assert_eq!(pairs.values().map(|values| values.len()), Some(16));
+
+        // Five Boolean attributes give 32 tuples, and so 2^32 relations, as many as are listed,
+        // and six give 2^64. Approximates are finite, but far more than are listed, and so are
+        // the relations of them.
+        let booleans = |n: usize| {
+            let names: Vec<String> = (0..n).map(|i| format!("b{i}")).collect();
+            heading(
+                &names
+                    .iter()
+                    .map(|name| (name.as_str(), Type::Boolean))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(booleans(5).count(), Some(Type::LISTED));
+        assert_eq!(booleans(6).count(), Some(1 << 64));
+        assert_eq!(booleans(6).values(), None);
+        assert_eq!(Type::Approximate.count(), Some(18_437_736_874_454_810_623));
+        let numbers = heading(&[("x", Type::Approximate), ("flag", Type::Boolean)]);
+        assert!(Type::Approximate.is_finite() && numbers.is_finite());
+        assert_eq!(numbers.count(), Some(u128::MAX));
+        assert_eq!(Type::Approximate.values(), None);
+        assert_eq!(numbers.values(), None);
+
+        // Integers and Texts are infinite, and so is a relation type with one of them.
+        assert_eq!(Type::Integer.count(), None);
+        assert!(!Type::Integer.is_finite() && !Type::Text.is_finite());
+        assert!(!heading(&[("n", Type::Integer)]).is_finite());
     }
 
     /// Relations no value is any more don't stay in the table: its entries stay within twice

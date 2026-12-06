@@ -16,7 +16,7 @@
 use std::io::{self, Write};
 use std::process::{self, ExitCode};
 
-use detour_algebra::{Attribute, Undefined, operators};
+use detour_algebra::{Attribute, Relconst, Undefined, operators};
 
 pub use detour_algebra::{Approximate, Heading, Integer, Relation, Text, Type, Value};
 
@@ -310,6 +310,58 @@ pub fn replace(
     relation
         .replace(&attributes(heading), |tuple| values(tuple, &at))
         .expect("a replacement that the checker accepted")
+}
+
+/// `relation and function`, for a function used as a value, to which `relation` gives the
+/// parameters `reads`: each tuple of `relation` with the function's result as the attribute
+/// `result`, of type `ty`, which `value` computes from the tuple, given where in it the
+/// parameters are, in that order. Where `relation` has that attribute already, the tuples kept
+/// are those whose value of it is the result.
+pub fn apply(
+    relation: &Relation,
+    reads: &[&str],
+    (result, ty): (&str, Type),
+    value: impl Fn(&[Value], &[usize]) -> Value,
+) -> Relation {
+    // The checker makes sure `relation` has the attributes `reads`, and gives `result` the
+    // type `ty` if it has it.
+    let at = positions(relation, reads);
+    if relation.position(result).is_none() {
+        return relation
+            .extend(&[Attribute::new(result, ty)], |tuple| {
+                vec![value(tuple, &at)]
+            })
+            .expect("a function's result that the checker accepted");
+    }
+
+    // The result goes into an attribute of its own, which no name in a program can be, to be
+    // compared with the one `relation` has.
+    const COMPUTED: &str = "__result";
+    relation
+        .extend(&[Attribute::new(COMPUTED, ty)], |tuple| {
+            vec![value(tuple, &at)]
+        })
+        .and_then(|extended| extended.and_relconst(&Relconst::equal(result, COMPUTED)))
+        .and_then(|kept| kept.remove(&[COMPUTED]))
+        .expect("a function's result that the checker accepted")
+}
+
+/// Every value of the type `ty`, as the relation whose one attribute is `name`: for the parameter
+/// of a function used as a value that nothing gives it, since the type has finitely many values.
+/// More than [`Type::LISTED`] are too many to go through, as Approximates are, which is an error
+/// that ends the program.
+pub fn values(name: &str, ty: Type) -> Relation {
+    let Some(values) = ty.values() else {
+        fail(&format!(
+            "there are more than {} values of {ty}, too many to go through",
+            Type::LISTED
+        ));
+    };
+    Relation::new(
+        vec![Attribute::new(name, ty)],
+        values.into_iter().map(|value| vec![value]),
+    )
+    .expect("values of the attribute's own type")
 }
 
 /// Where the attributes `names` are in `relation`'s tuples.

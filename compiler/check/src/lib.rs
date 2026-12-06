@@ -8,7 +8,8 @@
 //!
 //! Besides the problems, checking works out what the stages after it need: the operator each
 //! call resolves to, the parameter each of its arguments goes to, the type of each local
-//! variable, and where a variable's value can be moved rather than copied. Those stages get the
+//! variable, where a variable's value can be moved rather than copied, and the function each
+//! function's name used as a value stands for, with the parameters something must give it. Those stages get the
 //! syntax trees from here too, so that nothing is parsed or worked out twice.
 //!
 //! The checker works on whatever the parser managed to build, so a program with syntax errors
@@ -61,10 +62,15 @@ pub struct Checked {
     /// range of its text in the program. No two expressions have the same range.
     pub types: Relation,
     /// `{start, end, file, function}`: each operation whose operator calls a function, and the
-    /// overload of that function its operands fit, by the byte range of the operation's text in
-    /// the program. `file` is `"prelude"` or `"program"`, and `function` is the byte position of
-    /// the function's name in that file.
+    /// overload of that function its operands fit, and each function's name used as a value,
+    /// and the function, by the byte range of the operation's or the name's text in the program.
+    /// `file` is `"prelude"` or `"program"`, and `function` is the byte position of the
+    /// function's name in that file.
     pub functions: Relation,
+    /// `{start, end, parameter}`: the parameters of each function used as a value that other
+    /// operands of a join must give it, since their types have infinitely many values, by the
+    /// byte range of the function's name where it is used.
+    pub needs: Relation,
     /// The prelude's syntax tree.
     pub prelude: File,
     /// The program's syntax tree, as far as it parsed. It is empty when the prelude is checked
@@ -94,9 +100,29 @@ impl Checked {
     }
 
     /// The function that the operation whose text is the byte range `span` of the program
-    /// calls, if its operator calls one and its operands fit one of the function's overloads.
+    /// calls, if its operator calls one and its operands fit one of the function's overloads,
+    /// or that the name there stands for, if it is a function's name used as a value.
     pub fn function(&self, span: &Span) -> Option<Declaration> {
         declaration(&self.functions.and(&range(span)).ok()?, "function")
+    }
+
+    /// The parameters that other operands must give the function whose name, used as a value,
+    /// is the byte range `span` of the program.
+    pub fn needs(&self, span: &Span) -> Vec<String> {
+        let Ok(found) = self.needs.and(&range(span)) else {
+            return Vec::new();
+        };
+        let Some(at) = found.position("parameter") else {
+            return Vec::new();
+        };
+        found
+            .tuples()
+            .iter()
+            .filter_map(|tuple| match &tuple[at] {
+                Value::Text(parameter) => Some(parameter.to_string()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The type of the local variable whose name is at `position` in its declaration.
@@ -217,7 +243,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
     // relation it works on is one it built. Such a failure is reported rather than allowed to
     // bring down the editor, and nothing is taken to have resolved.
     let gathered = Facts::gather(&prelude, program.as_ref()).and_then(|f| rules::apply(&f));
-    let (calls, arguments, locals, moves, types, functions) = match gathered {
+    let (calls, arguments, locals, moves, types, functions, needs) = match gathered {
         Ok(outcome) => {
             diagnostics.extend(outcome.diagnostics);
             (
@@ -227,6 +253,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
                 outcome.moves,
                 outcome.types,
                 outcome.functions,
+                outcome.needs,
             )
         }
         Err(error) => {
@@ -254,6 +281,11 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
                     ("file", Type::Text),
                     ("function", Type::Integer),
                 ]),
+                empty(&[
+                    ("start", Type::Integer),
+                    ("end", Type::Integer),
+                    ("parameter", Type::Text),
+                ]),
             )
         }
     };
@@ -271,6 +303,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
         moves,
         types,
         functions,
+        needs,
         prelude,
         program: program.unwrap_or_default(),
     }

@@ -24,9 +24,9 @@ pub enum Error {
         left: Type,
         right: Type,
     },
-    /// The result would be infinite because `attribute` would range over every value of a type
-    /// that has infinitely many.
-    Infinite {
+    /// The result would need `attribute` to range over every value of its type, which has
+    /// infinitely many, or too many to list.
+    TooMany {
         operator: &'static str,
         attribute: Name,
     },
@@ -68,13 +68,13 @@ impl fmt::Display for Error {
                 f,
                 "attribute `{attribute}` is {left} on one side and {right} on the other"
             ),
-            Error::Infinite {
+            Error::TooMany {
                 operator,
                 attribute,
             } => write!(
                 f,
-                "{operator} would produce an infinite relation: \
-                 attribute `{attribute}` would range over every value of its type"
+                "{operator} would need every value of the type of attribute `{attribute}`, \
+                 of which there are infinitely many, or too many to list"
             ),
             Error::TCloseHeading => {
                 f.write_str("◄TCLOSE► needs exactly two attributes of the same type")

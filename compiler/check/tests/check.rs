@@ -1142,6 +1142,130 @@ fn restrictions_keep_their_left_operands_heading() {
 }
 
 #[test]
+fn functions_are_values() {
+    // A function's name alone is the relation it defines: its parameters, and its result named
+    // after it. Each tuple of `sizes` gives `area` its parameters, in any join, however the
+    // operands are grouped, and `xor` and `half` need none given, since Booleans and
+    // Approximates are finitely many. A local variable named like a function hides it.
+    let src = format!(
+        "function area{{width: Integer, height: Integer}} -> Integer [ width * height ];
+         function xor{{a: Boolean, b: Boolean}} -> Boolean [ a <> b ];
+         function half{{x: Approximate}} -> Approximate [ x / 2e0 ];
+         {}",
+        in_program(
+            "const sizes = Relation{ {width: 2, height: 3} };
+             const extended = sizes and area;
+             const reversed = area join sizes;
+             const composed = sizes compose area;
+             const grouped = sizes and (area and Relation{ {area: 6} });
+             const listed = and{area, sizes};
+             const flags = xor;
+             const halves = count{half};
+             const computed = sizes extend {flags := count{xor}};
+             const area = 5;
+             const hidden = area + 1;"
+        )
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    let areas = "Relation {area: Integer, height: Integer, width: Integer}";
+    for (local, ty) in [
+        ("extended =", areas),
+        ("reversed =", areas),
+        ("composed =", "Relation {area: Integer}"),
+        ("grouped =", areas),
+        ("listed =", areas),
+        ("flags =", "Relation {a: Boolean, b: Boolean, xor: Boolean}"),
+        ("halves =", "Integer"),
+        (
+            "computed =",
+            "Relation {flags: Integer, height: Integer, width: Integer}",
+        ),
+        ("hidden =", "Integer"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    // Nothing else gives a function the parameters whose types have infinitely many values,
+    // and no join has finitely many tuples while one of its functions may have infinitely many.
+    // Knowing a function's result doesn't give its parameters.
+    let src = format!(
+        "function area{{width: Integer, height: Integer}} -> Integer [ width * height ];
+         function twice{{n: Integer}} -> Integer [ n * 2 ];
+         {}",
+        in_program(
+            "const alone = area;
+             const half_given = Relation{ {width: 2} } and twice and area;
+             const by_result = Relation{ {area: 6} } and area;
+             const counted = count{area};
+             const restricted = Relation{ {width: 2, height: 3} } matching area;
+             const projected = (Relation{ {width: 2, height: 3} } and area) project {area};"
+        )
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "nothing gives `area` its `height` and `width`, so it may have infinitely many \
+                 tuples",
+                "area"
+            ),
+            problem(
+                "nothing gives `twice` its `n`, so it may have infinitely many tuples",
+                "twice"
+            ),
+            problem(
+                "nothing gives `area` its `height`, so it may have infinitely many tuples",
+                "area"
+            ),
+            problem(
+                "nothing gives `area` its `height` and `width`, so it may have infinitely many \
+                 tuples",
+                "area"
+            ),
+            problem(
+                "nothing gives `area` its `height` and `width`, so it may have infinitely many \
+                 tuples",
+                "area"
+            ),
+            problem(
+                "nothing gives `area` its `height` and `width`, so it may have infinitely many \
+                 tuples",
+                "area"
+            ),
+        ]
+    );
+
+    // A name stands for one function, which must be a relation of one heading.
+    let src = format!(
+        "function x{{x: Integer}} -> Integer [ x ];
+         {}",
+        in_program("const overloaded = add; const any = count; const clashing = x;")
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "there is more than one function named `add`, so it can't stand for one",
+                "add"
+            ),
+            problem(
+                "`count` can't be a relation, since it works on relations of any type",
+                "count"
+            ),
+            problem(
+                "`x` can't be a relation, since its result and a parameter would both be `x`",
+                "x"
+            ),
+        ]
+    );
+}
+
+#[test]
 fn only_the_prelude_takes_any_relation() {
     let src = format!("{PROGRAM}procedure p{{r: Relation}} [ ];");
     assert_eq!(

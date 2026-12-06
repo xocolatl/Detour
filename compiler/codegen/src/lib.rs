@@ -49,6 +49,11 @@
 //! `!`, which evaluate the right operand only when the left doesn't decide, and `a implies b` is
 //! `!a || b`, which does the same.
 //!
+//! A function's name used as a value is the relation the function defines, which is never built
+//! whole: in a join, the function is called for each tuple of the operands evaluated before it,
+//! once they give it the parameters the checker says something must, going through every value
+//! of the type of each other parameter (see [`Generator::joined`]).
+//!
 //! An `if` expression is Rust's `if`, so only the chosen branch is evaluated. Where its value is
 //! passed by reference, as a Text argument is, each branch gives a reference. A branch that is a
 //! new value, rather than a variable, is first stored in a temporary declared, without a value,
@@ -67,10 +72,11 @@
 //! didn't resolve, is a bug in the compiler, reported as an [`InternalError`].
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use detour_check::{Checked, Declaration, Source};
+use detour_syntax::ast::relation_type;
 use detour_syntax::ast::{
     Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed, Constant,
     Expression, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, Parameter, Program,
@@ -799,6 +805,7 @@ impl<'c> Generator<'c> {
     /// is moved if nothing needs it afterwards, and cloned otherwise.
     fn value(&self, scope: &Scope, value: &Expression, ty: &str) -> Result<String, InternalError> {
         let name = match value {
+            Expression::Name(name) if self.is_function(name) => return self.joined(scope, value),
             Expression::Name(name) => name,
             Expression::Integer { .. }
             | Expression::Approximate { .. }
@@ -860,6 +867,9 @@ impl<'c> Generator<'c> {
         ty: &str,
     ) -> Result<String, InternalError> {
         match value {
+            Expression::Name(name) if self.is_function(name) => {
+                Ok(format!("&{}", self.joined(scope, value)?))
+            }
             Expression::Name(name) => {
                 let variable = identifier(&name.text);
                 let (held, _) = self.variable(scope, name)?;
@@ -1068,6 +1078,9 @@ impl<'c> Generator<'c> {
         else {
             return internal("a combination that isn't one");
         };
+        if self.calls_functions(combination) {
+            return self.joined(scope, combination);
+        }
         let Some(ty) = self.checked.expression_type(&combination.span()) else {
             return internal("a combination without a type");
         };
@@ -1141,6 +1154,9 @@ impl<'c> Generator<'c> {
         left: &Expression,
         right: &Expression,
     ) -> Result<String, InternalError> {
+        if self.calls_functions(operation) {
+            return self.joined(scope, operation);
+        }
         let (Some(ty), Some(left_type)) = (
             self.checked.expression_type(&operation.span()),
             self.checked.expression_type(&left.span()),
@@ -1162,6 +1178,286 @@ impl<'c> Generator<'c> {
             empty_relation(&ty)?,
             self.relation_operand(scope, right)?
         ))
+    }
+
+    /// Whether `name`, where it is used, is a function's name used as a value.
+    fn is_function(&self, name: &Name) -> bool {
+        self.checked.function(&name.span).is_some()
+    }
+
+    /// Whether functions used as values take part in `expression`: whether it is one, or a join
+    /// that has one among the operands the checker takes together with its own (see
+    /// [`Generator::joined`]).
+    fn calls_functions(&self, expression: &Expression) -> bool {
+        match expression {
+            Expression::Name(name) => self.is_function(name),
+            Expression::Combination {
+                operator: Combiner::Compose,
+                operands,
+                ..
+            } => operands.iter().any(|operand| self.joins_functions(operand)),
+            _ => self.joins_functions(expression),
+        }
+    }
+
+    /// Whether `operand` is a function used as a value, or one of the joins whose operands are
+    /// taken together with those around it, with such a function among them.
+    fn joins_functions(&self, operand: &Expression) -> bool {
+        match operand {
+            Expression::Name(name) => self.is_function(name),
+            Expression::Binary {
+                operator: BinaryOperator::And,
+                left,
+                right,
+                ..
+            } => self.joins_functions(left) || self.joins_functions(right),
+            Expression::Nary {
+                operator: BinaryOperator::And,
+                operands,
+                ..
+            } => operands.iter().any(|operand| self.joins_functions(operand)),
+            Expression::Combination {
+                operator, operands, ..
+            } if *operator != Combiner::Compose => {
+                operands.iter().any(|operand| self.joins_functions(operand))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `operand` is functions used as values and nothing else, as one, or as the
+    /// operands of the joins whose operands are taken together with those around them.
+    fn only_functions(&self, operand: &Expression) -> bool {
+        match operand {
+            Expression::Name(name) => self.is_function(name),
+            Expression::Binary {
+                operator: BinaryOperator::And,
+                left,
+                right,
+                ..
+            } => self.only_functions(left) && self.only_functions(right),
+            Expression::Nary {
+                operator: BinaryOperator::And,
+                operands,
+                ..
+            } => operands.iter().all(|operand| self.only_functions(operand)),
+            Expression::Combination {
+                operator, operands, ..
+            } if *operator != Combiner::Compose => {
+                operands.iter().all(|operand| self.only_functions(operand))
+            }
+            _ => false,
+        }
+    }
+
+    /// A join that functions used as values take part in, or such a function alone, as a Rust
+    /// expression whose value is its result. The checker takes the operands of `and`, `join`,
+    /// `times`, and `intersect` nested in one another together, and those of a `compose`
+    /// together, and makes sure that every function among them gets each parameter whose type
+    /// has infinitely many values from them. So the operands are evaluated as each is written,
+    /// in order, joining each with what came before, and each function is called for every
+    /// tuple of that join as soon as it has those parameters, going through every value of the
+    /// type of each it still lacks. `and` between two operands is still evaluated only as far as
+    /// its left operand when that has no tuples, though it doesn't wait for a function in the
+    /// left operand that its right one gives parameters to.
+    fn joined(&self, scope: &Scope, root: &Expression) -> Result<String, InternalError> {
+        let Some(ty) = self.checked.expression_type(&root.span()) else {
+            return internal("a join without a type");
+        };
+        let operands: Vec<&Expression> = match root {
+            Expression::Combination {
+                operator: Combiner::Compose,
+                operands,
+                ..
+            } => operands.iter().collect(),
+            _ => vec![root],
+        };
+        let mut plan = Plan::default();
+        for operand in operands {
+            plan = self.planned(scope, operand, plan)?;
+        }
+        if !plan.deferred.is_empty() {
+            return internal("a function that nothing gives its parameters");
+        }
+        let Some(joined) = plan.joined else {
+            return internal("a join with nothing in it");
+        };
+        let joined = joined.owned();
+
+        // `compose` drops the attributes its operands share, which leaves the attributes of its
+        // type, and a result with none is a Boolean.
+        if ty == "Boolean" {
+            return Ok(format!("::detour_runtime::as_boolean(&{joined})"));
+        }
+        if matches!(
+            root,
+            Expression::Combination {
+                operator: Combiner::Compose,
+                ..
+            }
+        ) {
+            let kept: Vec<String> = attributes_of(&ty)
+                .into_keys()
+                .map(|name| format!("({name:?}, {name:?})"))
+                .collect();
+            return Ok(format!(
+                "::detour_runtime::project(&{joined}, &[{}])",
+                kept.join(", ")
+            ));
+        }
+        Ok(joined)
+    }
+
+    /// `plan` with `operand` joined in, and every function it defers called that can be.
+    fn planned<'e>(
+        &self,
+        scope: &Scope,
+        operand: &'e Expression,
+        mut plan: Plan<'e>,
+    ) -> Result<Plan<'e>, InternalError> {
+        match operand {
+            Expression::Name(name) if self.is_function(name) => {
+                plan.deferred.push(name);
+                self.called(plan)
+            }
+
+            // `and` between two operands evaluates its right operand only if its left one, as
+            // far as it can be evaluated, has tuples. A right operand that is only functions
+            // calls them for each of those tuples, so it needs no test.
+            Expression::Binary {
+                operator: BinaryOperator::And,
+                left,
+                right,
+                ..
+            } if self.joins_functions(operand) => {
+                let left = self.planned(scope, left, plan)?;
+                let Some(evaluated) = left.joined.as_ref().filter(|_| !self.only_functions(right))
+                else {
+                    return self.planned(scope, right, left);
+                };
+                let evaluated = evaluated.reference();
+                let right = self.planned(
+                    scope,
+                    right,
+                    Plan {
+                        joined: Some(Joined::Borrowed("__left".to_owned())),
+                        heading: left.heading.clone(),
+                        deferred: left.deferred.clone(),
+                    },
+                )?;
+                let Some(joined) = &right.joined else {
+                    return internal("an `and` whose right operand is lost");
+                };
+                let empty = if right.heading.is_empty() {
+                    "::detour_runtime::as_relation(false)".to_owned()
+                } else {
+                    empty_relation(&relation_type(right.heading.clone()))?
+                };
+                Ok(Plan {
+                    joined: Some(Joined::Owned(format!(
+                        "{{ let __left = {evaluated}; if ::detour_runtime::is_empty(__left) {{ \
+                         {empty} }} else {{ {} }} }}",
+                        joined.owned()
+                    ))),
+                    ..right
+                })
+            }
+            Expression::Nary {
+                operator: BinaryOperator::And,
+                operands,
+                ..
+            }
+            | Expression::Combination {
+                operands,
+                operator: Combiner::Join | Combiner::Times | Combiner::Intersect,
+                ..
+            } if self.joins_functions(operand) => {
+                for operand in operands {
+                    plan = self.planned(scope, operand, plan)?;
+                }
+                Ok(plan)
+            }
+
+            // Anything else is evaluated on its own.
+            _ => {
+                let Some(ty) = self.checked.expression_type(&operand.span()) else {
+                    return internal("an operand without a type");
+                };
+                let relation = self.relation_operand(scope, operand)?;
+                plan.joined = Some(match plan.joined {
+                    None => Joined::Borrowed(relation),
+                    Some(joined) => Joined::Owned(format!(
+                        "::detour_runtime::join(&[{}, {relation}])",
+                        joined.reference()
+                    )),
+                });
+                plan.heading.extend(attributes_of(&ty));
+                self.called(plan)
+            }
+        }
+    }
+
+    /// `plan` with each function it defers called that has, among the attributes joined so far,
+    /// every parameter that the checker says something must give it, until none is left that
+    /// does. Its other parameters range over every value of their types.
+    fn called<'e>(&self, mut plan: Plan<'e>) -> Result<Plan<'e>, InternalError> {
+        while let Some(at) = plan.deferred.iter().position(|name| {
+            self.checked
+                .needs(&name.span)
+                .iter()
+                .all(|parameter| plan.heading.contains_key(parameter))
+        }) {
+            let name = plan.deferred.remove(at);
+            let Some(declaration) = self.checked.function(&name.span) else {
+                return internal(format!("`{}` is no function", name.text));
+            };
+            let (function, written) = self.callee(&declaration)?;
+            let Some(result) = &function.result else {
+                return internal(format!("`{}` has no result", name.text));
+            };
+
+            // The parameters nothing gives range over every value of their types.
+            let mut reads = Vec::new();
+            for parameter in &function.parameters {
+                let (attribute, ty) = (parameter.name.text.clone(), parameter.ty.text());
+                if !plan.heading.contains_key(&attribute) {
+                    let values = format!(
+                        "::detour_runtime::values({attribute:?}, {})",
+                        engine_type(&ty)?
+                    );
+                    plan.joined = Some(match plan.joined {
+                        None => Joined::Owned(values),
+                        Some(joined) => Joined::Owned(format!(
+                            "::detour_runtime::join(&[{}, &{values}])",
+                            joined.reference()
+                        )),
+                    });
+                    plan.heading.insert(attribute.clone(), ty.clone());
+                }
+                reads.push((attribute, ty));
+            }
+            let joined = plan
+                .joined
+                .unwrap_or_else(|| Joined::Owned("::detour_runtime::as_relation(true)".to_owned()));
+
+            // Each tuple's parameters are held as `const` parameters are, which is how the
+            // function takes them.
+            let passed: Vec<String> = reads.iter().map(|(name, _)| identifier(name)).collect();
+            let names: Vec<String> = reads.iter().map(|(name, _)| format!("{name:?}")).collect();
+            let result_type = result.text();
+            plan.joined = Some(Joined::Owned(format!(
+                "::detour_runtime::apply({}, &[{}], ({:?}, {}), |__tuple, __at| {{ {} \
+                 ::detour_runtime::Value::from({}) }})",
+                joined.reference(),
+                names.join(", "),
+                name.text,
+                engine_type(&result_type)?,
+                tuple_bindings(&reads).join(" "),
+                call(function, &written, &passed)?
+            )));
+            plan.heading.insert(name.text.clone(), result_type);
+        }
+        Ok(plan)
     }
 
     /// Whether `operand` is a relation with attributes, rather than a Boolean.
@@ -1216,24 +1512,10 @@ impl<'c> Generator<'c> {
             _ => Vec::new(),
         };
         let mut row: Scope = scope.clone();
-        let mut bindings = Vec::new();
-        for (i, (name, ty)) in reads.iter().enumerate() {
-            // Each reader gives a reference to the value, but an Integer, which it gives as one
-            // of its own; a `const` parameter holds a value cheap to copy, and a reference to
-            // any other.
-            let (read, held) = match ty.as_str() {
-                "Integer" => ("integer", "&"),
-                "Text" => ("text", ""),
-                "Boolean" => ("boolean", "*"),
-                "Approximate" => ("approximate", "*"),
-                _ => ("relation", ""),
-            };
-            bindings.push(format!(
-                "let {} = {held}::detour_runtime::attribute::{read}(&__tuple[__at[{i}]]);",
-                identifier(name)
-            ));
+        for (name, ty) in &reads {
             row.insert(name.as_str(), (Held::Shared, ty.clone()));
         }
+        let mut bindings = tuple_bindings(&reads);
 
         // The values, with the temporaries they need kept apart from the statement's.
         let outer = self.pending.take();
@@ -1353,6 +1635,9 @@ impl<'c> Generator<'c> {
                 let mut attributed = false;
                 for operand in operands {
                     attributed |= self.has_attributes(operand)?;
+                }
+                if *operator == BinaryOperator::And && self.calls_functions(operation) {
+                    return self.joined(scope, operation);
                 }
                 if *operator == BinaryOperator::And && attributed {
                     let mut relations = Vec::new();
@@ -1671,6 +1956,83 @@ enum Held {
 /// The variables in scope at some point in a routine, by name: how each is held, and its
 /// Detour type.
 type Scope<'a> = HashMap<&'a str, (Held, String)>;
+
+/// A join being planned, with functions used as values among its operands (see
+/// [`Generator::joined`]).
+#[derive(Default)]
+struct Plan<'e> {
+    /// The join of the operands evaluated so far, with the functions called so far, if any.
+    joined: Option<Joined>,
+    /// Its attributes, with their types.
+    heading: BTreeMap<String, String>,
+    /// The functions whose parameters it doesn't have yet.
+    deferred: Vec<&'e Name>,
+}
+
+/// A relation, as Rust that gives it.
+enum Joined {
+    /// A reference to it.
+    Borrowed(String),
+    /// The relation itself.
+    Owned(String),
+}
+
+impl Joined {
+    /// The Rust for a reference to the relation.
+    fn reference(&self) -> String {
+        match self {
+            Joined::Borrowed(rust) => rust.clone(),
+            Joined::Owned(rust) => format!("&{rust}"),
+        }
+    }
+
+    /// The Rust for the relation itself.
+    fn owned(&self) -> String {
+        match self {
+            Joined::Borrowed(rust) => format!("({rust}).clone()"),
+            Joined::Owned(rust) => rust.clone(),
+        }
+    }
+}
+
+/// The attributes of the relation type `ty`, with their types: none for a Boolean, or a type
+/// that isn't a relation type.
+fn attributes_of(ty: &str) -> BTreeMap<String, String> {
+    match parse_type(ty) {
+        Some(TypeExpression::Relation {
+            heading: Some(heading),
+            ..
+        }) => heading
+            .iter()
+            .map(|attribute| (attribute.name.text.clone(), attribute.ty.text()))
+            .collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+/// The Rust `let`s that give the attributes `reads` of the tuple `__tuple` the names of the
+/// attributes, where `__at` says where in it each is, in their order. Each is held as a `const`
+/// parameter is, by value if its type is cheap to copy, and otherwise by reference. The readers
+/// give a reference to the value, but for an Integer, which they give as one of its own.
+fn tuple_bindings(reads: &[(String, String)]) -> Vec<String> {
+    reads
+        .iter()
+        .enumerate()
+        .map(|(i, (name, ty))| {
+            let (read, held) = match ty.as_str() {
+                "Integer" => ("integer", "&"),
+                "Text" => ("text", ""),
+                "Boolean" => ("boolean", "*"),
+                "Approximate" => ("approximate", "*"),
+                _ => ("relation", ""),
+            };
+            format!(
+                "let {} = {held}::detour_runtime::attribute::{read}(&__tuple[__at[{i}]]);",
+                identifier(name)
+            )
+        })
+        .collect()
+}
 
 /// An operator's heading as the [`BUILTINS`] table writes it: its name, then its parameters in
 /// declaration order, as [`attribute`] writes them.
@@ -2393,6 +2755,55 @@ mod program {
             &rust,
             "let mut b: ::core::primitive::bool = (true && (!false));",
         );
+    }
+
+    #[test]
+    fn functions_as_values() {
+        // A function joined with a relation that gives it its parameters is called for each of
+        // the relation's tuples, as soon as it has them.
+        let rust = generated(
+            "function area{width: Integer, height: Integer} -> Integer [ width * height ];
+             program {} [
+                 const sizes = Relation{ {width: 2, height: 3} };
+                 const areas = area and sizes;
+             ];",
+        );
+        contains(
+            &rust,
+            "let areas: ::detour_runtime::Relation = ::detour_runtime::apply(&sizes, \
+             &[\"width\", \"height\"], (\"area\", ::detour_runtime::Type::Integer), \
+             |__tuple, __at| { \
+             let width = &::detour_runtime::attribute::integer(&__tuple[__at[0]]); \
+             let height = &::detour_runtime::attribute::integer(&__tuple[__at[1]]); \
+             ::detour_runtime::Value::from(self::area(width, height)) });",
+        );
+
+        // A parameter that nothing gives goes through every value of its type, and `and`
+        // tests its left operand before evaluating a right one that isn't only functions.
+        let rust = generated(
+            "function pick{flag: Boolean, n: Integer} -> Integer [ if flag then n else 0 - n ];
+             program {} [
+                 const picked = Relation{ {n: 5} } and pick and Relation{ {pick: 5} };
+             ];",
+        );
+        contains(
+            &rust,
+            "{ let __left = &::detour_runtime::apply(&::detour_runtime::join(&[&\
+             ::detour_runtime::relation(&[(\"n\", ::detour_runtime::Type::Integer)], ",
+        );
+        contains(
+            &rust,
+            "&::detour_runtime::values(\"flag\", ::detour_runtime::Type::Boolean)]), \
+             &[\"flag\", \"n\"], (\"pick\", ::detour_runtime::Type::Integer)",
+        );
+        contains(&rust, "if ::detour_runtime::is_empty(__left) {");
+
+        // `compose` keeps the attributes of its type.
+        let rust = generated(
+            "function twice{n: Integer} -> Integer [ n * 2 ];
+             program {} [ const doubled = Relation{ {n: 1} } compose twice; ];",
+        );
+        contains(&rust, "&[(\"twice\", \"twice\")])");
     }
 
     #[test]

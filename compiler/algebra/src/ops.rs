@@ -6,8 +6,8 @@
 //! relconst module, which so far covers comparisons; summarization isn't supported yet.
 //!
 //! ◄NOT► and ◄OR► can produce infinite relations. Here they succeed only when every attribute
-//! they make range over all the values of its type has finitely many values (such as
-//! `Boolean`); otherwise they return [`Error::Infinite`]. Most practical uses of ◄NOT► have the
+//! they make range over all the values of its type has few enough values to list (such as
+//! `Boolean`); otherwise they return [`Error::TooMany`]. Most practical uses of ◄NOT► have the
 //! form `a ◄AND► (◄NOT► b)`, which [`and_not`] computes without ever building `◄NOT► b`.
 //!
 //! GROUP and UNGROUP aren't part of Algebra A, which *The Third Manifesto* defines them on top
@@ -674,14 +674,14 @@ fn run_length(tuples: &[Tuple], k: usize) -> usize {
         .count()
 }
 
-/// The relation of every tuple over `attrs`, or [`Error::Infinite`] if some attribute's type
-/// has infinitely many values. `operator` names the operator to blame in that error.
+/// The relation of every tuple over `attrs`, or [`Error::TooMany`] if some attribute's type
+/// has infinitely many values, or too many to list. `operator` names the operator to blame in that error.
 fn universal(attrs: &[Attribute], operator: &'static str) -> Result<Relation, Error> {
     // Start from TABLE_DEE, the identity for ◄AND►, and join in one attribute at a time. Each
     // attribute contributes a one-attribute relation holding every value of its type.
     let mut result = Relation::dee();
     for attr in attrs {
-        let values = attr.ty.values().ok_or_else(|| Error::Infinite {
+        let values = attr.ty.values().ok_or_else(|| Error::TooMany {
             operator,
             attribute: attr.name.clone(),
         })?;
