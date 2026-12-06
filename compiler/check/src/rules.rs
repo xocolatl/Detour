@@ -25,6 +25,7 @@
 //! - a variable has a value before it is read, and an `out` parameter has one before its
 //!   procedure returns or the program ends;
 //! - `tclose` takes a relation with two attributes of the same type;
+//! - `image` takes a relation where a tuple is in scope, which shares attributes with it;
 //! - `and`, `or`, `xor`, `not`, and `implies` take relations, of any types, which give each
 //!   attribute they share one type, and the unions take relations with the same attributes;
 //! - every operator calls a function that is declared, a program's overloads of those
@@ -108,6 +109,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     combinations(f, &v, &mut found)?;
     restrictions(f, &v, &mut found)?;
     negations(f, &v, &mut found)?;
+    images(f, &v, &mut found)?;
     function_values(f, &v, &mut found)?;
     let finiteness = Finiteness::work_out(f, &v)?;
     infinite_relations(f, &v, &finiteness, &mut found)?;
@@ -3310,6 +3312,221 @@ impl Restrictions {
     }
 }
 
+/// The `image` operations, taken apart, as the types known so far have them.
+struct Images {
+    /// `{expression, attribute, type}`: the attributes of each image's operand, where it is a
+    /// relation whose type is known.
+    attributes: Relation,
+    /// `{expression}`: the images whose operand is such a relation, and in whose scope a tuple is,
+    /// all of whose types are known.
+    typed: Relation,
+    /// `{expression, attribute}`: the attributes that each of those shares with the tuples in
+    /// its scope.
+    shared: Relation,
+    /// `{expression, attribute, type, other}`: those that it gives a different type, `type` in
+    /// its operand and `other` in a tuple in scope.
+    conflicts: Relation,
+    /// `{expression, attribute}`: those that more than one tuple in scope has.
+    doubled: Relation,
+}
+
+impl Images {
+    /// The images, with `types` (`{expression, type}`) the types known so far, and `chain` those
+    /// types taken apart.
+    fn new(f: &Facts, chain: &Chain, types: &Relation) -> Result<Images, Error> {
+        /*
+            const operand_types: Relation {expression: Integer, type: Text} =
+                f.images
+                join (types rename {expression as operand})
+                matching chain.relation_types
+                project {expression, type};
+
+            const attributes: Relation {expression: Integer, attribute: Text, type: Text} =
+                operand_types join chain.headings project {expression, attribute, attribute_type as type};
+
+            const scoped: Relation {expression: Integer, operation: Integer} =
+                f.in_row matching f.images;
+
+            const unknown: Relation {expression: Integer} =
+                scoped
+                not matching (chain.relations project {expression as operation})
+                project {expression};
+
+            const typed: Relation {expression: Integer} =
+                operand_types project {expression} matching scoped not matching unknown;
+
+            const meeting: Relation {
+                expression: Integer, operation: Integer, attribute: Text, type: Text, other: Text,
+            } = attributes
+                matching typed
+                join scoped
+                join (chain.attributes rename {expression as operation, type as other});
+
+            const shared: Relation {expression: Integer, attribute: Text} =
+                meeting project {expression, attribute};
+
+            const conflicts: Relation {
+                expression: Integer, attribute: Text, type: Text, other: Text,
+            } = meeting where type <> other project {expression, attribute, type, other};
+
+            const doubled: Relation {expression: Integer, attribute: Text} =
+                meeting
+                join (meeting project {expression, attribute, operation as second})
+                where operation < second
+                project {expression, attribute};
+        */
+        let operand_types = f
+            .images
+            .and(&types.rename("expression", "operand")?)?
+            .and(&chain.relation_types)?
+            .project(&["expression", "type"])?;
+        let attributes = operand_types
+            .and(&chain.headings)?
+            .project(&["expression", "attribute", "attribute_type"])?
+            .rename("attribute_type", "type")?;
+        let scoped = f.in_row.and(&f.images.project(&["expression"])?)?;
+        let unknown = scoped
+            .and_not(
+                &chain
+                    .relations
+                    .project(&["expression"])?
+                    .rename("expression", "operation")?,
+            )?
+            .project(&["expression"])?;
+        let typed = operand_types
+            .project(&["expression"])?
+            .and(&scoped.project(&["expression"])?)?
+            .and_not(&unknown)?;
+        let meeting = attributes.and(&typed)?.and(&scoped)?.and(
+            &chain
+                .attributes
+                .rename_all(&[("expression", "operation"), ("type", "other")])?,
+        )?;
+        let shared = meeting.project(&["expression", "attribute"])?;
+        let conflicts = meeting
+            .and_relconst(&Relconst::not_equal("type", "other"))?
+            .project(&["expression", "attribute", "type", "other"])?;
+        let doubled = meeting
+            .and(
+                &meeting
+                    .project(&["expression", "attribute", "operation"])?
+                    .rename("operation", "second")?,
+            )?
+            .and_relconst(&Relconst::less("operation", "second"))?
+            .project(&["expression", "attribute"])?;
+        Ok(Images {
+            attributes,
+            typed,
+            shared,
+            conflicts,
+            doubled,
+        })
+    }
+
+    /// `{expression}`: the images whose operands' types are known, but whose operands share no
+    /// attribute with the tuples in scope, give one a type that a tuple doesn't, or share one
+    /// with more than one tuple.
+    fn broken(&self) -> Result<Relation, Error> {
+        /*
+            const broken: Relation {expression: Integer} = union{
+                self.typed not matching self.shared,
+                self.conflicts project {expression},
+                self.doubled project {expression},
+            };
+        */
+        self.typed
+            .and_not(&self.shared.project(&["expression"])?)?
+            .or(&self.conflicts.project(&["expression"])?)?
+            .or(&self.doubled.project(&["expression"])?)
+    }
+}
+
+/// `{expression, type}`: the type of each `image` whose operand's type is known, and whose
+/// operand keeps the rules about what it shares with the tuples in scope (see
+/// [`Images::broken`]), which is the relation type of the attributes of its operand that it
+/// doesn't share.
+fn image_types(f: &Facts, chain: &Chain, types: &Relation) -> Result<Relation, Error> {
+    /*
+        const i: Images = Images{f, chain, types};
+
+        const image_types: Relation {expression: Integer, type: Text} = types_of_headings{
+            attributes: i.attributes matching i.typed not matching i.shared,
+            expressions: i.typed not matching i.broken,
+        };
+    */
+    let i = Images::new(f, chain, types)?;
+    types_of_headings(
+        &i.attributes.and(&i.typed)?.and_not(&i.shared)?,
+        &i.typed.and_not(&i.broken()?)?,
+    )
+}
+
+/// `image` takes a relation, where a tuple is in scope, and the relation shares at least one
+/// attribute with the tuples in scope, of the same type, and none with more than one of them.
+fn images(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const i: Images = Images{f, v.chain, v.expression_types};
+
+        const unscoped: Relation {expression: Integer, start: Integer, end: Integer} =
+            f.images project {expression} not matching f.in_row join f.image_spans;
+
+        const not_relations: Relation {
+            operand: Integer, type: Text, start: Integer, end: Integer,
+        } = f.images
+            project {operand}
+            join (v.expression_types rename {expression as operand})
+            not matching v.chain.relation_types
+            join (f.expression_spans rename {expression as operand});
+
+        const unshared: Relation {expression: Integer, start: Integer, end: Integer} =
+            i.typed not matching i.shared join f.image_spans;
+    */
+    let i = Images::new(f, &v.chain, &v.expression_types)?;
+    let unscoped = f
+        .images
+        .project(&["expression"])?
+        .and_not(&f.in_row.project(&["expression"])?)?
+        .and(&f.image_spans)?;
+    report(found, &unscoped, |_| {
+        "`image` needs a tuple in scope, as the values that `extend` and `replace` compute have"
+            .to_owned()
+    });
+    let not_relations = f
+        .images
+        .project(&["operand"])?
+        .and(&v.expression_types.rename("expression", "operand")?)?
+        .and_not(&v.chain.relation_types)?
+        .and(&f.expression_spans.rename("expression", "operand")?)?;
+    report(found, &not_relations, |row| {
+        format!(
+            "`image` takes a relation, but this is `{}`",
+            row.text("type")
+        )
+    });
+    let unshared = i
+        .typed
+        .and_not(&i.shared.project(&["expression"])?)?
+        .and(&f.image_spans)?;
+    report(found, &unshared, |_| {
+        "`image` needs its operand to share an attribute with the tuple in scope".to_owned()
+    });
+    report(found, &i.conflicts.and(&f.image_spans)?, |row| {
+        format!(
+            "`{}` is `{}` in the operand of `image`, but `{}` in the tuple in scope",
+            row.text("attribute"),
+            row.text("type"),
+            row.text("other")
+        )
+    });
+    report(found, &i.doubled.and(&f.image_spans)?, |row| {
+        format!(
+            "`{}` is an attribute of more than one tuple in scope here",
+            row.text("attribute")
+        )
+    });
+    Ok(())
+}
+
 /// `{expression, type}`: the type of each `not` whose operand is a relation whose type is known,
 /// which is its operand's type.
 fn negation_types(f: &Facts, chain: &Chain, types: &Relation) -> Result<Relation, Error> {
@@ -4530,6 +4747,7 @@ impl Variables {
                     nary_signatures{f, catalog, types: expression_types} project {expression, type},
                     negation_types{f, chain: chain{f, types: expression_types}, types: expression_types},
                     closure_types{chain{f, types: expression_types}},
+                    image_types{f, chain: chain{f, types: expression_types}, types: expression_types},
                     FunctionValues{f, functions}.types,
                 };
 
@@ -4600,7 +4818,8 @@ impl Variables {
                     .project(&["expression", "type"])?)?
                 .or(&attribute_types(f, &chain, &bound)?)?
                 .or(&negation_types(f, &chain, &expression_types)?)?
-                .or(&closure_types(&chain)?)?;
+                .or(&closure_types(&chain)?)?
+                .or(&image_types(f, &chain, &expression_types)?)?;
             let function_values = FunctionValues::new(f, &functions)?;
             let more = more.or(&function_values.types)?;
 

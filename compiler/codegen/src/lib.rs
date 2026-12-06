@@ -836,6 +836,7 @@ impl<'c> Generator<'c> {
             }
             Expression::Combination { .. } => return self.combination(scope, value),
             Expression::Restriction { .. } => return self.restriction(scope, value),
+            Expression::Image { .. } => return self.image(scope, value),
             Expression::If {
                 condition,
                 then,
@@ -942,6 +943,8 @@ impl<'c> Generator<'c> {
             Expression::Combination { .. } => Ok(format!("&{}", self.combination(scope, value)?)),
             Expression::Restriction { .. } if is_copy(ty) => self.restriction(scope, value),
             Expression::Restriction { .. } => Ok(format!("&{}", self.restriction(scope, value)?)),
+            Expression::Image { .. } if is_copy(ty) => self.image(scope, value),
+            Expression::Image { .. } => Ok(format!("&{}", self.image(scope, value)?)),
             Expression::If { .. } if is_copy(ty) => self.value(scope, value, ty),
             Expression::If {
                 condition,
@@ -1141,6 +1144,51 @@ impl<'c> Generator<'c> {
             "::detour_runtime::{function}({}, {})",
             self.relation_operand(scope, left)?,
             self.relation_operand(scope, right)?
+        );
+
+        // A result with no attributes is a Boolean.
+        Ok(if ty == "Boolean" {
+            format!("::detour_runtime::as_boolean(&{result})")
+        } else {
+            result
+        })
+    }
+
+    /// `image operand`, as a Rust expression whose value is its result: the tuples of the
+    /// relation `operand` that agree with the tuple in scope on the attributes they share,
+    /// without those. They are the attributes of `operand` that the result doesn't have, and the
+    /// closure that computes the value the image is in holds each, named like it, as a `const`
+    /// parameter is held.
+    fn image(&self, scope: &Scope, image: &Expression) -> Result<String, InternalError> {
+        let Expression::Image { operand, .. } = image else {
+            return internal("an image that isn't one");
+        };
+        let (Some(ty), Some(operand_type)) = (
+            self.checked.expression_type(&image.span()),
+            self.checked.expression_type(&operand.span()),
+        ) else {
+            return internal("an image without a type");
+        };
+        let kept = attributes_of(&ty);
+        let mut shared = Vec::new();
+        for (name, attribute_type) in attributes_of(&operand_type) {
+            if kept.contains_key(&name) {
+                continue;
+            }
+            let variable = identifier(&name);
+            let value = if is_copy(&attribute_type) {
+                variable
+            } else {
+                format!("{variable}.clone()")
+            };
+            shared.push(format!(
+                "({name:?}, ::detour_runtime::Value::from({value}))"
+            ));
+        }
+        let result = format!(
+            "::detour_runtime::image({}, &[{}])",
+            self.relation_operand(scope, operand)?,
+            shared.join(", ")
         );
 
         // A result with no attributes is a Boolean.
@@ -3078,6 +3126,31 @@ mod program {
         contains(
             &rust,
             "let mut b: ::core::primitive::bool = (true && (!false));",
+        );
+    }
+
+    #[test]
+    fn images() {
+        // The image's operand is matched with the values that the closure holds of the
+        // attributes it shares with the tuple in scope.
+        let rust = generated(
+            "program {} [
+                 const owners = Relation{ {name: \"Ann\"} };
+                 const owned = Relation{ {name: \"Ann\", pet: \"cat\"} };
+                 const counted = owners extend {pets := count{image owned}};
+                 const owning = owners extend {any := image (owned project {name})};
+             ];",
+        );
+        contains(
+            &rust,
+            "::detour_runtime::count(&::detour_runtime::image(&owned, \
+             &[(\"name\", ::detour_runtime::Value::from(name.clone()))]))",
+        );
+        contains(
+            &rust,
+            "::detour_runtime::as_boolean(&::detour_runtime::image(\
+             &::detour_runtime::project(&owned, &[(\"name\", \"name\")]), \
+             &[(\"name\", ::detour_runtime::Value::from(name.clone()))]))",
         );
     }
 

@@ -247,9 +247,10 @@ pub(crate) struct Facts {
     /// `{expression, attribute, start, end}`: where each `extend` and `replace` names each
     /// attribute it gives values.
     pub computed_spans: Relation,
-    /// `{expression, operation}`: the variables named in the values that `extend` and `replace`
-    /// compute, each with every such operation it is in, whose operand's tuple is in scope
-    /// there: its attributes can be named like variables.
+    /// `{expression, operation}`: the variables named, and the `image` operations, in the values
+    /// that `extend` and `replace` compute, each with every such operation it is in, whose
+    /// operand's tuple is in scope there: its attributes can be named like variables, and
+    /// `image` takes the image of a relation in it.
     pub in_row: Relation,
     /// `{expression, operator}`: the combinations of relations, with their operators as
     /// written: the joins, `"join"`, `"times"`, `"intersect"`, and `"compose"`, the unions,
@@ -270,6 +271,10 @@ pub(crate) struct Facts {
     pub restrictions: Relation,
     /// `{expression, start, end}`: where each one's operator is written.
     pub restriction_spans: Relation,
+    /// `{expression, operand}`: the `image` operations, and their operands.
+    pub images: Relation,
+    /// `{expression, start, end}`: where each one's `image` is written.
+    pub image_spans: Relation,
     /// `{expression, operand}`: the expressions that are `not`, ◄NOT► of any relation, Booleans
     /// among them, and their operands.
     pub negations: Relation,
@@ -558,6 +563,11 @@ impl Facts {
                 rows.restrictions,
             )?,
             restriction_spans: relation(&spans("expression"), rows.restriction_spans)?,
+            images: relation(
+                &[("expression", Integer), ("operand", Integer)],
+                rows.images,
+            )?,
+            image_spans: relation(&spans("expression"), rows.image_spans)?,
             negations: relation(
                 &[("expression", Integer), ("operand", Integer)],
                 rows.negations,
@@ -694,6 +704,8 @@ struct Rows {
     in_row: Vec<Vec<Value>>,
     restrictions: Vec<Vec<Value>>,
     restriction_spans: Vec<Vec<Value>>,
+    images: Vec<Vec<Value>>,
+    image_spans: Vec<Vec<Value>>,
     negations: Vec<Vec<Value>>,
     nary: Vec<Vec<Value>>,
     nary_operands: Vec<Vec<Value>>,
@@ -1201,6 +1213,17 @@ impl Rows {
             }
             Expression::Tclose { operand, .. } => {
                 self.chained(id, routine, statement, operand, "tclose");
+            }
+            Expression::Image {
+                operand, keyword, ..
+            } => {
+                let operand = self.expression(routine, statement, operand);
+                self.images.push(vec![id.into(), operand.into()]);
+                let [start, end] = span(keyword);
+                self.image_spans.push(vec![id.into(), start, end]);
+                for &operation in &self.rows {
+                    self.in_row.push(vec![id.into(), operation.into()]);
+                }
             }
             Expression::Project {
                 operand,

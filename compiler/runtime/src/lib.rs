@@ -176,6 +176,20 @@ pub fn ungroup(relation: &Relation, name: &str) -> Relation {
         .expect("an ungrouping that the checker accepted")
 }
 
+/// `image relation`: the tuples of `relation` that agree with the tuple in scope, whose values
+/// of the attributes they share are `tuple`, without those attributes.
+pub fn image(relation: &Relation, tuple: &[(&str, Value)]) -> Relation {
+    // The checker makes sure `relation` has each attribute of `tuple`, with a value of its type.
+    let layout = tuple
+        .iter()
+        .map(|(name, _)| relation.layout()[positions(relation, &[name])[0]].clone())
+        .collect();
+    let values: Vec<Value> = tuple.iter().map(|(_, value)| value.clone()).collect();
+    Relation::new(layout, [values])
+        .and_then(|matched| relation.compose(&matched))
+        .expect("an image that the checker accepted")
+}
+
 /// `relation tclose`: ◄TCLOSE►, the transitive closure of `relation`, which has two attributes
 /// of the same type: every pair of values that a chain of its tuples leads from one to the
 /// other, whichever attribute is taken to lead to the other, since the closure of the reversed

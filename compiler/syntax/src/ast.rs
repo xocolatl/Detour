@@ -349,6 +349,14 @@ pub enum Expression {
         attribute: Name,
         span: Span,
     },
+    /// `image operand`: the image of the relation `operand` in the tuple in scope, where one is:
+    /// its tuples that agree with that tuple on the attributes they share, without those
+    /// attributes. `keyword` is where `image` is written.
+    Image {
+        operand: Box<Expression>,
+        keyword: Span,
+        span: Span,
+    },
     /// `operand tclose`: ◄TCLOSE►, the transitive closure of `operand`, a relation with two
     /// attributes of the same type.
     Tclose {
@@ -733,6 +741,7 @@ impl Expression {
             | Expression::Group { span, .. }
             | Expression::Ungroup { span, .. }
             | Expression::Tclose { span, .. }
+            | Expression::Image { span, .. }
             | Expression::Project { span, .. }
             | Expression::Remove { span, .. }
             | Expression::Rename { span, .. }

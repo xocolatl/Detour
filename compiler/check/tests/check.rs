@@ -1266,6 +1266,71 @@ fn functions_are_values() {
 }
 
 #[test]
+fn image_takes_the_image_in_the_tuple_in_scope() {
+    // The image of a relation in the tuple in scope keeps the attributes it doesn't share with
+    // it, and is a Boolean where it shares them all.
+    let src = in_program(
+        r#"const owners = Relation{ {name: "Ann"} };
+           const owned = Relation{ {name: "Ann", pet: "cat"} };
+           const counted = owners extend {pets := count{image owned}};
+           const grouped = owners extend {pets := image owned};
+           const owning = owners extend {any := image (owned project {name})};
+           var image := 1;
+           image := image - 1;"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        ("counted =", "Relation {name: Text, pets: Integer}"),
+        (
+            "grouped =",
+            "Relation {name: Text, pets: Relation {pet: Text}}",
+        ),
+        ("owning =", "Relation {any: Boolean, name: Text}"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    let src = in_program(
+        r#"const owners = Relation{ {name: "Ann"} };
+           const owned = Relation{ {name: "Ann", pet: "cat"} };
+           const n = 5;
+           const unscoped = image owned;
+           const apart = owners extend {x := image Relation{ {legs: 4} }};
+           const number = owners extend {x := image n};
+           const clash = owners extend {x := image Relation{ {name: 1} }};
+           const twice = owners extend {inner := owners extend {y := image owned}};"#,
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "`image` needs a tuple in scope, as the values that `extend` and `replace` \
+                 compute have",
+                "image"
+            ),
+            problem(
+                "`image` needs its operand to share an attribute with the tuple in scope",
+                "image"
+            ),
+            problem("`image` takes a relation, but this is `Integer`", "n"),
+            problem(
+                "`name` is `Integer` in the operand of `image`, but `Text` in the tuple in scope",
+                "image"
+            ),
+            problem(
+                "`name` is an attribute of more than one tuple in scope here",
+                "image"
+            ),
+        ]
+    );
+}
+
+#[test]
 fn implies_takes_any_relations() {
     // `r implies s` is `not r or s`, with both operands' attributes, which the join around it
     // must give it, as `not` needs.

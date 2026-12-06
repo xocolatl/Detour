@@ -901,7 +901,7 @@ impl<'s> Parser<'s> {
     ///
     /// | operators                                   | associativity |
     /// |---------------------------------------------|---------------|
-    /// | unary `+` and `-`                           | right         |
+    /// | unary `+`, `-`, and `image`                 | right         |
     /// | `*`, `/`, `div`, `mod`                      | left          |
     /// | `+`, `-`                                    | left          |
     /// | `||`                                        | left          |
@@ -1350,9 +1350,25 @@ impl<'s> Parser<'s> {
         Some(operator)
     }
 
-    /// `+operand`, `-operand`, or a primary expression. A `+` followed by `{` isn't a prefix
-    /// but the start of a sum of the operands in the braces, which is a primary expression.
+    /// `+operand`, `-operand`, `image operand`, or a primary expression. A `+` followed by `{`
+    /// isn't a prefix but the start of a sum of the operands in the braces, which is a primary
+    /// expression.
     fn unary(&mut self) -> Option<Expression> {
+        // `image` is a keyword only where what follows it can start a relation: a name, which
+        // a literal, a call, and an operation in braces start with too, or a parenthesis.
+        if self.word_at(0) == Some("image")
+            && (self.tokens.get(self.pos + 1).map(|t| t.kind) == Some(TokenKind::Word)
+                || self.symbol_at(1, "("))
+        {
+            let keyword = self.keyword();
+            let operand = self.unary()?;
+            return Some(Expression::Image {
+                span: keyword.start..operand.span().end,
+                keyword,
+                operand: Box::new(operand),
+            });
+        }
+
         let operator = if self.at_symbol("+") && !self.symbol_at(1, "{") {
             UnaryOperator::Plus
         } else if self.at_symbol("-") {
@@ -2090,6 +2106,7 @@ mod tests {
                     operand, attribute, ..
                 } => format!("({} ungroup {})", show(operand), attribute.text),
                 Expression::Tclose { operand, .. } => format!("({} tclose)", show(operand)),
+                Expression::Image { operand, .. } => format!("(image {})", show(operand)),
                 Expression::Project {
                     operand,
                     attributes,
@@ -2884,6 +2901,21 @@ mod tests {
                 "1"
             )]
         );
+    }
+
+    #[test]
+    fn image_binds_tightly() {
+        assert_eq!(grouped("image r"), "(image r)");
+        assert_eq!(grouped("image r join s"), "(join (image r), s)");
+        assert_eq!(grouped("image r project {a}"), "((image r) project {a})");
+        assert_eq!(
+            grouped("count{image (r join s)}"),
+            grouped("count{image (r join s)}")
+        );
+
+        // `image` is a keyword only where a relation can follow it: a name or a parenthesis.
+        assert_eq!(grouped("image - 1"), "(image - 1)");
+        assert_eq!(grouped("image + image"), "(image + image)");
     }
 
     #[test]

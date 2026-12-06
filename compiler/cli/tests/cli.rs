@@ -544,6 +544,24 @@ program {var exit_code: Integer} [ exit_code := count{half}; ];
 }
 
 #[test]
+fn image_takes_the_image_in_the_tuple_in_scope() {
+    let file = program(
+        "image.detour",
+        r#"program {var exit_code: Integer} [
+    const owners = Relation{ {name: "Ann"}, {name: "Bo"}, {name: "Cy"} };
+    const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Ann", pet: "dog"}, {name: "Bo", pet: "cat"} };
+    const counted = owners extend {pets := count{image owned}};
+    exit_code := count{counted project {pets}} * 50                       -- 2, 1, and 0
+        + count{owners extend {pets := image owned} ungroup pets} * 10    -- 3
+        + count{owners extend {any := image (owned project {name})} project {any}};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(182), "{}", stderr(&output));
+}
+
+#[test]
 fn implies_takes_any_relations() {
     // `r implies s` keeps the tuples given it that don't match `r`, or match `s` too, and
     // evaluates `s` only where some match `r`, so the division never happens.

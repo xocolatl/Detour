@@ -18,7 +18,7 @@
     <production name="concatenation"><nt>sum</nt> ( <t>||</t> <nt>sum</nt> )*</production>
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
     <production name="product"><nt>factor</nt> ( ( <t>*</t> | <t>/</t> | <t>div</t> | <t>mod</t> ) <nt>factor</nt> )*</production>
-    <production name="factor">( <t>+</t> | <t>-</t> ) <nt>factor</nt> | <nt>primary</nt></production>
+    <production name="factor">( <t>+</t> | <t>-</t> | <t>image</t> ) <nt>factor</nt> | <nt>primary</nt></production>
     <production name="primary"><nt>integer-literal</nt> | <nt>approximate-literal</nt> | <nt>text-literal</nt> | <nt>boolean-literal</nt> | <nt>relation-literal</nt> | <nt>braced-combination</nt> | <nt>braced-operation</nt> | <nt>bracketed-operation</nt> | <nt>function-call</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
   </grammar>
 
@@ -29,7 +29,7 @@
   value.</p>
 
   <p>The grammar gives the operators their precedence. From the tightest to the loosest, they
-  are unary <code>+</code> and <code>-</code>; then <code>*</code>, <code>/</code>,
+  are unary <code>+</code>, <code>-</code>, and <code>image</code>; then <code>*</code>, <code>/</code>,
   <code>div</code>, and <code>mod</code>; then binary <code>+</code> and <code>-</code>; then
   <code>||</code>; then the operations on relations (see <ref to="projection"/>); then the
   comparisons; then
@@ -437,6 +437,33 @@ count{owned extend {twice := legs * 2} project {twice}}     -- 2, 8 and 4
 count{owned replace {legs := legs div 4} project {legs}}    -- 2, 1 and 0
 count{owned replace {legs := "some"} project {legs}}        -- 1, one Text, "some"
 count{true extend {a := 1}}                                 -- 1
+    </example>
+  </section>
+
+  <section id="images">
+    <title>Image relations</title>
+
+    <p><code>image r</code>, inside a value that <code>extend</code> or <code>replace</code>
+    computes for a tuple (see <ref to="extension"/>), is the image of <var>r</var> in that
+    tuple: the tuples of <var>r</var> that agree with it on the attributes they share, without
+    those attributes. It is <var>r</var> <code>compose</code> the tuple (see
+    <ref to="joins"/>), so the attributes they share are worked out rather than listed, and
+    its result has a tuple for each combination of <var>r</var>'s other attributes' values that
+    goes with the tuple's, or is a Boolean where <var>r</var> has no others. <var>r</var> must
+    share at least one attribute with the tuple, of the same type, since sharing none is a
+    mistake about a heading; only the attributes of the tuples in scope count, not variables
+    or constants; and where values are computed inside one another, an attribute that
+    <var>r</var> shares with two of the tuples in scope is an error. <code>image</code>
+    anywhere else is an error.</p>
+
+    <p><code>image</code> binds as tightly as unary <code>-</code>, so <code>image r join
+    s</code> is <code>(image r) join s</code>. It is a keyword only where a name or
+    <code>(</code> follows it, which is what an operand that is a relation starts with.</p>
+
+    <example kind="expressions" given='const owners = Relation{ {name: "Ann"}, {name: "Bo"}, {name: "Cy"} }; const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Ann", pet: "dog"}, {name: "Bo", pet: "cat"} };'>
+count{owners extend {pets := count{image owned}} project {pets}}   -- 3, Ann's 2, Bo's 1, and Cy's 0
+count{owners extend {pets := image owned} ungroup pets}            -- 3, as owned
+count{owners extend {owning := image (owned project {name})}}      -- 3, owning is a Boolean
     </example>
   </section>
 
