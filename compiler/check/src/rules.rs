@@ -670,14 +670,46 @@ fn operations(
     });
 
     // The operations of overloaded operators whose operands fit none of the signatures.
+    // Comparisons of relations, which compare them as sets of tuples, aren't among them.
     /*
+        const compared: Relation {expression: Integer, left_type: Text, right_type: Text} =
+            relation_comparisons{f, v.chain, v.expression_types};
+
         const unfit: Relation {expression: Integer, operator: Text, arity: Integer} =
             f.operations
             matching catalog.overloaded
-            not matching fitting{f, catalog, types: v.expression_types};
+            not matching fitting{f, catalog, types: v.expression_types}
+            not matching compared;
+
+        const unlike: Relation {
+            expression: Integer, operator: Text, left_type: Text, right_type: Text,
+            start: Integer, end: Integer,
+        } = compared
+            where left_type <> right_type
+            join f.operations
+            project {expression, operator, left_type, right_type}
+            join f.expression_spans;
     */
+    let compared = relation_comparisons(f, &v.chain, &v.expression_types)?;
     let fits = fitting(f, catalog, &v.expression_types)?.project(&["expression"])?;
-    let unfit = f.operations.and(overloaded)?.and_not(&fits)?;
+    let unfit = f
+        .operations
+        .and(overloaded)?
+        .and_not(&fits)?
+        .and_not(&compared.project(&["expression"])?)?;
+    let unlike = compared
+        .and_relconst(&Relconst::not_equal("left_type", "right_type"))?
+        .and(&f.operations)?
+        .project(&["expression", "operator", "left_type", "right_type"])?
+        .and(&f.expression_spans)?;
+    report(found, &unlike, |row| {
+        format!(
+            "`{}` compares relations with the same attributes, but these are `{}` and `{}`",
+            row.text("operator"),
+            row.text("left_type"),
+            row.text("right_type")
+        )
+    });
 
     // Each is described by the types of its operands.
     /*
@@ -3554,6 +3586,81 @@ fn images(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), E
     Ok(())
 }
 
+/// `{operator}`: the comparisons, which compare relations too, as sets of tuples: `=`, `<>`, and
+/// `<=`, `<`, `>=`, and `>` for subset, proper subset, superset, and proper superset.
+fn comparison_operators() -> Result<Relation, Error> {
+    /*
+        const comparison_operators: Relation {operator: Text} = Relation{
+            {operator: "="}, {operator: "<>"}, {operator: "<"}, {operator: "<="}, {operator: ">"},
+            {operator: ">="},
+        };
+    */
+    let mut operators = constant("operator", "=");
+    for operator in ["<>", "<", "<=", ">", ">="] {
+        operators = operators.or(&constant("operator", operator))?;
+    }
+    Ok(operators)
+}
+
+/// `{expression, left_type, right_type}`: the comparisons whose operands are both relations,
+/// Booleans among them, whose types are known, with those types. They compare the relations as
+/// sets of tuples, which must have the same attributes.
+fn relation_comparisons(f: &Facts, chain: &Chain, types: &Relation) -> Result<Relation, Error> {
+    /*
+        const typed: Relation {expression: Integer, role: Text, type: Text} =
+            f.operands
+            matching (f.operations matching comparison_operators{} where arity = 2)
+            join (types rename {expression as operand})
+            matching chain.relation_types
+            project {expression, role, type};
+
+        const relation_comparisons: Relation {
+            expression: Integer, left_type: Text, right_type: Text,
+        } = join{
+            typed where role = "left" project {expression, type as left_type},
+            typed where role = "right" project {expression, type as right_type},
+        };
+    */
+    let comparisons = f
+        .operations
+        .and(&comparison_operators()?)?
+        .and(&constant("arity", 2))?
+        .project(&["expression"])?;
+    let typed = f
+        .operands
+        .and(&comparisons)?
+        .and(&types.rename("expression", "operand")?)?
+        .and(&chain.relation_types)?
+        .project(&["expression", "role", "type"])?;
+    let side = |role: &str, name: &str| -> Result<Relation, Error> {
+        typed
+            .and(&constant("role", role))?
+            .project(&["expression", "type"])?
+            .rename("type", name)
+    };
+    side("left", "left_type")?.and(&side("right", "right_type")?)
+}
+
+/// `{expression, type}`: the type of each comparison of relations with the same attributes,
+/// Boolean.
+fn relation_comparison_types(
+    f: &Facts,
+    chain: &Chain,
+    types: &Relation,
+) -> Result<Relation, Error> {
+    /*
+        const relation_comparison_types: Relation {expression: Integer, type: Text} =
+            relation_comparisons{f, chain, types}
+            where left_type = right_type
+            project {expression}
+            times Relation{ {type: "Boolean"} };
+    */
+    relation_comparisons(f, chain, types)?
+        .and_relconst(&Relconst::equal("left_type", "right_type"))?
+        .project(&["expression"])?
+        .and(&constant("type", "Boolean"))
+}
+
 /// `{expression, type}`: the type of each `not` whose operand is a relation whose type is known,
 /// which is its operand's type.
 fn negation_types(f: &Facts, chain: &Chain, types: &Relation) -> Result<Relation, Error> {
@@ -4857,6 +4964,7 @@ impl Variables {
                     negation_types{f, chain: chain{f, types: expression_types}, types: expression_types},
                     closure_types{chain{f, types: expression_types}},
                     where_types{chain{f, types: expression_types}},
+                    relation_comparison_types{f, chain: chain{f, types: expression_types}, types: expression_types},
                     image_types{f, chain: chain{f, types: expression_types}, types: expression_types},
                     FunctionValues{f, functions}.types,
                 };
@@ -4930,6 +5038,7 @@ impl Variables {
                 .or(&negation_types(f, &chain, &expression_types)?)?
                 .or(&closure_types(&chain)?)?
                 .or(&where_types(&chain)?)?
+                .or(&relation_comparison_types(f, &chain, &expression_types)?)?
                 .or(&image_types(f, &chain, &expression_types)?)?;
             let function_values = FunctionValues::new(f, &functions)?;
             let more = more.or(&function_values.types)?;

@@ -877,13 +877,31 @@ count{owners extend {total := sum{qty * price per image owned}} where total = 10
     they compare by number, or Texts, which they compare character by character, by code point,
     a shorter text coming before any longer one that starts with it.</p>
 
+    <p>All six take relations too, which they compare as sets of tuples, and which must have
+    the same attributes, of the same types: <code>r = s</code> holds when they have the same
+    tuples, <code>r &lt;= s</code> when every tuple of <var>r</var> is in <var>s</var>,
+    <code>r &lt; s</code> when that holds and <var>s</var> has other tuples too, and
+    <code>r >= s</code> and <code>r > s</code> the other way around. Booleans are relations,
+    so they are ordered as well: <code>false</code>, which has no tuples, is below
+    <code>true</code>, and <code>a &lt;= b</code> says the same as <code>a implies
+    b</code>.</p>
+
     <example kind="expressions">
 1 &lt; 2              -- true
 "ab" &lt; "b"         -- true
 "a" &lt; "ab"         -- true
 true = false       -- false
+false &lt; true       -- true
 false or 1 &lt; 2    -- true
 true xor 1 &lt; 2    -- false
+    </example>
+
+    <example kind="expressions" given='const one = Relation{ {n: 1} }; const both = Relation{ {n: 2}, {n: 1} };'>
+one = Relation{ {n: 1} }     -- true
+one &lt;= both                 -- true
+one &lt; both                  -- true
+both &lt; both                 -- false
+both >= Relation{ {n: 1}, {n: 2} }   -- true, in any order
     </example>
 
     <p><code>not</code>, <code>and</code>, <code>or</code>, <code>xor</code>, and

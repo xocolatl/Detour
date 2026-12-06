@@ -2502,12 +2502,64 @@ fn a_comparison_takes_two_operands_of_one_type() {
             "1 = \"x\""
         )]
     );
+    // Booleans are relations, so they compare as sets of tuples: `false` is below `true`.
+    assert_eq!(problems(&in_program("var a := true < false;")), []);
+}
+
+#[test]
+fn relations_compare_as_sets_of_tuples() {
+    let src = in_program(
+        r#"const a = Relation{ {n: 1} };
+           const b = Relation{ {n: 1}, {n: 2} };
+           const same = a = b;
+           const different = a <> b;
+           const subset = a <= b;
+           const proper = a < b;
+           const superset = b >= a;
+           const larger = b > a;"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for local in [
+        "same =",
+        "different =",
+        "subset =",
+        "proper =",
+        "superset =",
+        "larger =",
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some("Boolean"),
+            "{local}"
+        );
+    }
+
+    // They must have the same attributes, of the same types.
+    let src = in_program(
+        r#"const a = Relation{ {n: 1} };
+           const names = a <= Relation{ {m: 1} };
+           const types = Relation{ {n: "x"} } < a;
+           const scalar = a = 1;"#,
+    );
     assert_eq!(
-        problems(&in_program("var a := true < false;")),
-        [problem(
-            "`<` doesn't take `Boolean` and `Boolean`",
-            "true < false"
-        )]
+        problems(&src),
+        [
+            problem(
+                "`<=` compares relations with the same attributes, but these are \
+                 `Relation {n: Integer}` and `Relation {m: Integer}`",
+                "a <= Relation{ {m: 1} }"
+            ),
+            problem(
+                "`<` compares relations with the same attributes, but these are \
+                 `Relation {n: Text}` and `Relation {n: Integer}`",
+                "Relation{ {n: \"x\"} } < a"
+            ),
+            problem(
+                "`=` doesn't take `Relation {n: Integer}` and `Integer`",
+                "a = 1"
+            ),
+        ]
     );
 }
 

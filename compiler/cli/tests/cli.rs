@@ -544,6 +544,29 @@ program {var exit_code: Integer} [ exit_code := count{half}; ];
 }
 
 #[test]
+fn relations_compare_as_sets_of_tuples() {
+    let file = program(
+        "comparisons.detour",
+        r#"program {var exit_code: Integer} [
+    const a = Relation{ {n: 1}, {n: 2} };
+    const b = Relation{ {n: 2}, {n: 1} };
+    const c = Relation{ {n: 1}, {n: 2}, {n: 3} };
+    var bits := 0;
+    if a = b then [ bits := bits + 1; ];
+    if not (a <> b) then [ bits := bits + 2; ];
+    if a <= c and a <= b then [ bits := bits + 4; ];
+    if a < c and not (a < b) then [ bits := bits + 8; ];
+    if c >= a and c > a and not (c > c) then [ bits := bits + 16; ];
+    if false < true and false <= false and not (true < false) then [ bits := bits + 32; ];
+    exit_code := bits;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(63), "{}", stderr(&output));
+}
+
+#[test]
 fn aggregates_work_on_an_attribute_named_after_them() {
     // Each tuple's value counts, so Ann's and Cy's 4 legs are both in the sum. Sums and averages
     // of Approximates are exact, rounded once. With `image`, they summarize each tuple's group.

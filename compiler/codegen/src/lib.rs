@@ -2052,9 +2052,18 @@ impl<'c> Generator<'c> {
         };
 
         // Every other operator calls the function the checker resolved it to, with its operands
-        // as the parameters they go to, written from left to right.
+        // as the parameters they go to, written from left to right, but for a comparison of
+        // relations, which calls none.
         let Some(declaration) = self.checked.function(&operation.span()) else {
-            return internal("an operation that calls no function");
+            return match operation {
+                Expression::Binary {
+                    operator,
+                    left,
+                    right,
+                    ..
+                } => self.compared(scope, *operator, left, right),
+                _ => internal("an operation that calls no function"),
+            };
         };
         let arguments: Vec<(usize, String, &Expression)> = operands
             .into_iter()
@@ -2062,6 +2071,48 @@ impl<'c> Generator<'c> {
             .map(|(written, (role, operand))| (written, role.to_owned(), operand))
             .collect();
         self.invoke(scope, &declaration, &arguments)
+    }
+
+    /// `left operator right` for a comparison of relations with the same attributes, as a Rust
+    /// expression whose value is whether it holds. `=` and `<>` are Rust's equality of relations,
+    /// which have the same tuples whatever their layouts, and `<=`, `<`, `>=`, and `>` say
+    /// whether `left`'s tuples are among `right`'s, all or only some of them, or the other way
+    /// around. Booleans are held as Rust's, whose order is the same: `false`, which has no
+    /// tuples, is below `true`. The operands are evaluated from left to right.
+    fn compared(
+        &self,
+        scope: &Scope,
+        operator: BinaryOperator,
+        left: &Expression,
+        right: &Expression,
+    ) -> Result<String, InternalError> {
+        let Some(ty) = self.checked.expression_type(&left.span()) else {
+            return internal("a comparison of relations without a type");
+        };
+        let (left, right) = (
+            self.argument(scope, left, &ty)?,
+            self.argument(scope, right, &ty)?,
+        );
+        let function = match operator {
+            _ if ty == "Boolean" => None,
+            BinaryOperator::Equal | BinaryOperator::NotEqual => None,
+            BinaryOperator::LessOrEqual => Some("subset"),
+            BinaryOperator::Less => Some("proper_subset"),
+            BinaryOperator::GreaterOrEqual => Some("superset"),
+            BinaryOperator::Greater => Some("proper_superset"),
+            _ => return internal("a comparison of relations that isn't one"),
+        };
+        Ok(match function {
+            Some(function) => format!("::detour_runtime::{function}({left}, {right})"),
+            None => {
+                let rust = match operator {
+                    BinaryOperator::NotEqual => "!=",
+                    BinaryOperator::Equal => "==",
+                    _ => operator.symbol(),
+                };
+                format!("({left} {rust} {right})")
+            }
+        })
     }
 
     /// An operator applied to a list of operands, as a Rust expression whose value is its
@@ -3221,6 +3272,35 @@ mod program {
         contains(
             &rust,
             "let mut b: ::core::primitive::bool = (true && (!false));",
+        );
+    }
+
+    #[test]
+    fn comparisons_of_relations() {
+        // `=` and `<>` are Rust's equality of relations, and the order is the runtime's, but
+        // between Booleans, which are Rust's.
+        let rust = generated(
+            "program {} [
+                 const a = Relation{ {n: 1} };
+                 const b = Relation{ {n: 1}, {n: 2} };
+                 var same := a = b;
+                 var subset := a <= b;
+                 var larger := b > a;
+                 var order := false < true;
+             ];",
+        );
+        contains(&rust, "let mut same: ::core::primitive::bool = (&a == &b);");
+        contains(
+            &rust,
+            "let mut subset: ::core::primitive::bool = ::detour_runtime::subset(&a, &b);",
+        );
+        contains(
+            &rust,
+            "let mut larger: ::core::primitive::bool = ::detour_runtime::proper_superset(&b, &a);",
+        );
+        contains(
+            &rust,
+            "let mut order: ::core::primitive::bool = (false < true);",
         );
     }
 

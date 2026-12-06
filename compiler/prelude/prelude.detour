@@ -21,8 +21,9 @@ type Approximate;
 -- Each has an overload for every type its operator takes, and no value is converted to another
 -- type to fit one.
 
--- The comparisons `=`, `<>`, `<`, `<=`, `>`, and `>=`. Every type has equality, but Booleans
--- aren't ordered.
+-- The comparisons `=`, `<>`, `<`, `<=`, `>`, and `>=`. Every type has equality. Relations,
+-- Booleans among them, also compare as sets of tuples, `<=` saying that every tuple of one is in
+-- the other, which the language does itself, as it does `and` and `or`.
 function equal{left: Boolean, right: Boolean} -> Boolean;
 function equal{left: Integer, right: Integer} -> Boolean;
 function equal{left: Text, right: Text} -> Boolean;

@@ -114,8 +114,6 @@ function twice{people: Relation {name: Text, age: Integer}} -> Integer [
 ];
     </example>
 
-    <note>
-      <p>Comparing relations other than Booleans isn't specified yet.</p>
-    </note>
+    <p>Relations compare as sets of tuples (see <ref to="boolean-operations"/>).</p>
   </section>
 </chapter>

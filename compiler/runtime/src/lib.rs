@@ -523,6 +523,30 @@ pub fn is_empty(relation: &Relation) -> bool {
     relation.cardinality() == 0
 }
 
+/// `left <= right` between relations, which have the same attributes: whether every tuple of
+/// `left` is in `right`.
+pub fn subset(left: &Relation, right: &Relation) -> bool {
+    left.and_not(right)
+        .expect("a comparison that the checker accepted")
+        .cardinality()
+        == 0
+}
+
+/// `left < right`: whether every tuple of `left` is in `right`, which has others too.
+pub fn proper_subset(left: &Relation, right: &Relation) -> bool {
+    left.cardinality() < right.cardinality() && subset(left, right)
+}
+
+/// `left >= right`: whether every tuple of `right` is in `left`.
+pub fn superset(left: &Relation, right: &Relation) -> bool {
+    subset(right, left)
+}
+
+/// `left > right`: whether every tuple of `right` is in `left`, which has others too.
+pub fn proper_superset(left: &Relation, right: &Relation) -> bool {
+    proper_subset(right, left)
+}
+
 /// `count{relation}`: the number of tuples in `relation`.
 pub fn count(relation: &Relation) -> Integer {
     let cardinality =
