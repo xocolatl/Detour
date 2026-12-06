@@ -1,7 +1,7 @@
 use detour_algebra::{
-    Attribute, Error, Heading, Relation, Relconst, Type, Value, and, and_not, and_not_relconst,
-    and_relconst, compose, extend, group, not, or, remove, rename, rename_all, replace, tclose,
-    ungroup,
+    Attribute, Error, Heading, Integer, Relation, Relconst, Type, Value, and, and_not,
+    and_not_relconst, and_relconst, compose, extend, group, not, or, remove, rename, rename_all,
+    replace, tclose, ungroup,
 };
 
 /// `rel!({a: Integer, b: Text} [1, "x"] [2, "y"])` builds a relation in the given layout.
@@ -871,12 +871,76 @@ fn arithmetic_relconsts_restrict_when_every_attribute_is_supplied() {
 }
 
 #[test]
-fn a_result_that_doesnt_exist_is_no_match() {
-    // A sum too large for an Integer, and a division by zero, have no tuple in their relconsts.
+fn integers_of_any_size_are_one_type() {
+    // Integers too large for a machine word are held in another form, but are Integers like
+    // any other: they sort among the rest by number, and compare with them.
+    let past = Integer::from_digits("100000000000000000000").unwrap();
+    let values = [
+        Value::from(past.clone()),
+        Value::from(5),
+        Value::from(past.negate()),
+        Value::from(past.subtract(&past)),
+    ];
+    assert!(values.iter().all(|value| value.is_of(&Type::Integer)));
+    let r = Relation::new(
+        vec![Attribute::new("a", Type::Integer)],
+        values.iter().map(|value| vec![value.clone()]),
+    )
+    .unwrap();
+    let sorted: Vec<String> = r.tuples().iter().map(|t| t[0].to_string()).collect();
+    assert_eq!(
+        sorted,
+        ["-100000000000000000000", "0", "5", "100000000000000000000"]
+    );
+
+    // An Integer that fits in a machine word is held as one, however it was made.
+    assert_eq!(Value::from(past.subtract(&past)), Value::from(0));
+    // Only the big one is more than 5.
+    let pairs = r.and(&rel!({b: Integer} [5])).unwrap();
+    let more = and_relconst(&pairs, &Relconst::less("b", "a")).unwrap();
+    assert_eq!(more.cardinality(), 1);
+
+    // A sum of machine words that doesn't fit in one is the big Integer it is, and no other.
+    let max = Value::from(i64::MAX);
+    let next = Integer::from(i64::MAX).add(&1.into());
+    let sums = Relation::new(
+        ["a", "b", "c"]
+            .map(|name| Attribute::new(name, Type::Integer))
+            .to_vec(),
+        [
+            vec![max.clone(), Value::from(1), Value::from(next)],
+            vec![max, Value::from(1), Value::from(i64::MIN)],
+        ],
+    )
+    .unwrap();
+    let held = and_relconst(&sums, &Relconst::add("a", "b", "c")).unwrap();
+    assert_eq!(held.cardinality(), 1);
+    assert_eq!(held.tuples()[0][2].to_string(), "9223372036854775808");
+}
+
+#[test]
+fn a_division_by_zero_is_no_match() {
+    // Integers have no bound, so a sum always has a tuple in its relconst, even one past what
+    // a machine word holds; only a division by zero has none.
     let r = rel!({a: Integer, b: Integer} [9223372036854775807, 1] [1, 1] [1, 0]);
+    let past = Integer::from_digits("9223372036854775808").unwrap();
+    let layout = || {
+        ["a", "b", "c"]
+            .map(|name| Attribute::new(name, Type::Integer))
+            .to_vec()
+    };
+    let sums = Relation::new(
+        layout(),
+        [
+            vec![Value::from(1), Value::from(0), Value::from(1)],
+            vec![Value::from(1), Value::from(1), Value::from(2)],
+            vec![Value::from(i64::MAX), Value::from(1), Value::from(past)],
+        ],
+    )
+    .unwrap();
     assert_eq!(
         and_relconst(&r, &Relconst::add("a", "b", "c")).unwrap(),
-        rel!({a: Integer, b: Integer, c: Integer} [1, 0, 1] [1, 1, 2])
+        sums
     );
     assert_eq!(
         and_relconst(&r, &Relconst::divide("a", "b", "c")).unwrap(),

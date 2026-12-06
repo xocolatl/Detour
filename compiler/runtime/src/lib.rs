@@ -3,7 +3,8 @@
 //! The compiler turns a program into Rust that calls into this crate: for the operators the
 //! prelude declares without a body, and to start the program, handing it what the prelude's
 //! `program` declaration says the runtime supplies (see [`run`]). The values a program works
-//! with are the relational engine's own (see [`Text`], [`Approximate`], and [`Relation`]), so
+//! with are the relational engine's own (see [`Integer`], [`Text`], [`Approximate`], and
+//! [`Relation`]), so
 //! they move between a program and its relations without being converted.
 //!
 //! A parameter the prelude declares as `const` is taken by reference, since the operator never
@@ -17,7 +18,7 @@ use std::process::{self, ExitCode};
 
 use detour_algebra::{Attribute, Undefined, operators};
 
-pub use detour_algebra::{Approximate, Heading, Relation, Text, Type, Value};
+pub use detour_algebra::{Approximate, Heading, Integer, Relation, Text, Type, Value};
 
 /// What the runtime supplies to a program: one field for each attribute of the heading of the
 /// prelude's `program` declaration. A program's own `program` takes whichever of them it asks
@@ -25,14 +26,16 @@ pub use detour_algebra::{Approximate, Heading, Relation, Text, Type, Value};
 #[derive(Debug)]
 pub struct Supplied {
     /// `var exit_code: Integer`: the status the process ends with.
-    pub exit_code: i64,
+    pub exit_code: Integer,
 }
 
 /// Runs a program, given its `program` declaration as a function of what the runtime supplies,
 /// and returns the status the process should end with. The generated `main` function of every
 /// program is just a call to this.
 pub fn run(program: impl FnOnce(&mut Supplied)) -> ExitCode {
-    let mut supplied = Supplied { exit_code: 0 };
+    let mut supplied = Supplied {
+        exit_code: Integer::from(0),
+    };
     program(&mut supplied);
 
     // Everything written so far must reach its destination before the program ends, and a
@@ -41,12 +44,12 @@ pub fn run(program: impl FnOnce(&mut Supplied)) -> ExitCode {
         fail(&format!("couldn't write to standard output: {error}"));
     }
 
-    // A process's exit status is a single byte. Integer is far wider, so a program can set an
-    // exit code that can't be one; until it can be given a type of its own, that is an error
-    // when the program ends.
-    match u8::try_from(supplied.exit_code) {
-        Ok(status) => ExitCode::from(status),
-        Err(_) => fail(&format!(
+    // A process's exit status is a single byte. An Integer can be any whole number, so a
+    // program can set an exit code that can't be one; until it can be given a type of its own,
+    // that is an error when the program ends.
+    match supplied.exit_code.to_i64().map(u8::try_from) {
+        Some(Ok(status)) => ExitCode::from(status),
+        _ => fail(&format!(
             "`exit_code` must be from 0 to 255, but is {}",
             supplied.exit_code
         )),
@@ -66,42 +69,53 @@ pub fn writeln(line: &Text) {
 }
 
 // The operators on Integer and Text, which the engine defines (see `detour_algebra::operators`).
-// An operation that has no result, such as a sum too large for an Integer or a division by
-// zero, is an error here, where a value is needed, and halts the program.
+// An Integer can be any whole number, so the only operation here that can have no result is a
+// division by zero, which is an error where a value is needed, and halts the program.
+
+/// An Integer literal too large for an `i64`, from its digits, which the checker has read.
+pub fn integer(digits: &str) -> Integer {
+    Integer::from_digits(digits).expect("an Integer literal's digits")
+}
+
+/// Integer unary `+`, which is its operand.
+#[inline]
+pub fn identity(operand: &Integer) -> Integer {
+    operand.clone()
+}
 
 /// Integer `+`.
 #[inline]
-pub fn add(left: i64, right: i64) -> i64 {
-    defined(operators::add(left, right), "an Integer")
+pub fn add(left: &Integer, right: &Integer) -> Integer {
+    operators::add(left, right)
 }
 
 /// Integer `-`, with two operands.
 #[inline]
-pub fn subtract(left: i64, right: i64) -> i64 {
-    defined(operators::subtract(left, right), "an Integer")
+pub fn subtract(left: &Integer, right: &Integer) -> Integer {
+    operators::subtract(left, right)
 }
 
 /// Integer `-`, with one operand.
 #[inline]
-pub fn negate(operand: i64) -> i64 {
-    defined(operators::negate(operand), "an Integer")
+pub fn negate(operand: &Integer) -> Integer {
+    operators::negate(operand)
 }
 
 /// Integer `*`.
 #[inline]
-pub fn multiply(left: i64, right: i64) -> i64 {
-    defined(operators::multiply(left, right), "an Integer")
+pub fn multiply(left: &Integer, right: &Integer) -> Integer {
+    operators::multiply(left, right)
 }
 
 /// Integer `div`.
 #[inline]
-pub fn divide(left: i64, right: i64) -> i64 {
+pub fn divide(left: &Integer, right: &Integer) -> Integer {
     defined(operators::divide(left, right), "an Integer")
 }
 
 /// Integer `mod`.
 #[inline]
-pub fn modulo(left: i64, right: i64) -> i64 {
+pub fn modulo(left: &Integer, right: &Integer) -> Integer {
     defined(operators::modulo(left, right), "an Integer")
 }
 
@@ -321,13 +335,14 @@ fn attributes(heading: &[(&str, Type)]) -> Vec<Attribute> {
 /// The values of a tuple's attributes, of each type, as the values that `extend` and `replace`
 /// compute read them. The checker makes sure each attribute is read as its own type.
 pub mod attribute {
-    use detour_algebra::{Approximate, Relation, Text, Value};
+    use detour_algebra::{Approximate, Integer, Relation, Text, Value};
 
-    pub fn integer(value: &Value) -> &i64 {
-        match value {
-            Value::Integer(integer) => integer,
-            other => unreachable!("{other} read as an Integer"),
-        }
+    /// An Integer, which a value holds in one of two forms (see [`Value`]), so it is given
+    /// here as one Integer, of its own.
+    pub fn integer(value: &Value) -> Integer {
+        value
+            .integer()
+            .unwrap_or_else(|| unreachable!("{value} read as an Integer"))
     }
 
     pub fn text(value: &Value) -> &Text {
@@ -365,9 +380,16 @@ pub fn as_boolean(relation: &Relation) -> bool {
     relation.cardinality() > 0
 }
 
+/// Whether `relation` has no tuples.
+pub fn is_empty(relation: &Relation) -> bool {
+    relation.cardinality() == 0
+}
+
 /// `count{relation}`: the number of tuples in `relation`.
-pub fn count(relation: &Relation) -> i64 {
-    relation.cardinality() as i64
+pub fn count(relation: &Relation) -> Integer {
+    let cardinality =
+        i64::try_from(relation.cardinality()).expect("a relation that fits in memory");
+    Integer::from(cardinality)
 }
 
 /// The operators on Approximates, which the engine defines as PostgreSQL does for `double

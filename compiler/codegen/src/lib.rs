@@ -9,7 +9,7 @@
 //! procedure, and the `program` declaration. The Rust `main` hands the `program` function to the
 //! runtime, together with how to pass it what its heading asks for from what the runtime
 //! supplies (see [`SUPPLIED`]). The runtime and the standard library are always named by
-//! absolute paths, such as `::detour_runtime::Text` and `::core::primitive::i64`, so no Detour
+//! absolute paths, such as `::detour_runtime::Text` and `::core::primitive::bool`, so no Detour
 //! name can hide them.
 //!
 //! Names. A function or procedure keeps its Detour name, unless the program has several of that
@@ -21,8 +21,10 @@
 //! becomes a raw identifier, such as `r#type`, except for the keywords that can't be raw
 //! (`self`, `Self`, `super`, `crate`), which go into the `__` namespace too.
 //!
-//! Parameters. A `const` parameter is passed by value if its type is cheap to copy, `Integer`
-//! and `Boolean`, and by reference otherwise, which is how the runtime takes them as well. A
+//! Parameters. A `const` parameter is passed by value if its type is cheap to copy, `Boolean`
+//! and `Approximate`, and by reference otherwise, which is how the runtime takes them as well.
+//! An Integer can be of any size, so it isn't cheap to copy in general, though most fit in a
+//! machine word, as the runtime holds them where they do. A
 //! `var` parameter is passed as a mutable reference. An `out` parameter becomes a return value,
 //! several of them a tuple, in the order the heading declares them; inside the routine it
 //! starts as an uninitialized local, and the statement that gives it a value assigns to it.
@@ -38,10 +40,11 @@
 //!
 //! Operations. An operator calls the function the checker resolved it to (see
 //! `detour_check::Checked::function`), a built-in written as [`BUILTINS`] says. Arithmetic and
-//! concatenation are runtime functions, which take Integers by value and Texts by reference, as
-//! `const` parameters are passed, and return their results. A comparison is Rust's comparison of
-//! the two operands, held the same way, and a unary `+` is its operand. A unary `-` applied to
-//! an integer literal is a negative literal, which is how the smallest Integer is written. The
+//! concatenation are runtime functions, which take Integers and Texts by reference and
+//! Approximates by value, as `const` parameters are passed, and return their results. A
+//! comparison is Rust's comparison of the two operands, held the same way, and a unary `+` on an
+//! Approximate is its operand. A unary `-` applied to an integer literal that fits in a machine
+//! word is a negative literal, which saves negating it when the program runs. The
 //! language's own operators call no function: `and`, `or`, and `not` are Rust's `&&`, `||`, and
 //! `!`, which evaluate the right operand only when the left doesn't decide, and `a implies b` is
 //! `!a || b`, which does the same.
@@ -117,7 +120,10 @@ const BUILTINS: &[(&str, Builtin)] = {
             "greater_or_equal{left: Approximate, right: Approximate}",
             Infix(">="),
         ),
-        ("identity{operand: Integer}", Operand),
+        (
+            "identity{operand: Integer}",
+            Function("::detour_runtime::identity"),
+        ),
         ("identity{operand: Approximate}", Operand),
         (
             "negate{operand: Integer}",
@@ -1136,7 +1142,7 @@ impl<'c> Generator<'c> {
         };
 
         Ok(format!(
-            "{{ let __left = {left}; if ::detour_runtime::count(&__left) == 0 {{ {} }} else {{ \
+            "{{ let __left = {left}; if ::detour_runtime::is_empty(&__left) {{ {} }} else {{ \
              ::detour_runtime::join(&[&__left, {}]) }} }}",
             empty_relation(&ty)?,
             self.relation_operand(scope, right)?
@@ -1197,16 +1203,18 @@ impl<'c> Generator<'c> {
         let mut row: Scope = scope.clone();
         let mut bindings = Vec::new();
         for (i, (name, ty)) in reads.iter().enumerate() {
-            let read = match ty.as_str() {
-                "Integer" => "integer",
-                "Text" => "text",
-                "Boolean" => "boolean",
-                "Approximate" => "approximate",
-                _ => "relation",
+            // Each reader gives a reference to the value, but an Integer, which it gives as one
+            // of its own; a `const` parameter holds a value cheap to copy, and a reference to
+            // any other.
+            let (read, held) = match ty.as_str() {
+                "Integer" => ("integer", "&"),
+                "Text" => ("text", ""),
+                "Boolean" => ("boolean", "*"),
+                "Approximate" => ("approximate", "*"),
+                _ => ("relation", ""),
             };
-            let deref = if is_copy(ty) { "*" } else { "" };
             bindings.push(format!(
-                "let {} = {deref}::detour_runtime::attribute::{read}(&__tuple[__at[{i}]]);",
+                "let {} = {held}::detour_runtime::attribute::{read}(&__tuple[__at[{i}]]);",
                 identifier(name)
             ));
             row.insert(name.as_str(), (Held::Shared, ty.clone()));
@@ -1262,20 +1270,15 @@ impl<'c> Generator<'c> {
         }
 
         let operands: Vec<(&str, &Expression)> = match operation {
-            // A negative integer literal, which is how the smallest Integer is written, since
-            // its digits alone are too large for one.
+            // A negative integer literal that fits in a machine word, which needn't be negated
+            // when the program runs.
             Expression::Unary {
                 operator: UnaryOperator::Minus,
                 operand,
                 ..
-            } if matches!(**operand, Expression::Integer { .. }) => {
-                let Expression::Integer { digits, .. } = &**operand else {
-                    unreachable!("matched as an integer literal");
-                };
-                return match format!("-{digits}").parse::<i64>() {
-                    Ok(value) => Ok(format!("{value}_i64")),
-                    Err(_) => internal(format!("`-{digits}` doesn't fit in an Integer")),
-                };
+            } if negative_literal(operand).is_some() => {
+                let value = negative_literal(operand).expect("a negative literal");
+                return Ok(format!("::detour_runtime::Integer::from({value}_i64)"));
             }
 
             // The language's own operators.
@@ -1682,14 +1685,25 @@ fn lends(value: &Expression, variables: &[&str]) -> bool {
     }
 }
 
+/// The value of `-operand`, where `operand` is an integer literal whose negation fits in a
+/// machine word.
+fn negative_literal(operand: &Expression) -> Option<i64> {
+    match operand {
+        Expression::Integer { digits, .. } => format!("-{digits}").parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
 /// A literal as a Rust value.
 fn literal(literal: &Expression) -> Result<String, InternalError> {
     match literal {
         Expression::Text { value, .. } => Ok(format!("::detour_runtime::Text::literal({value:?})")),
-        Expression::Integer { digits, .. } => match digits.parse::<i64>() {
-            Ok(value) => Ok(format!("{value}_i64")),
-            Err(_) => internal(format!("`{digits}` doesn't fit in an Integer")),
-        },
+        // An Integer that fits in a machine word is made from one, and a larger one from its
+        // digits, which the checker has read.
+        Expression::Integer { digits, .. } => Ok(match digits.parse::<i64>() {
+            Ok(value) => format!("::detour_runtime::Integer::from({value}_i64)"),
+            Err(_) => format!("::detour_runtime::integer({digits:?})"),
+        }),
         Expression::Approximate { digits, .. } => match digits.parse::<f64>() {
             // Written as Rust reads it back: the shortest digits that give the same number.
             Ok(value) if value.is_finite() => Ok(format!(
@@ -1719,7 +1733,7 @@ fn rust_type(name: &str) -> Result<String, InternalError> {
     }
     match name {
         "Boolean" => Ok("::core::primitive::bool".to_owned()),
-        "Integer" => Ok("::core::primitive::i64".to_owned()),
+        "Integer" => Ok("::detour_runtime::Integer".to_owned()),
         "Text" => Ok("::detour_runtime::Text".to_owned()),
         "Approximate" => Ok("::detour_runtime::Approximate".to_owned()),
         _ => internal(format!("no Rust type for `{name}`")),
@@ -1787,7 +1801,7 @@ fn empty_relation(ty: &str) -> Result<String, InternalError> {
 }
 
 fn is_copy(name: &str) -> bool {
-    matches!(name, "Boolean" | "Integer" | "Approximate")
+    matches!(name, "Boolean" | "Approximate")
 }
 
 /// A Detour name as a Rust identifier.
@@ -1806,6 +1820,15 @@ mod tests {
     use detour_check::{PRELUDE, check};
 
     use super::*;
+
+    /// Asserts that `rust` contains `needle`, showing both where it doesn't.
+    #[track_caller]
+    fn contains(rust: &str, needle: &str) {
+        assert!(
+            rust.contains(needle),
+            "the generated Rust doesn't contain\n{needle}\n\nIt is:\n{rust}"
+        );
+    }
 
     fn generated(src: &str) -> String {
         let checked = check(src);
@@ -1845,13 +1868,15 @@ mod program {
             "program {var exit_code: Integer} [ call keep{var exit_code}; ];
              procedure keep{var code: Integer} [ ];",
         );
-        assert!(rust.contains(
-            "::detour_runtime::run(|supplied| program::__program(&mut supplied.exit_code))"
-        ));
-        assert!(rust.contains(
-            "fn __program(exit_code: &mut ::core::primitive::i64) {\n        \
-             self::keep(&mut *exit_code);"
-        ));
+        contains(
+            &rust,
+            "::detour_runtime::run(|supplied| program::__program(&mut supplied.exit_code))",
+        );
+        contains(
+            &rust,
+            "fn __program(exit_code: &mut ::detour_runtime::Integer) {\n        \
+             self::keep(&mut *exit_code);",
+        );
     }
 
     #[test]
@@ -1885,16 +1910,20 @@ mod program {
                    t := v;
                ];"#,
         );
-        assert!(rust.contains("*exit_code = 3_i64;"));
-        assert!(rust.contains(
-            "        *m = n;\n        \
-             *m = *m;\n        \
+        contains(
+            &rust,
+            "*exit_code = ::detour_runtime::Integer::from(3_i64);",
+        );
+        contains(
+            &rust,
+            "        *m = n.clone();\n        \
+             *m = m.clone();\n        \
              t = ::detour_runtime::Text::literal(\"x\");\n        \
              t = line.clone();\n        \
              *v = t;\n        \
              t = v.clone();\n        \
-             t\n"
-        ));
+             t\n",
+        );
     }
 
     #[test]
@@ -1911,17 +1940,19 @@ mod program {
                    call writeln{a};
                ];"#,
         );
-        assert!(rust.contains(
+        contains(
+            &rust,
             "fn __program() {\n        \
              let mut a: ::detour_runtime::Text;\n        \
              let mut b: ::detour_runtime::Text = ::detour_runtime::Text::literal(\"x\");\n        \
              let mut c: ::detour_runtime::Text = b;\n        \
              ::detour_runtime::writeln(&c);\n        \
              a = c;\n        \
-             let mut n: ::core::primitive::i64 = 1_i64;\n        \
-             let mut m: ::core::primitive::i64 = n;\n        \
-             ::detour_runtime::writeln(&a);\n    }"
-        ));
+             let mut n: ::detour_runtime::Integer = \
+             ::detour_runtime::Integer::from(1_i64);\n        \
+             let mut m: ::detour_runtime::Integer = n;\n        \
+             ::detour_runtime::writeln(&a);\n    }",
+        );
     }
 
     #[test]
@@ -1935,24 +1966,31 @@ mod program {
                    exit_code := -b;
                ];"#,
         );
-        assert!(rust.contains(
-            "let mut a: ::core::primitive::i64 = ::detour_runtime::add(1_i64, \
-             ::detour_runtime::multiply(2_i64, 3_i64));"
-        ));
-        assert!(rust.contains(
-            "let mut b: ::core::primitive::i64 = ::detour_runtime::modulo(\
-             ::detour_runtime::divide(::detour_runtime::negate(a), 2_i64), \
-             ::detour_runtime::subtract(a, -9223372036854775808_i64));"
-        ));
-        assert!(rust.contains(
+        contains(
+            &rust,
+            "let mut a: ::detour_runtime::Integer = ::detour_runtime::add(\
+             &::detour_runtime::Integer::from(1_i64), &::detour_runtime::multiply(\
+             &::detour_runtime::Integer::from(2_i64), &::detour_runtime::Integer::from(3_i64)));",
+        );
+        contains(
+            &rust,
+            "let mut b: ::detour_runtime::Integer = ::detour_runtime::modulo(\
+             &::detour_runtime::divide(&::detour_runtime::negate(&a), \
+             &::detour_runtime::identity(&::detour_runtime::Integer::from(2_i64))), \
+             &::detour_runtime::subtract(&a, \
+             &::detour_runtime::Integer::from(-9223372036854775808_i64)));",
+        );
+        contains(
+            &rust,
             "let mut t: ::detour_runtime::Text = ::detour_runtime::concatenate(\
-             &::detour_runtime::Text::literal(\"x\"), &::detour_runtime::Text::literal(\"y\"));"
-        ));
-        assert!(rust.contains(
+             &::detour_runtime::Text::literal(\"x\"), &::detour_runtime::Text::literal(\"y\"));",
+        );
+        contains(
+            &rust,
             "::detour_runtime::writeln(&::detour_runtime::concatenate(&t, \
-             &::detour_runtime::Text::literal(\"z\")));"
-        ));
-        assert!(rust.contains("*exit_code = ::detour_runtime::negate(b);"));
+             &::detour_runtime::Text::literal(\"z\")));",
+        );
+        contains(&rust, "*exit_code = ::detour_runtime::negate(&b);");
     }
 
     #[test]
@@ -1966,12 +2004,18 @@ mod program {
                    const d = c implies n = 2;
                ];"#,
         );
-        assert!(rust.contains("let d: ::core::primitive::bool = (!c || (n == 2_i64));"));
-        assert!(rust.contains(
-            "let mut b: ::core::primitive::bool = (((n < 3_i64) && \
-             (!(&t == &::detour_runtime::Text::literal(\"b\")))) || false);"
-        ));
-        assert!(rust.contains("let c: ::core::primitive::bool = (b != true);"));
+        contains(
+            &rust,
+            "let d: ::core::primitive::bool = (!c || \
+             (&n == &::detour_runtime::Integer::from(2_i64)));",
+        );
+        contains(
+            &rust,
+            "let mut b: ::core::primitive::bool = \
+             (((&n < &::detour_runtime::Integer::from(3_i64)) && \
+             (!(&t == &::detour_runtime::Text::literal(\"b\")))) || false);",
+        );
+        contains(&rust, "let c: ::core::primitive::bool = (b != true);");
     }
 
     #[test]
@@ -1984,19 +2028,27 @@ mod program {
                    call writeln{if exit_code = 1 then u else if true then u || "!" else "c"};
                ];"#,
         );
-        assert!(rust.contains(
-            "*exit_code = (if (&t == &::detour_runtime::Text::literal(\"a\")) { 1_i64 } else { 2_i64 });"
-        ));
-        assert!(rust.contains(
-            "let mut u: ::detour_runtime::Text = (if (*exit_code > 1_i64) { t } else { \
-             ::detour_runtime::Text::literal(\"b\") });"
-        ));
-        assert!(rust.contains(
+        contains(
+            &rust,
+            "*exit_code = (if (&t == &::detour_runtime::Text::literal(\"a\")) { \
+             ::detour_runtime::Integer::from(1_i64) } else { \
+             ::detour_runtime::Integer::from(2_i64) });",
+        );
+        contains(
+            &rust,
+            "let mut u: ::detour_runtime::Text = \
+             (if (&*exit_code > &::detour_runtime::Integer::from(1_i64)) \
+             { t } else { \
+             ::detour_runtime::Text::literal(\"b\") });",
+        );
+        contains(
+            &rust,
             "        let mut __t0;\n        let mut __t1;\n        ::detour_runtime::writeln(\
-             (if (*exit_code == 1_i64) { &u } else { (if true { __t0 = \
+             (if (&*exit_code == &::detour_runtime::Integer::from(1_i64)) { &u } else { \
+             (if true { __t0 = \
              ::detour_runtime::concatenate(&u, &::detour_runtime::Text::literal(\"!\")); &__t0 } \
-             else { __t1 = ::detour_runtime::Text::literal(\"c\"); &__t1 }) }));"
-        ));
+             else { __t1 = ::detour_runtime::Text::literal(\"c\"); &__t1 }) }));",
+        );
     }
 
     #[test]
@@ -2016,10 +2068,10 @@ mod program {
                    call writeln{t};
                ];"#,
         );
-        assert!(rust.contains(
-            "        if (*exit_code == 0_i64) {
+        contains(&rust,
+            "        if (&*exit_code == &::detour_runtime::Integer::from(0_i64)) {
             t = ::detour_runtime::Text::literal(\"zero\");
-        } else if (*exit_code < 0_i64) {
+        } else if (&*exit_code < &::detour_runtime::Integer::from(0_i64)) {
             let mut negative: ::detour_runtime::Text = ::detour_runtime::Text::literal(\"negative\");
             t = negative;
         } else {
@@ -2028,7 +2080,7 @@ mod program {
             }
         }
         ::detour_runtime::writeln(&t);"
-        ));
+        );
     }
 
     #[test]
@@ -2045,10 +2097,12 @@ mod program {
                    ];
                ];"#,
         );
-        assert!(rust.contains(
-            "        '__loop0: while (*exit_code < 3_i64) {
-            *exit_code = ::detour_runtime::add(*exit_code, 1_i64);
-            if (*exit_code == 2_i64) {
+        contains(
+            &rust,
+            "        '__loop0: while (&*exit_code < &::detour_runtime::Integer::from(3_i64)) {
+            *exit_code = ::detour_runtime::add(&*exit_code, \
+                &::detour_runtime::Integer::from(1_i64));
+            if (&*exit_code == &::detour_runtime::Integer::from(2_i64)) {
                 continue '__loop0;
             }
             '__loop1: loop {
@@ -2062,8 +2116,8 @@ mod program {
                     break '__loop1;
                 }
             }
-        }"
-        ));
+        }",
+        );
     }
 
     #[test]
@@ -2072,16 +2126,22 @@ mod program {
         let rust = generated(
             "procedure p{a: Integer, b: Text} []; program {} [ call p{a: 1, b: \"x\"}; ];",
         );
-        assert!(rust.contains("self::p(1_i64, &::detour_runtime::Text::literal(\"x\"));"));
+        contains(
+            &rust,
+            "self::p(&::detour_runtime::Integer::from(1_i64), \
+             &::detour_runtime::Text::literal(\"x\"));",
+        );
 
         // Written in another order, so evaluated first, in that order.
         let rust = generated(
             "procedure p{a: Integer, b: Text} []; program {} [ call p{b: \"x\", a: 1}; ];",
         );
-        assert!(rust.contains(
+        contains(
+            &rust,
             "{ let __argument0 = &::detour_runtime::Text::literal(\"x\"); \
-             let __argument1 = 1_i64; self::p(__argument1, __argument0); }"
-        ));
+             let __argument1 = &::detour_runtime::Integer::from(1_i64); \
+             self::p(__argument1, __argument0); }",
+        );
     }
 
     #[test]
@@ -2089,20 +2149,23 @@ mod program {
         let rust = generated(
             "program {} [ var a := 1.50e3; var b := -a / 3e0 * +a; var c := a < 2e-1 - b; ];",
         );
-        assert!(rust.contains(
+        contains(
+            &rust,
             "let mut a: ::detour_runtime::Approximate = \
-             ::detour_runtime::Approximate::literal(1.5e3_f64);"
-        ));
-        assert!(rust.contains(
+             ::detour_runtime::Approximate::literal(1.5e3_f64);",
+        );
+        contains(
+            &rust,
             "::detour_runtime::approximate::multiply(\
              ::detour_runtime::approximate::divide(\
              ::detour_runtime::approximate::negate(a), \
-             ::detour_runtime::Approximate::literal(3e0_f64)), a)"
-        ));
-        assert!(rust.contains(
+             ::detour_runtime::Approximate::literal(3e0_f64)), a)",
+        );
+        contains(
+            &rust,
             "(a < ::detour_runtime::approximate::subtract(\
-             ::detour_runtime::Approximate::literal(2e-1_f64), b))"
-        ));
+             ::detour_runtime::Approximate::literal(2e-1_f64), b))",
+        );
     }
 
     #[test]
@@ -2118,15 +2181,16 @@ mod program {
                    ] while false;
                ];"#,
         );
-        assert!(rust.contains(
-            "                    if (*exit_code == 1_i64) {
+        contains(
+            &rust,
+            "                    if (&*exit_code == &::detour_runtime::Integer::from(1_i64)) {
                         break '__body0;
                     }
-                    if (*exit_code == 2_i64) {
+                    if (&*exit_code == &::detour_runtime::Integer::from(2_i64)) {
                         break '__loop0;
                     }
-                    continue '__loop1;"
-        ));
+                    continue '__loop1;",
+        );
     }
 
     #[test]
@@ -2139,11 +2203,12 @@ mod program {
                    call writeln{b};
                ];"#,
         );
-        assert!(rust.contains(
+        contains(
+            &rust,
             "let a: ::detour_runtime::Text = ::detour_runtime::Text::literal(\"x\");\n        \
-             let n: ::core::primitive::i64 = 1_i64;\n        \
-             let mut b: ::detour_runtime::Text = a;\n"
-        ));
+             let n: ::detour_runtime::Integer = ::detour_runtime::Integer::from(1_i64);\n        \
+             let mut b: ::detour_runtime::Text = a;\n",
+        );
     }
 
     #[test]
@@ -2156,7 +2221,7 @@ mod program {
                    call writeln{c};
                ];"#,
         );
-        assert!(rust.contains("let mut c: ::detour_runtime::Text = b.clone();"));
+        contains(&rust, "let mut c: ::detour_runtime::Text = b.clone();");
     }
 
     #[test]
@@ -2168,10 +2233,10 @@ mod program {
              procedure show{n: Integer} [ ];
              procedure show{t: Text} [ ];",
         );
-        assert!(rust.contains("fn r#type()"));
-        assert!(rust.contains("fn __self()"));
-        assert!(rust.contains("fn __show_1(n: ::core::primitive::i64)"));
-        assert!(rust.contains("fn __show_2(t: &::detour_runtime::Text)"));
+        contains(&rust, "fn r#type()");
+        contains(&rust, "fn __self()");
+        contains(&rust, "fn __show_1(n: &::detour_runtime::Integer)");
+        contains(&rust, "fn __show_2(t: &::detour_runtime::Text)");
     }
 
     #[test]
@@ -2186,33 +2251,40 @@ mod program {
              ];
              function twice{n: Integer} -> Integer [ n * 2 ];",
         );
-        assert!(rust.contains(
-            "fn shout(line: &::detour_runtime::Text, times: ::core::primitive::i64) -> \
-             ::detour_runtime::Text {"
-        ));
-        assert!(rust.contains(
-            "(if (times > 1_i64) { self::shout(&loud, \
-             ::detour_runtime::subtract(times, 1_i64)) } else { loud })\n    }"
-        ));
-        assert!(rust.contains(
+        contains(
+            &rust,
+            "fn shout(line: &::detour_runtime::Text, times: &::detour_runtime::Integer) -> \
+             ::detour_runtime::Text {",
+        );
+        contains(
+            &rust,
+            "(if (times > &::detour_runtime::Integer::from(1_i64)) { self::shout(&loud, \
+             &::detour_runtime::subtract(times, &::detour_runtime::Integer::from(1_i64))) } \
+             else { loud })\n    }",
+        );
+        contains(
+            &rust,
             "::detour_runtime::writeln(&self::shout(&::detour_runtime::Text::literal(\"hi\"), \
-             2_i64));"
-        ));
-        assert!(rust.contains(
-            "fn twice(n: ::core::primitive::i64) -> ::core::primitive::i64 {\n        \
-             ::detour_runtime::multiply(n, 2_i64)\n    }"
-        ));
+             &::detour_runtime::Integer::from(2_i64)));",
+        );
+        contains(
+            &rust,
+            "fn twice(n: &::detour_runtime::Integer) -> ::detour_runtime::Integer {\n        \
+             ::detour_runtime::multiply(n, &::detour_runtime::Integer::from(2_i64))\n    }",
+        );
 
         // Written out of the heading's order, the arguments are evaluated first.
         let rust = generated(
             "program {} [ var t := pair{b: \"x\", a: 1} || \"y\"; ];
              function pair{a: Integer, b: Text} -> Text [ b ];",
         );
-        assert!(rust.contains(
+        contains(
+            &rust,
             "let mut t: ::detour_runtime::Text = ::detour_runtime::concatenate(&{ let __argument0 = &::detour_runtime::Text::literal(\"x\"); \
-             let __argument1 = 1_i64; self::pair(__argument1, __argument0) }, \
-             &::detour_runtime::Text::literal(\"y\"));"
-        ));
+             let __argument1 = &::detour_runtime::Integer::from(1_i64); \
+             self::pair(__argument1, __argument0) }, \
+             &::detour_runtime::Text::literal(\"y\"));",
+        );
     }
 
     #[test]
@@ -2226,32 +2298,39 @@ mod program {
                  var n := count{r} + count{Relation {} {}};
              ];",
         );
-        assert!(rust.contains(
+        contains(
+            &rust,
             "let mut r: ::detour_runtime::Relation = ::detour_runtime::relation(\
              &[(\"a\", ::detour_runtime::Type::Integer), (\"b\", ::detour_runtime::Type::Text)], \
              ::std::vec![{ let __value0 = ::detour_runtime::Text::literal(\"x\"); \
-             let __value1 = 1_i64; ::std::vec![::detour_runtime::Value::from(__value1), \
-             ::detour_runtime::Value::from(__value0)] }]);"
-        ));
-        assert!(rust.contains(
-            "::detour_runtime::add(::detour_runtime::count(&r), \
-             ::detour_runtime::count(&::detour_runtime::as_relation(false)))"
-        ));
+             let __value1 = ::detour_runtime::Integer::from(1_i64); \
+             ::std::vec![::detour_runtime::Value::from(__value1), \
+             ::detour_runtime::Value::from(__value0)] }]);",
+        );
+        contains(
+            &rust,
+            "::detour_runtime::add(&::detour_runtime::count(&r), \
+             &::detour_runtime::count(&::detour_runtime::as_relation(false)))",
+        );
 
         // An attribute whose values are relations has a relation type, built from its heading.
         let rust = generated(
             "program {} [ const pets = Relation{ {pet: \"cat\"} }; \
              const owners = Relation{ {name: \"Ann\", pets} }; ];",
         );
-        assert!(rust.contains(
+        contains(
+            &rust,
             "(\"pets\", ::detour_runtime::Type::Relation(::detour_runtime::heading(\
-             &[(\"pet\", ::detour_runtime::Type::Text)])))"
-        ));
-        assert!(rust.contains("::detour_runtime::Value::from(pets.clone())"));
+             &[(\"pet\", ::detour_runtime::Type::Text)])))",
+        );
+        contains(&rust, "::detour_runtime::Value::from(pets.clone())");
 
         // The relations with no attributes are Booleans, held as Booleans are.
         let rust = generated("program {} [ var b := Relation{ {} } and not Relation {} {}; ];");
-        assert!(rust.contains("let mut b: ::core::primitive::bool = (true && (!false));"));
+        contains(
+            &rust,
+            "let mut b: ::core::primitive::bool = (true && (!false));",
+        );
     }
 
     #[test]
@@ -2262,20 +2341,23 @@ mod program {
              procedure keep{var v: Text} [ call writeln{v}; call keep{var v}; ];
              procedure give{out y: Text} [ call give{out y}; call writeln{y}; ];",
         );
-        assert!(rust.contains(
-            "fn say(line: &::detour_runtime::Text, times: ::core::primitive::i64) {\n        \
-             ::detour_runtime::writeln(line);"
-        ));
-        assert!(rust.contains(
+        contains(
+            &rust,
+            "fn say(line: &::detour_runtime::Text, times: &::detour_runtime::Integer) {\n        \
+             ::detour_runtime::writeln(line);",
+        );
+        contains(
+            &rust,
             "fn keep(v: &mut ::detour_runtime::Text) {\n        \
-             ::detour_runtime::writeln(&*v);\n        self::keep(&mut *v);"
-        ));
-        assert!(rust.contains(
+             ::detour_runtime::writeln(&*v);\n        self::keep(&mut *v);",
+        );
+        contains(
+            &rust,
             "fn give() -> ::detour_runtime::Text {\n        \
              let mut y: ::detour_runtime::Text;\n        \
              y = self::give();\n        \
              ::detour_runtime::writeln(&y);\n        \
-             y\n    }"
-        ));
+             y\n    }",
+        );
     }
 }

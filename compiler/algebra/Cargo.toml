@@ -6,6 +6,8 @@ description = "Relation values and the operators of Algebra A for the Detour eng
 publish = false
 
 [dependencies]
+num-bigint = "0.4"
+num-integer = "0.1"
 
 [dev-dependencies]
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }

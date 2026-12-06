@@ -163,10 +163,8 @@ procedure type{out: Text} [
       </grammar>
 
       <p>An integer literal denotes the Integer it writes in decimal. It has no sign, and it
-      may have leading zeros. It must be no greater than 9223372036854775807, the largest
-      Integer; a larger one is an error. The exception is the operand of a unary minus (see
-      <ref to="integer-operations"/>), which may be 9223372036854775808, so that the smallest
-      Integer can be written as <code>-9223372036854775808</code>.</p>
+      may have leading zeros. Integers have no bound on their size (see
+      <ref to="integer-operations"/>), so neither has an integer literal.</p>
     </section>
 
     <section id="approximate-literals">

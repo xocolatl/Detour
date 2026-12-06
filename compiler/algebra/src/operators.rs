@@ -20,7 +20,7 @@
 //!   since `0 * x` is `0` for every `x`.
 //!
 //! An operator is evaluated from a key: given the values of the key's roles, it works out those
-//! of the others, or finds that there are none, as for a sum that doesn't fit in an Integer.
+//! of the others, or finds that there are none, as for a quotient whose divisor is zero.
 //! Keys can depend on the signature: Integer `+` runs backwards exactly, but Approximate `+`
 //! rounds, so several values of an operand can give the same sum, and only the operands together
 //! are a key.
@@ -32,7 +32,7 @@
 //! which is a relation of degree zero, so the two are the same relation. That value is a Boolean, and `not`, `and`, and `or` are operators on
 //! Booleans like the others.
 
-use crate::{Text, Type, Value};
+use crate::{Integer, Text, Type, Value};
 
 /// The operators built into the language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -281,25 +281,37 @@ impl Operator {
                 return self.compares(x, y);
             }
             (Operator::Equal | Operator::Identity, [_], [x]) => Some((*x).clone()),
-            (Operator::Negate, [_], [I(x)]) => negate(*x).ok().map(I),
             (Operator::Negate, [_], [A(x)]) => Some(A(approximate::negate(*x))),
+
+            // Integers that fit in machine words, as nearly all do, are worked on as machine
+            // words, and only a result too large for one is worked out again exactly.
+            (Operator::Negate, [_], [I(x)]) => {
+                Some(small(x.checked_neg(), || negate(&(*x).into())))
+            }
+            (Operator::Add, [0, 1], [I(l), I(r)]) => {
+                Some(small(l.checked_add(*r), || add(&(*l).into(), &(*r).into())))
+            }
+            (Operator::Add, [0 | 1, 2], [I(x), I(sum)]) => Some(small(sum.checked_sub(*x), || {
+                subtract(&(*sum).into(), &(*x).into())
+            })),
+            (Operator::Subtract, [0, 1] | [0, 2], [I(l), I(r)]) => {
+                Some(small(l.checked_sub(*r), || {
+                    subtract(&(*l).into(), &(*r).into())
+                }))
+            }
+            (Operator::Subtract, [1, 2], [I(r), I(difference)]) => {
+                Some(small(difference.checked_add(*r), || {
+                    add(&(*difference).into(), &(*r).into())
+                }))
+            }
+            (Operator::Multiply, [0, 1], [I(l), I(r)]) => Some(small(l.checked_mul(*r), || {
+                multiply(&(*l).into(), &(*r).into())
+            })),
 
             (Operator::Add, [0, 1], [A(l), A(r)]) => approximate::add(*l, *r).ok().map(A),
             (Operator::Subtract, [0, 1], [A(l), A(r)]) => approximate::subtract(*l, *r).ok().map(A),
             (Operator::Multiply, [0, 1], [A(l), A(r)]) => approximate::multiply(*l, *r).ok().map(A),
             (Operator::Quotient, [0, 1], [A(l), A(r)]) => approximate::divide(*l, *r).ok().map(A),
-
-            (Operator::Add, [0, 1], [I(l), I(r)]) => add(*l, *r).ok().map(I),
-            (Operator::Add, [0, 2], [I(l), I(sum)]) => subtract(*sum, *l).ok().map(I),
-            (Operator::Add, [1, 2], [I(r), I(sum)]) => subtract(*sum, *r).ok().map(I),
-            (Operator::Subtract, [0, 1], [I(l), I(r)]) => subtract(*l, *r).ok().map(I),
-            (Operator::Subtract, [0, 2], [I(l), I(difference)]) => {
-                subtract(*l, *difference).ok().map(I)
-            }
-            (Operator::Subtract, [1, 2], [I(r), I(difference)]) => add(*difference, *r).ok().map(I),
-            (Operator::Multiply, [0, 1], [I(l), I(r)]) => multiply(*l, *r).ok().map(I),
-            (Operator::Divide, [0, 1], [I(l), I(r)]) => divide(*l, *r).ok().map(I),
-            (Operator::Modulo, [0, 1], [I(l), I(r)]) => modulo(*l, *r).ok().map(I),
 
             (Operator::Concatenate, [0, 1], [T(l), T(r)]) => Some(T(concatenate(l, r))),
             (Operator::Concatenate, [0, 2], [T(l), T(whole)]) => {
@@ -314,7 +326,10 @@ impl Operator {
             (Operator::Or, [0, 1], [B(l), B(r)]) => Some(B(*l || *r)),
             (Operator::Implies, [0, 1], [B(l), B(r)]) => Some(B(!l || *r)),
 
-            _ => unreachable!("{self:?} evaluated from {key:?} with {known:?}"),
+            _ => match self.evaluate_integers(key, known) {
+                Some(found) => found.map(Value::from),
+                None => unreachable!("{self:?} evaluated from {key:?} with {known:?}"),
+            },
         };
 
         match found {
@@ -334,7 +349,14 @@ impl Operator {
         match (self, values) {
             (_, [x, y]) if self.complement().is_some() => self.compares(x, y),
             (Operator::Identity, [x, y]) => x == y,
-            (Operator::Negate, [I(x), I(y)]) => negate(*x) == Ok(*y),
+            // An Integer held as a machine word never equals one that isn't, so a result too
+            // large for a machine word isn't any value held as one.
+            (Operator::Negate, [I(x), I(y)]) => x.checked_neg() == Some(*y),
+            (Operator::Add, [I(l), I(r), I(sum)]) => l.checked_add(*r) == Some(*sum),
+            (Operator::Subtract, [I(l), I(r), I(difference)]) => {
+                l.checked_sub(*r) == Some(*difference)
+            }
+            (Operator::Multiply, [I(l), I(r), I(product)]) => l.checked_mul(*r) == Some(*product),
             (Operator::Negate, [A(x), A(y)]) => approximate::negate(*x) == *y,
             (Operator::Add, [A(l), A(r), A(sum)]) => approximate::add(*l, *r) == Ok(*sum),
             (Operator::Subtract, [A(l), A(r), A(difference)]) => {
@@ -346,13 +368,6 @@ impl Operator {
             (Operator::Quotient, [A(l), A(r), A(quotient)]) => {
                 approximate::divide(*l, *r) == Ok(*quotient)
             }
-            (Operator::Add, [I(l), I(r), I(sum)]) => add(*l, *r) == Ok(*sum),
-            (Operator::Subtract, [I(l), I(r), I(difference)]) => {
-                subtract(*l, *r) == Ok(*difference)
-            }
-            (Operator::Multiply, [I(l), I(r), I(product)]) => multiply(*l, *r) == Ok(*product),
-            (Operator::Divide, [I(l), I(r), I(quotient)]) => divide(*l, *r) == Ok(*quotient),
-            (Operator::Modulo, [I(l), I(r), I(remainder)]) => modulo(*l, *r) == Ok(*remainder),
             // Checking a concatenation needs no new text.
             (Operator::Concatenate, [T(l), T(r), T(whole)]) => {
                 whole.len() == l.len() + r.len()
@@ -363,8 +378,56 @@ impl Operator {
             (Operator::And, [B(l), B(r), B(result)]) => *result == (*l && *r),
             (Operator::Or, [B(l), B(r), B(result)]) => *result == (*l || *r),
             (Operator::Implies, [B(l), B(r), B(result)]) => *result == (!l || *r),
-            _ => unreachable!("{self:?} tested with {values:?}"),
+            _ => match self.contains_integers(values) {
+                Some(holds) => holds,
+                None => unreachable!("{self:?} tested with {values:?}"),
+            },
         }
+    }
+
+    /// [`Operator::evaluate`] for the arithmetic operators' Integer signatures, which take the
+    /// Integers in either form a value holds them (see [`Value`]): the value found, or `None`
+    /// inside if there is none. `None` if the values aren't Integers, or the operator takes
+    /// none.
+    fn evaluate_integers(self, key: &[usize], known: &[&Value]) -> Option<Option<Integer>> {
+        Some(match (self, key, known) {
+            (Operator::Negate, [_], [x]) => Some(negate(&x.integer()?)),
+            (_, _, [x, y]) => {
+                let (x, y) = (x.integer()?, y.integer()?);
+                match (self, key) {
+                    (Operator::Add, [0, 1]) => Some(add(&x, &y)),
+                    (Operator::Add, [0 | 1, 2]) => Some(subtract(&y, &x)),
+                    (Operator::Subtract, [0, 1]) => Some(subtract(&x, &y)),
+                    (Operator::Subtract, [0, 2]) => Some(subtract(&x, &y)),
+                    (Operator::Subtract, [1, 2]) => Some(add(&y, &x)),
+                    (Operator::Multiply, [0, 1]) => Some(multiply(&x, &y)),
+                    (Operator::Divide, [0, 1]) => divide(&x, &y).ok(),
+                    (Operator::Modulo, [0, 1]) => modulo(&x, &y).ok(),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// [`Operator::contains`] for the arithmetic operators' Integer signatures. `None` if the
+    /// values aren't Integers, or the operator takes none.
+    fn contains_integers(self, values: &[&Value]) -> Option<bool> {
+        Some(match (self, values) {
+            (Operator::Negate, [x, y]) => negate(&x.integer()?) == y.integer()?,
+            (_, [l, r, result]) => {
+                let (l, r, result) = (l.integer()?, r.integer()?, result.integer()?);
+                match self {
+                    Operator::Add => add(&l, &r) == result,
+                    Operator::Subtract => subtract(&l, &r) == result,
+                    Operator::Multiply => multiply(&l, &r) == result,
+                    Operator::Divide => divide(&l, &r) == Ok(result),
+                    Operator::Modulo => modulo(&l, &r) == Ok(result),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        })
     }
 
     /// Whether a comparison holds between two values of the same type. Integers compare by
@@ -383,8 +446,8 @@ impl Operator {
 }
 
 // The operators on single values, which both the engine and the runtime evaluate. Integer
-// arithmetic is exact: a result that doesn't fit in an Integer isn't wrapped around or rounded,
-// but has no value at all.
+// arithmetic is exact, since Integers have no bound on their size, so only a division by zero
+// has no result.
 
 /// Why an operation on single values has no result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -398,62 +461,50 @@ pub enum Undefined {
     DivisionByZero,
 }
 
+/// The value of an Integer operation on machine words: `fast`, if it fits in one, and otherwise
+/// what `exact` works out.
+#[inline]
+fn small(fast: Option<i64>, exact: impl FnOnce() -> Integer) -> Value {
+    match fast {
+        Some(fits) => Value::Integer(fits),
+        None => Value::from(exact()),
+    }
+}
+
 /// `left + right`.
 #[inline]
-pub fn add(left: i64, right: i64) -> Result<i64, Undefined> {
-    left.checked_add(right).ok_or(Undefined::TooLarge)
+pub fn add(left: &Integer, right: &Integer) -> Integer {
+    left.add(right)
 }
 
 /// `left - right`.
 #[inline]
-pub fn subtract(left: i64, right: i64) -> Result<i64, Undefined> {
-    left.checked_sub(right).ok_or(Undefined::TooLarge)
+pub fn subtract(left: &Integer, right: &Integer) -> Integer {
+    left.subtract(right)
 }
 
 /// `-operand`.
 #[inline]
-pub fn negate(operand: i64) -> Result<i64, Undefined> {
-    operand.checked_neg().ok_or(Undefined::TooLarge)
+pub fn negate(operand: &Integer) -> Integer {
+    operand.negate()
 }
 
 /// `left * right`.
 #[inline]
-pub fn multiply(left: i64, right: i64) -> Result<i64, Undefined> {
-    left.checked_mul(right).ok_or(Undefined::TooLarge)
+pub fn multiply(left: &Integer, right: &Integer) -> Integer {
+    left.multiply(right)
 }
 
 /// `left div right`: the quotient, rounded down, so that `(a div b) * b + a mod b` is `a`.
 #[inline]
-pub fn divide(left: i64, right: i64) -> Result<i64, Undefined> {
-    if right == 0 {
-        return Err(Undefined::DivisionByZero);
-    }
-
-    // Rust's division rounds toward zero, which is one too high when the exact quotient is
-    // negative and not whole.
-    let quotient = left.checked_div(right).ok_or(Undefined::TooLarge)?;
-    if left % right != 0 && (left < 0) != (right < 0) {
-        Ok(quotient - 1)
-    } else {
-        Ok(quotient)
-    }
+pub fn divide(left: &Integer, right: &Integer) -> Result<Integer, Undefined> {
+    left.divide(right).ok_or(Undefined::DivisionByZero)
 }
 
 /// `left mod right`: the remainder of `div`, which has the sign of `right` when it isn't zero.
 #[inline]
-pub fn modulo(left: i64, right: i64) -> Result<i64, Undefined> {
-    if right == 0 {
-        return Err(Undefined::DivisionByZero);
-    }
-
-    // The remainder always fits, though Rust's `%` overflows on `i64::MIN % -1`, whose
-    // remainder is 0.
-    let remainder = left.wrapping_rem(right);
-    if remainder != 0 && (remainder < 0) != (right < 0) {
-        Ok(remainder + right)
-    } else {
-        Ok(remainder)
-    }
+pub fn modulo(left: &Integer, right: &Integer) -> Result<Integer, Undefined> {
+    left.modulo(right).ok_or(Undefined::DivisionByZero)
 }
 
 /// `left || right`: the characters of `left` followed by those of `right`.
@@ -612,7 +663,7 @@ mod tests {
                 let samples = |ty: &Type| -> Vec<Value> {
                     match ty {
                         Type::Boolean => vec![Value::Boolean(false), Value::Boolean(true)],
-                        Type::Integer => integers.iter().map(|&i| Value::Integer(i)).collect(),
+                        Type::Integer => integers.iter().map(|&i| Value::from(i)).collect(),
                         Type::Text => texts.iter().map(|&t| Value::from(t)).collect(),
                         Type::Approximate => approximates
                             .iter()
@@ -695,24 +746,29 @@ mod tests {
             (i64::MIN, 1, i64::MIN, 0),
         ];
         for (left, right, quotient, remainder) in cases {
-            assert_eq!(divide(left, right), Ok(quotient), "{left} div {right}");
-            assert_eq!(modulo(left, right), Ok(remainder), "{left} mod {right}");
-            assert_eq!(quotient * right + remainder, left);
+            let (l, r) = (Integer::from(left), Integer::from(right));
+            assert_eq!(divide(&l, &r), Ok(quotient.into()), "{left} div {right}");
+            assert_eq!(modulo(&l, &r), Ok(remainder.into()), "{left} mod {right}");
         }
     }
 
     #[test]
-    fn results_that_dont_exist() {
-        assert_eq!(add(i64::MAX, 1), Err(Undefined::TooLarge));
-        assert_eq!(subtract(i64::MIN, 1), Err(Undefined::TooLarge));
-        assert_eq!(negate(i64::MIN), Err(Undefined::TooLarge));
-        assert_eq!(multiply(i64::MAX, 2), Err(Undefined::TooLarge));
-        assert_eq!(divide(i64::MIN, -1), Err(Undefined::TooLarge));
-        assert_eq!(divide(1, 0), Err(Undefined::DivisionByZero));
-        assert_eq!(modulo(1, 0), Err(Undefined::DivisionByZero));
-
-        // The remainder of the one division that overflows is still defined.
-        assert_eq!(modulo(i64::MIN, -1), Ok(0));
+    fn integer_results_always_exist_but_for_division_by_zero() {
+        let (max, min) = (Integer::from(i64::MAX), Integer::from(i64::MIN));
+        assert_eq!(add(&max, &1.into()).to_string(), "9223372036854775808");
+        assert_eq!(
+            subtract(&min, &1.into()).to_string(),
+            "-9223372036854775809"
+        );
+        assert_eq!(negate(&min).to_string(), "9223372036854775808");
+        assert_eq!(
+            multiply(&max, &2.into()).to_string(),
+            "18446744073709551614"
+        );
+        assert_eq!(divide(&min, &(-1).into()), Ok(negate(&min)));
+        assert_eq!(modulo(&min, &(-1).into()), Ok(0.into()));
+        assert_eq!(divide(&1.into(), &0.into()), Err(Undefined::DivisionByZero));
+        assert_eq!(modulo(&1.into(), &0.into()), Err(Undefined::DivisionByZero));
     }
 
     #[test]

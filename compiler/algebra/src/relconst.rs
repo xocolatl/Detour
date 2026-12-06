@@ -18,7 +18,7 @@
 //! values determine the rest (see [`Operator::keys`]). Where the finite operand doesn't supply
 //! one, the result is finite only if the missing roles' types have finitely many values, so
 //! that every value can be tried; otherwise it is an [`Error::Infinite`]. A tuple whose key has
-//! no matching values in the relconst, such as a sum too large for an Integer, simply has no
+//! no matching values in the relconst, such as a quotient whose divisor is zero, simply has no
 //! match.
 
 use crate::operators::Operator;

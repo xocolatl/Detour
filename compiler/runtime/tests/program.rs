@@ -8,7 +8,9 @@
 use std::env;
 use std::process::{self, Command, ExitCode, Output};
 
-use detour_runtime::{Supplied, Text, add, divide, fail, modulo, negate, run, writeln};
+use detour_runtime::{
+    Integer, Supplied, Text, add, divide, fail, modulo, negate, run, subtract, writeln,
+};
 
 const CHILD: &str = "DETOUR_RUNTIME_TEST_PROGRAM";
 
@@ -64,8 +66,8 @@ fn an_error_halts_the_program() {
 #[test]
 fn the_program_sets_its_exit_code() {
     let output = as_program("the_program_sets_its_exit_code", |supplied| {
-        assert_eq!(supplied.exit_code, 0);
-        supplied.exit_code = 3;
+        assert_eq!(supplied.exit_code, Integer::from(0));
+        supplied.exit_code = Integer::from(3);
     });
 
     assert_eq!(output.status.code(), Some(3));
@@ -74,7 +76,7 @@ fn the_program_sets_its_exit_code() {
 #[test]
 fn a_negative_exit_code_is_an_error() {
     let output = as_program("a_negative_exit_code_is_an_error", |supplied| {
-        supplied.exit_code = -1;
+        supplied.exit_code = Integer::from(-1);
     });
 
     assert_eq!(output.status.code(), Some(1));
@@ -84,7 +86,7 @@ fn a_negative_exit_code_is_an_error() {
 #[test]
 fn an_exit_code_above_255_is_an_error() {
     let output = as_program("an_exit_code_above_255_is_an_error", |supplied| {
-        supplied.exit_code = 256;
+        supplied.exit_code = Integer::from(256);
     });
 
     assert_eq!(output.status.code(), Some(1));
@@ -92,40 +94,37 @@ fn an_exit_code_above_255_is_an_error() {
 }
 
 #[test]
-fn integer_overflow_is_an_error() {
-    let output = as_program("integer_overflow_is_an_error", |supplied| {
-        supplied.exit_code = add(i64::MAX, 1);
+fn integers_go_past_a_machine_word_and_back() {
+    // `i64::MAX + 10 - i64::MAX`, `-i64::MIN + i64::MIN`, and `i64::MIN div -1 + i64::MIN` all
+    // pass through Integers too large for an i64 on their way to small results.
+    let output = as_program("integers_go_past_a_machine_word_and_back", |supplied| {
+        let (max, min) = (Integer::from(i64::MAX), Integer::from(i64::MIN));
+        let ten = subtract(&add(&max, &Integer::from(10)), &max);
+        let zero = add(&negate(&min), &min);
+        let also_zero = add(&divide(&min, &Integer::from(-1)), &min);
+        supplied.exit_code = add(&ten, &add(&zero, &also_zero));
     });
 
-    assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("error: the result is too large for an Integer\n"));
+    assert_eq!(output.status.code(), Some(10), "{}", stderr(&output));
 }
 
 #[test]
-fn negating_the_smallest_integer_overflows() {
-    let output = as_program("negating_the_smallest_integer_overflows", |supplied| {
-        supplied.exit_code = negate(i64::MIN);
+fn an_exit_code_past_a_machine_word_is_an_error() {
+    let output = as_program("an_exit_code_past_a_machine_word_is_an_error", |supplied| {
+        supplied.exit_code = add(&Integer::from(i64::MAX), &Integer::from(1));
     });
 
     assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("error: the result is too large for an Integer\n"));
-}
-
-#[test]
-fn dividing_the_smallest_integer_by_minus_one_overflows() {
-    let output = as_program(
-        "dividing_the_smallest_integer_by_minus_one_overflows",
-        |supplied| supplied.exit_code = divide(i64::MIN, -1),
+    assert!(
+        stderr(&output)
+            .contains("error: `exit_code` must be from 0 to 255, but is 9223372036854775808\n")
     );
-
-    assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("error: the result is too large for an Integer\n"));
 }
 
 #[test]
 fn division_by_zero_is_an_error() {
     let output = as_program("division_by_zero_is_an_error", |supplied| {
-        supplied.exit_code = modulo(1, 0);
+        supplied.exit_code = modulo(&Integer::from(1), &Integer::from(0));
     });
 
     assert_eq!(output.status.code(), Some(1));

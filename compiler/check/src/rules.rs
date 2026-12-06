@@ -485,27 +485,9 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Integer literals that don't fit in an Integer, which holds 64 bits.
+/// Approximate literals that are too large to be finite, or too close to zero to be anything but
+/// zero. Integers have no bound, so every Integer literal is one.
 fn literals(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
-    /*
-        const too_large: Relation {
-            expression: Integer, digits: Text, start: Integer, end: Integer,
-        } = f.integer_literals
-            not matching f.integer_values
-            join f.expression_spans;
-    */
-    let too_large = f
-        .integer_literals
-        .and_not(&f.integer_values.project(&["expression"])?)?
-        .and(&f.expression_spans)?;
-    report(found, &too_large, |row| {
-        format!(
-            "`{}` is too large for an Integer, whose largest value is {}",
-            row.text("digits"),
-            i64::MAX
-        )
-    });
-
     /*
         const too_close: Relation {
             expression: Integer, digits: Text, start: Integer, end: Integer,

@@ -39,7 +39,7 @@
       </row>
       <row>
         <cell>Integer</cell>
-        <cell>the whole numbers from -9223372036854775808 to 9223372036854775807</cell>
+        <cell>the whole numbers, of any size</cell>
         <cell><ref to="integer-literals"/>, <ref to="integer-operations"/></cell>
       </row>
       <row>

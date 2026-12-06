@@ -114,7 +114,7 @@ procedure make{out text: Text} [
 }
 
 #[test]
-fn integer_operations_round_down_and_overflow_halts() {
+fn integer_operations_round_down_and_never_overflow() {
     // (-7 div 2) * 10 + (-7 mod 2) is -40 + 1, and its negation is a valid exit status.
     let file = program(
         "arithmetic.detour",
@@ -123,18 +123,20 @@ fn integer_operations_round_down_and_overflow_halts() {
     let output = detour(&["run", &file]);
     assert_eq!(output.status.code(), Some(39), "{}", stderr(&output));
 
-    // Overflow halts the program in a release build too, where Rust's own arithmetic would
-    // wrap around.
+    // Integers have no bound, so a sum past what a machine word holds is just a larger
+    // Integer, in a release build too, and comes back down exactly: here to 9, by way of a
+    // literal and a product far too large for 64 bits.
     let file = program(
-        "overflow.detour",
-        "program {var exit_code: Integer} [ var big := 9223372036854775807; exit_code := big + 1; ];\n",
+        "large.detour",
+        r#"program {var exit_code: Integer} [
+    var big := 9223372036854775807;
+    const huge = 100000000000000000000000000000;
+    exit_code := (big + 10) - big + huge * huge div huge - huge - 1;
+];
+"#,
     );
     let output = detour(&["run", "--release", &file]);
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        stderr(&output),
-        "error: the result is too large for an Integer\n"
-    );
+    assert_eq!(output.status.code(), Some(9), "{}", stderr(&output));
 }
 
 #[test]

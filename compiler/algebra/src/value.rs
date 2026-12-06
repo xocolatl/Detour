@@ -20,7 +20,10 @@ use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
-use crate::{Attribute, Error, Relation};
+use num_bigint::BigInt;
+
+use crate::integer::Form as IntegerForm;
+use crate::{Attribute, Error, Integer, Relation};
 
 /// The types the algebra knows: the built-in scalar types, and the relation types.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -91,14 +94,27 @@ impl Heading {
 }
 
 /// A value: a scalar, or a relation.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+///
+/// An Integer is held in one of two forms: as an `i64` where it fits in one, as nearly all do,
+/// and otherwise as a [`BigInteger`]. An Integer that fits is always held as an `i64`, so that
+/// equal Integers are held alike, and comparing two of the usual ones, as sorting tuples does
+/// over and over, is just comparing two machine words. [`Value::integer`] gives either as an
+/// [`Integer`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Value {
     Boolean(bool),
+    /// An Integer that fits in an `i64`.
     Integer(i64),
+    /// An Integer that doesn't.
+    BigInteger(BigInteger),
     Text(Text),
     Approximate(Approximate),
     Relation(RelationValue),
 }
+
+/// An Integer too large for an `i64`, as a value holds one.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BigInteger(Arc<BigInt>);
 
 impl Value {
     /// Whether the value is of type `ty`, which is quicker to tell than to work out its type.
@@ -106,7 +122,7 @@ impl Value {
     pub fn is_of(&self, ty: &Type) -> bool {
         match (self, ty) {
             (Value::Boolean(_), Type::Boolean)
-            | (Value::Integer(_), Type::Integer)
+            | (Value::Integer(_) | Value::BigInteger(_), Type::Integer)
             | (Value::Text(_), Type::Text)
             | (Value::Approximate(_), Type::Approximate) => true,
             (Value::Relation(relation), Type::Relation(heading)) => {
@@ -119,11 +135,68 @@ impl Value {
     pub fn ty(&self) -> Type {
         match self {
             Value::Boolean(_) => Type::Boolean,
-            Value::Integer(_) => Type::Integer,
+            Value::Integer(_) | Value::BigInteger(_) => Type::Integer,
             Value::Text(_) => Type::Text,
             Value::Approximate(_) => Type::Approximate,
             Value::Relation(relation) => Type::Relation(relation.heading()),
         }
+    }
+
+    /// The Integer the value is, in whichever form it is held, if it is one.
+    #[inline]
+    pub fn integer(&self) -> Option<Integer> {
+        match self {
+            Value::Integer(small) => Some(Integer::from(*small)),
+            Value::BigInteger(BigInteger(big)) => Some(Integer(IntegerForm::Big(big.clone()))),
+            _ => None,
+        }
+    }
+
+    /// Where the value's type comes in the order of values of different types, which only
+    /// needs to be fixed, since only values of one type are compared in any one attribute.
+    fn rank(&self) -> u8 {
+        match self {
+            Value::Boolean(_) => 0,
+            Value::Integer(_) | Value::BigInteger(_) => 1,
+            Value::Text(_) => 2,
+            Value::Approximate(_) => 3,
+            Value::Relation(_) => 4,
+        }
+    }
+
+    /// The comparison of two values held in different forms: an Integer of each form, which
+    /// compare as numbers, or values of different types, which compare by [`Value::rank`].
+    #[cold]
+    #[inline(never)]
+    fn compare_forms(&self, other: &Value) -> Ordering {
+        match (self.integer(), other.integer()) {
+            (Some(left), Some(right)) => left.cmp(&right),
+            _ => self.rank().cmp(&other.rank()),
+        }
+    }
+}
+
+impl Ord for Value {
+    /// Values of one type compare as their type orders them: Integers by number, Texts by
+    /// character, and so on. Comparing two of the same form is kept inline, since sorting does
+    /// it over and over, and the rest is kept out of line.
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Value::Integer(left), Value::Integer(right)) => left.cmp(right),
+            (Value::Text(left), Value::Text(right)) => left.cmp(right),
+            (Value::Boolean(left), Value::Boolean(right)) => left.cmp(right),
+            (Value::Approximate(left), Value::Approximate(right)) => left.cmp(right),
+            (Value::Relation(left), Value::Relation(right)) => left.cmp(right),
+            _ => self.compare_forms(other),
+        }
+    }
+}
+
+impl PartialOrd for Value {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -290,6 +363,16 @@ impl From<i64> for Value {
     }
 }
 
+impl From<Integer> for Value {
+    /// The value of `integer`, held as an `i64` if it fits in one, as it is in an Integer.
+    fn from(integer: Integer) -> Self {
+        match integer.0 {
+            IntegerForm::Small(small) => Value::Integer(small),
+            IntegerForm::Big(big) => Value::BigInteger(BigInteger(big)),
+        }
+    }
+}
+
 impl From<Approximate> for Value {
     fn from(approximate: Approximate) -> Self {
         Value::Approximate(approximate)
@@ -319,6 +402,7 @@ impl fmt::Display for Value {
         match self {
             Value::Boolean(b) => write!(f, "{b}"),
             Value::Integer(i) => write!(f, "{i}"),
+            Value::BigInteger(BigInteger(big)) => write!(f, "{big}"),
             Value::Text(text) => write!(f, "{text:?}"),
             Value::Approximate(approximate) => write!(f, "{approximate}"),
             Value::Relation(relation) => write!(f, "{}", relation.relation()),
@@ -522,7 +606,7 @@ mod tests {
         for n in 0..10_000 {
             let relation = Relation::new(
                 vec![Attribute::new("n", Type::Integer)],
-                vec![vec![Value::Integer(n)]],
+                vec![vec![Value::from(n)]],
             )
             .unwrap();
             let value = table.intern(relation, n as u64);
@@ -534,7 +618,7 @@ mod tests {
         let relation = || {
             Relation::new(
                 vec![Attribute::new("n", Type::Integer)],
-                vec![vec![Value::Integer(-1)]],
+                vec![vec![Value::from(-1)]],
             )
             .unwrap()
         };

@@ -20,6 +20,7 @@
 //! the order they are worked out: `a.and(&b)?.project(&["x"])?`.
 
 mod error;
+mod integer;
 mod methods;
 pub mod operators;
 mod ops;
@@ -30,6 +31,7 @@ mod value;
 use std::sync::Arc;
 
 pub use error::Error;
+pub use integer::Integer;
 pub use operators::{Operator, Undefined};
 pub use ops::{
     and, and_not, compose, extend, group, not, or, remove, rename, rename_all, replace, tclose,
@@ -37,7 +39,7 @@ pub use ops::{
 };
 pub use relation::{Attribute, Relation, Tuple};
 pub use relconst::{Relconst, and_not_relconst, and_relconst};
-pub use value::{Approximate, Heading, RelationValue, Text, Type, Value};
+pub use value::{Approximate, BigInteger, Heading, RelationValue, Text, Type, Value};
 
 /// An attribute name.
 pub type Name = Arc<str>;

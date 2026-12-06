@@ -1354,19 +1354,12 @@ fn names_that_look_alike_are_alike() {
 }
 
 #[test]
-fn integer_literals_must_fit_in_64_bits() {
-    let src = in_program("call show{9223372036854775807};");
-    assert_eq!(problems_with_builtins(&src), []);
-
-    let src = in_program("call show{9223372036854775808};");
-    assert_eq!(
-        problems_with_builtins(&src),
-        [problem(
-            "`9223372036854775808` is too large for an Integer, whose largest value is \
-             9223372036854775807",
-            "9223372036854775808"
-        )]
+fn integer_literals_can_be_any_size() {
+    // Integers have no bound, so no literal is too large for one.
+    let src = in_program(
+        "call show{9223372036854775808}; call show{-100000000000000000000000000000000};",
     );
+    assert_eq!(problems_with_builtins(&src), []);
 }
 
 #[test]
@@ -1439,15 +1432,6 @@ fn assignment_takes_a_value_of_the_variables_type() {
             problem("`n` takes `Integer`, but this value is `Text`", "\"x\""),
             problem("`n` takes `Integer`, but this value is `Text`", "t"),
         ]
-    );
-
-    let src = format!("{PROGRAM}procedure p{{var n: Integer}} [ n := 9223372036854775808; ];");
-    assert_eq!(
-        problems(&src),
-        [problem(
-            "`9223372036854775808` is too large for an Integer, whose largest value is 9223372036854775807",
-            "9223372036854775808"
-        )]
     );
 }
 
@@ -1827,27 +1811,6 @@ fn operands_are_read_like_any_value() {
             "only a variable can be passed as `var`",
             "var m + 1"
         )]
-    );
-}
-
-#[test]
-fn the_smallest_integer_can_be_written() {
-    assert_eq!(problems(&in_program("var a := -9223372036854775808;")), []);
-
-    let too_large = |digits: &str| {
-        format!(
-            "`{digits}` is too large for an Integer, whose largest value is 9223372036854775807"
-        )
-    };
-    let src = in_program("var a := 9223372036854775808;");
-    assert_eq!(
-        found(check(&src), &src),
-        [(too_large("9223372036854775808"), "9223372036854775808")]
-    );
-    let src = in_program("var a := -9223372036854775809;");
-    assert_eq!(
-        found(check(&src), &src),
-        [(too_large("9223372036854775809"), "9223372036854775809")]
     );
 }
 

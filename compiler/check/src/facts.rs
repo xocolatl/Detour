@@ -181,12 +181,6 @@ pub(crate) struct Facts {
     pub expression_spans: Relation,
     /// `{expression, type}`: the expressions that are literals, with the literal's type.
     pub literals: Relation,
-    /// `{expression, digits}`: the digits of each integer literal, as written.
-    pub integer_literals: Relation,
-    /// `{expression, value}`: the value of each integer literal that fits in an Integer. A
-    /// literal that is the operand of a unary minus fits if its negation does, so that the
-    /// smallest Integer can be written; its value here is the negation.
-    pub integer_values: Relation,
     /// `{expression, digits}`: the digits of each approximate literal, as written.
     pub approximate_literals: Relation,
     /// `{expression, value}`: the value of each approximate literal that is in range: the
@@ -409,14 +403,6 @@ impl Facts {
             )?,
             expression_spans: relation(&spans("expression"), rows.expression_spans)?,
             literals: relation(&[("expression", Integer), ("type", Text)], rows.literals)?,
-            integer_literals: relation(
-                &[("expression", Integer), ("digits", Text)],
-                rows.integer_literals,
-            )?,
-            integer_values: relation(
-                &[("expression", Integer), ("value", Integer)],
-                rows.integer_values,
-            )?,
             approximate_literals: relation(
                 &[("expression", Integer), ("digits", Text)],
                 rows.approximate_literals,
@@ -634,8 +620,6 @@ struct Rows {
     expressions: Vec<Vec<Value>>,
     expression_spans: Vec<Vec<Value>>,
     literals: Vec<Vec<Value>>,
-    integer_literals: Vec<Vec<Value>>,
-    integer_values: Vec<Vec<Value>>,
     approximate_literals: Vec<Vec<Value>>,
     approximate_values: Vec<Vec<Value>>,
     approximate_underflows: Vec<Vec<Value>>,
@@ -1111,16 +1095,7 @@ impl Rows {
         self.expression_spans.push(vec![id.into(), start, end]);
 
         match expression {
-            Expression::Integer { digits, .. } => {
-                self.literals.push(vec![id.into(), "Integer".into()]);
-                self.integer_literals
-                    .push(vec![id.into(), digits.as_str().into()]);
-                // Whether the digits fit in an Integer is a fact about the literal, like its
-                // type; the rule that reports literals that don't fit reads it from here.
-                if let Ok(value) = digits.parse::<i64>() {
-                    self.integer_values.push(vec![id.into(), value.into()]);
-                }
-            }
+            Expression::Integer { .. } => self.literals.push(vec![id.into(), "Integer".into()]),
             Expression::Approximate { digits, .. } => {
                 self.literals.push(vec![id.into(), "Approximate".into()]);
                 self.approximate_literals
@@ -1277,18 +1252,7 @@ impl Rows {
             } => {
                 self.operations
                     .push(vec![id.into(), operator.symbol().into(), 1.into()]);
-                let operand_id = self.operand(id, routine, statement, operand, "operand");
-
-                // `-9223372036854775808` is the smallest Integer, though its literal on its own
-                // is too large for one.
-                if let (UnaryOperator::Minus, Expression::Integer { digits, .. }) =
-                    (operator, &**operand)
-                    && digits.parse::<i64>().is_err()
-                    && let Ok(value) = format!("-{digits}").parse::<i64>()
-                {
-                    self.integer_values
-                        .push(vec![operand_id.into(), value.into()]);
-                }
+                self.operand(id, routine, statement, operand, "operand");
             }
             Expression::Binary {
                 operator: BinaryOperator::And,

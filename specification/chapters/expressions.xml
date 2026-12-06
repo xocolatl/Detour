@@ -141,6 +141,11 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
         <code>b * a</code></cell>
       </row>
       <row>
+        <cell><code>+</code>, <code>*</code> on Integers</cell>
+        <cell><code>(a + b) + c</code> is <code>a + (b + c)</code>, and <code>(a * b) * c</code>
+        is <code>a * (b * c)</code></cell>
+      </row>
+      <row>
         <cell>unary <code>+</code></cell>
         <cell><code>+a</code> is <code>a</code></cell>
       </row>
@@ -155,10 +160,11 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
       </row>
     </table>
 
-    <p>Addition and multiplication aren't associative: the Integer sum
-    <code>(9223372036854775807 + 1) + -1</code> ends in a runtime error where
-    <code>9223372036854775807 + (1 + -1)</code> doesn't, and Approximate sums are rounded at
-    each step.</p>
+    <p>A law that names a type holds for the overloads that take that type, and a law that names
+    none for every overload. Addition and multiplication are associative on Integers, which
+    have no bound, but not on Approximates, whose sums and products are rounded at each step:
+    <code>(1e16 + 1e0) + 1e0</code> is <code>1e16</code>, while <code>1e16 + (1e0 + 1e0)</code>
+    is <code>1.0000000000000002e16</code>.</p>
 
     <grammar>
       <production name="braced-operation">( <t>and</t> | <t>or</t> ) <t>{</t> <nt>expression</nt> ( <t>,</t> <nt>expression</nt> )+ <t>,</t>? <t>}</t></production>
@@ -175,8 +181,9 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
     in brackets, which keep their order: <code>||[a, b, c]</code> is <code>(a || b) ||
     c</code>, which its law makes <code>a || (b || c)</code> too, and its operands are
     evaluated in the order they are written. The operands of either form are all of one type,
-    which the operator takes as both its operands and gives as its result. <code>+</code> and
-    <code>*</code> have neither form, since they aren't associative.</p>
+    which the operator takes as both its operands and gives as its result. So far only
+    operators that are associative on every type they take have these forms, so
+    <code>+</code> and <code>*</code>, which aren't on Approximates, have neither.</p>
 
     <example kind="expressions">
 and{true, 1 &lt; 2, not false}         -- true
@@ -188,6 +195,9 @@ or{false, false}                    -- false
 2 + 3 = 3 + 2                               -- true
 ("a" || "b") || "c" = "a" || ("b" || "c")   -- true
 -7 div 2 * 2 + -7 mod 2                     -- -7
+(9223372036854775807 + 1) + -1 = 9223372036854775807 + (1 + -1)   -- true
+(1e16 + 1e0) + 1e0 = 1e16                   -- true
+1e16 + (1e0 + 1e0) = 1e16                   -- false
     </example>
   </section>
 
@@ -516,8 +526,9 @@ count{owned group {name} as name}                  -- 2: the cat's owners, and t
   <section id="integer-operations">
     <title>Operations on Integers</title>
 
-    <p>Integer is the type of the whole numbers from -9223372036854775808 to
-    9223372036854775807. Its operators take Integer operands and produce an Integer:</p>
+    <p>Integer is the type of the whole numbers, with no bound on their size, so no operation
+    on Integers is too large for one. Its operators take Integer operands and produce an
+    Integer:</p>
 
     <table>
       <head>
@@ -542,6 +553,8 @@ count{owned group {name} as name}                  -- 2: the cat's owners, and t
 -7 div 2         -- -4
 -7 mod 2         -- 1
 7 mod -2         -- -1
+9223372036854775807 + 1 = 9223372036854775808                   -- true
+100000000000000000000 * 100000000000000000000 div 3 mod 7       -- 1
     </example>
 
     <p>An operation whose result is outside the range of Integer is a runtime error (see

@@ -635,9 +635,10 @@ impl BinaryOperator {
         }
     }
 
-    /// Whether the operator's laws make it associative: grouping its operands another way
-    /// changes neither its result nor whether it has one. `+` and `*` aren't, since grouping can
-    /// decide whether an Integer sum overflows, and where Approximates are rounded.
+    /// Whether the operator's laws make it associative for every type it takes: grouping its
+    /// operands another way changes neither its result nor whether it has one. `+` and `*` are
+    /// associative on Integers, which have no bound, but not on Approximates, which are rounded
+    /// at each step.
     pub fn associative(self) -> bool {
         matches!(
             self,
