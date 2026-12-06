@@ -1048,20 +1048,9 @@ impl<'c> Generator<'c> {
             return internal("a combination without a type");
         };
 
-        // Each operand by reference, with a Boolean taken as the relation it is.
         let mut relations = Vec::new();
         for operand in operands {
-            let Some(operand_type) = self.checked.expression_type(&operand.span()) else {
-                return internal("a combination's operand without a type");
-            };
-            relations.push(if operand_type == "Boolean" {
-                format!(
-                    "&::detour_runtime::as_relation({})",
-                    self.value(scope, operand, "Boolean")?
-                )
-            } else {
-                self.argument(scope, operand, &operand_type)?
-            });
+            relations.push(self.relation_operand(scope, operand)?);
         }
         let result = match (operator, &relations[..]) {
             (Combiner::Compose, [left, right]) => {
@@ -1077,6 +1066,67 @@ impl<'c> Generator<'c> {
         } else {
             result
         })
+    }
+
+    /// `left and right` where either has attributes, as a Rust expression whose value is its
+    /// result: ◄AND► of the two, or where `left` has no tuples, the relation of the result's
+    /// heading with none, without evaluating `right`.
+    fn and(
+        &self,
+        scope: &Scope,
+        operation: &Expression,
+        left: &Expression,
+        right: &Expression,
+    ) -> Result<String, InternalError> {
+        let (Some(ty), Some(left_type)) = (
+            self.checked.expression_type(&operation.span()),
+            self.checked.expression_type(&left.span()),
+        ) else {
+            return internal("an `and` without a type");
+        };
+        let left = if left_type == "Boolean" {
+            format!(
+                "::detour_runtime::as_relation({})",
+                self.value(scope, left, "Boolean")?
+            )
+        } else {
+            self.value(scope, left, &left_type)?
+        };
+
+        Ok(format!(
+            "{{ let __left = {left}; if ::detour_runtime::count(&__left) == 0 {{ {} }} else {{ \
+             ::detour_runtime::join(&[&__left, {}]) }} }}",
+            empty_relation(&ty)?,
+            self.relation_operand(scope, right)?
+        ))
+    }
+
+    /// Whether `operand` is a relation with attributes, rather than a Boolean.
+    fn has_attributes(&self, operand: &Expression) -> Result<bool, InternalError> {
+        match self.checked.expression_type(&operand.span()) {
+            Some(ty) => Ok(ty != "Boolean"),
+            None => internal("an operand without a type"),
+        }
+    }
+
+    /// `operand`, a relation, as a reference to the runtime's relation, with a Boolean taken as
+    /// the relation it is.
+    fn relation_operand(
+        &self,
+        scope: &Scope,
+        operand: &Expression,
+    ) -> Result<String, InternalError> {
+        let Some(ty) = self.checked.expression_type(&operand.span()) else {
+            return internal("an operand without a type");
+        };
+        if ty == "Boolean" {
+            Ok(format!(
+                "&::detour_runtime::as_relation({})",
+                self.value(scope, operand, "Boolean")?
+            ))
+        } else {
+            self.argument(scope, operand, &ty)
+        }
     }
 
     /// An `extend` or a `replace`, as the call of `function` in the runtime, on `relation`, the
@@ -1192,6 +1242,16 @@ impl<'c> Generator<'c> {
                 operand,
                 ..
             } => return Ok(format!("(!{})", self.argument(scope, operand, "Boolean")?)),
+            // `and` between relations with attributes is ◄AND►, which needs its right operand
+            // only when its left one has tuples, as between Booleans.
+            Expression::Binary {
+                operator: BinaryOperator::And,
+                left,
+                right,
+                ..
+            } if self.has_attributes(left)? || self.has_attributes(right)? => {
+                return self.and(scope, operation, left, right);
+            }
             Expression::Binary {
                 operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
                 left,
@@ -1229,6 +1289,22 @@ impl<'c> Generator<'c> {
                 operands,
                 ..
             } => {
+                // `and` on a list with any relation with attributes is ◄AND► of them all.
+                let mut attributed = false;
+                for operand in operands {
+                    attributed |= self.has_attributes(operand)?;
+                }
+                if *operator == BinaryOperator::And && attributed {
+                    let mut relations = Vec::new();
+                    for operand in operands {
+                        relations.push(self.relation_operand(scope, operand)?);
+                    }
+                    return Ok(format!(
+                        "::detour_runtime::join(&[{}])",
+                        relations.join(", ")
+                    ));
+                }
+
                 let rust = if *operator == BinaryOperator::And {
                     " & "
                 } else {
@@ -1642,6 +1718,30 @@ fn engine_type(name: &str) -> Result<String, InternalError> {
     };
 
     Ok(format!("::detour_runtime::Type::{scalar}"))
+}
+
+/// The relation of the relation type `ty` with no tuples.
+fn empty_relation(ty: &str) -> Result<String, InternalError> {
+    let Some(TypeExpression::Relation {
+        heading: Some(heading),
+        ..
+    }) = parse_type(ty)
+    else {
+        return internal(format!("`{ty}` isn't a relation type with attributes"));
+    };
+    let mut attributes = Vec::new();
+    for attribute in &heading {
+        attributes.push(format!(
+            "({:?}, {})",
+            attribute.name.text,
+            engine_type(&attribute.ty.text())?
+        ));
+    }
+
+    Ok(format!(
+        "::detour_runtime::relation(&[{}], ::std::vec::Vec::new())",
+        attributes.join(", ")
+    ))
 }
 
 fn is_copy(name: &str) -> bool {

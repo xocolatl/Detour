@@ -684,6 +684,23 @@ program {var exit_code: Integer} [
     let output = detour(&["run", &file]);
     assert_eq!(output.status.code(), Some(141), "{}", stderr(&output));
 
+    // `and` is ◄AND► on any relations: it joins, multiplies, and restricts a relation by a
+    // Boolean. An empty left operand decides the result, so the division is never made.
+    let file = program(
+        "and.detour",
+        r#"program {var exit_code: Integer} [
+    const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Bo", pet: "dog"} };
+    const legs = Relation{ {pet: "cat", legs: 4} };
+    const skipped = Relation {a: Integer} {} and Relation{ {b: 1 div 0} };
+    exit_code := count{owned and legs} * 100 + count{owned and Relation{ {x: 1}, {x: 2} }} * 10
+        + count{owned and 1 < 2} + count{owned and 2 < 1} * 50 + count{and{owned, legs, true}} * 3
+        + count{skipped} * 7;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(145), "{}", stderr(&output));
+
     // `and` and `or` apply to lists of operands, and `||` to an ordered list. Equal tuples are
     // one, so a relation of the list's result and the Text it should be has one tuple.
     let file = program(

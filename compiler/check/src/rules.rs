@@ -3740,11 +3740,16 @@ fn operand_roles() -> Result<Relation, Error> {
 }
 
 /// The roles and results of the engine's operators that `symbols`, the table of symbols, doesn't
-/// name, which are the operators the language has of its own, as [`Catalog`] has them.
+/// name, which are the operators the language has of its own, as [`Catalog`] has them. `and` is
+/// left out, since it is ◄AND► on any relations, which their headings type, as they do the other
+/// combinations of relations (see [`Combinations`]).
 fn own_operators(symbols: &Relation) -> Result<(Relation, Relation), Error> {
     let mut roles: Vec<Vec<Value>> = Vec::new();
     let mut results: Vec<Vec<Value>> = Vec::new();
     for operator in Operator::ALL {
+        if operator == Operator::And {
+            continue;
+        }
         let symbol = Value::from(operator.symbol());
         let arity = Value::from(operator.arity() as i64);
         for (number, signature) in operator.signatures().iter().enumerate() {
@@ -4235,6 +4240,11 @@ mod tests {
     fn implemented() -> Signatures {
         let mut signatures = Signatures::new();
         for operator in Operator::ALL {
+            // `and` is typed by its operands' headings, as the other combinations of relations
+            // are, rather than by signatures.
+            if operator == Operator::And {
+                continue;
+            }
             for signature in operator.signatures() {
                 let (operands, result) = signature.split_at(operator.arity());
                 let mut roles: Vec<(String, String)> = operator
@@ -4274,7 +4284,7 @@ mod tests {
     }
 
     /// The prelude declares exactly the overloads the engine evaluates, so that what the checker
-    /// accepts is what the program can do.
+    /// accepts is what the program can do, but for `and`, which takes any relations.
     #[test]
     fn the_prelude_declares_what_the_engine_implements() {
         assert_eq!(declared(&catalog()), implemented());

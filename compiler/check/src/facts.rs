@@ -249,12 +249,14 @@ pub(crate) struct Facts {
     /// there: its attributes can be named like variables.
     pub in_row: Relation,
     /// `{expression, operator}`: the combinations of relations, with their operators as
-    /// written: `"join"`, `"times"`, `"intersect"`, or `"compose"`.
+    /// written: `"join"`, `"times"`, `"intersect"`, `"compose"`, or `"and"`, which is ◄AND►
+    /// between any relations, Booleans among them, written between two operands or in braces.
     pub combinations: Relation,
     /// `{expression, operand}`: the operands of each combination, in no order, since none of the
     /// operators depends on one.
     pub combination_operands: Relation,
-    /// `{expression, start, end}`: where each combination's operator is written.
+    /// `{expression, start, end}`: where each combination's operator is written, or for `and`
+    /// between two operands, which records no position of its own, the whole combination.
     pub combination_spans: Relation,
     /// `{expression, operator}`: the associative operators applied to lists of operands, as
     /// written: `"and"`, `"or"`, or `"||"`.
@@ -1187,17 +1189,20 @@ impl Rows {
                 operands,
                 keyword,
                 ..
-            } => {
-                self.combinations
-                    .push(vec![id.into(), operator.keyword().into()]);
-                let [start, end] = span(keyword);
-                self.combination_spans.push(vec![id.into(), start, end]);
-                for operand in operands {
-                    let operand = self.expression(routine, statement, operand);
-                    self.combination_operands
-                        .push(vec![id.into(), operand.into()]);
-                }
-            }
+            } => self.combination(
+                id,
+                routine,
+                statement,
+                operator.keyword(),
+                operands,
+                keyword,
+            ),
+            Expression::Nary {
+                operator: BinaryOperator::And,
+                operands,
+                keyword,
+                ..
+            } => self.combination(id, routine, statement, "and", operands, keyword),
             Expression::Nary {
                 operator,
                 operands,
@@ -1250,6 +1255,14 @@ impl Rows {
                 }
             }
             Expression::Binary {
+                operator: BinaryOperator::And,
+                left,
+                right,
+                span: at,
+            } => {
+                self.combination(id, routine, statement, "and", [&**left, &**right], at);
+            }
+            Expression::Binary {
                 operator,
                 left,
                 right,
@@ -1279,6 +1292,27 @@ impl Rows {
         }
 
         id
+    }
+
+    /// The combination of relations numbered `id`, with `operator` as written at `at`, of
+    /// `operands`, in `routine`, evaluated by `statement`.
+    fn combination<'e>(
+        &mut self,
+        id: i64,
+        routine: i64,
+        statement: i64,
+        operator: &str,
+        operands: impl IntoIterator<Item = &'e Expression>,
+        at: &Span,
+    ) {
+        self.combinations.push(vec![id.into(), operator.into()]);
+        let [start, end] = span(at);
+        self.combination_spans.push(vec![id.into(), start, end]);
+        for operand in operands {
+            let operand = self.expression(routine, statement, operand);
+            self.combination_operands
+                .push(vec![id.into(), operand.into()]);
+        }
     }
 
     /// The operation of the relational chain numbered `id`, with `operator` as written, applied

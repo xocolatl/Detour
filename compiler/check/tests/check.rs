@@ -985,7 +985,7 @@ fn associative_operators_take_lists_of_operands() {
 
     assert_eq!(
         problems(&in_program("const r = and{true, 1};")),
-        [problem("`and` doesn't take `Integer`", "1")]
+        [problem("`and` takes relations, but this is `Integer`", "1")]
     );
     assert_eq!(
         problems(&in_program(r#"const r = ||["a", 1, "b"];"#)),
@@ -1017,6 +1017,49 @@ fn associative_operators_take_lists_of_operands() {
     assert_eq!(
         checked.local_type(position(&src, "same =", 0)).as_deref(),
         Some("Word")
+    );
+}
+
+#[test]
+fn and_joins_any_relations() {
+    // `and` is ◄AND►, which requires nothing of its operands' headings but that they agree on
+    // the types of the attributes they share, so it can multiply and join alike, and restrict
+    // a relation by a Boolean.
+    let src = in_program(
+        r#"const owned = Relation{ {name: "Ann", pet: "cat"} };
+           const colours = Relation{ {colour: "red"} };
+           const both = owned and colours;
+           const joined = owned and Relation{ {pet: "cat", legs: 4} };
+           const kept = owned and 1 < 2;
+           const all = and{owned, colours, true};
+           const flag = true and false;"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        ("both =", "Relation {colour: Text, name: Text, pet: Text}"),
+        (
+            "joined =",
+            "Relation {legs: Integer, name: Text, pet: Text}",
+        ),
+        ("kept =", "Relation {name: Text, pet: Text}"),
+        ("all =", "Relation {colour: Text, name: Text, pet: Text}"),
+        ("flag =", "Boolean"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+    assert_eq!(
+        problems(&in_program(
+            r#"const r = Relation{ {pet: "cat"} } and Relation{ {pet: 1} };"#
+        )),
+        [problem(
+            "`pet` is `Integer` in one operand and `Text` in another",
+            r#"Relation{ {pet: "cat"} } and Relation{ {pet: 1} }"#
+        )]
     );
 }
 
@@ -1798,10 +1841,7 @@ fn a_comparison_takes_two_operands_of_one_type() {
 fn logical_operators_take_booleans() {
     assert_eq!(
         problems(&in_program("var a := 1 and true;")),
-        [problem(
-            "`and` takes `Boolean`, but this operand is `Integer`",
-            "1"
-        )]
+        [problem("`and` takes relations, but this is `Integer`", "1")]
     );
     assert_eq!(
         problems(&in_program("var a := not 1;")),

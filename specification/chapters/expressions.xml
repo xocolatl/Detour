@@ -389,7 +389,8 @@ count{true extend {a := 1}}                                 -- 1
     have the same type in each.</p>
 
     <p>They differ in what they require of the operands' headings, so that a mistake about a
-    heading is an error rather than a different relation:</p>
+    heading is an error rather than a different relation. <code>and</code> is the join that
+    requires nothing more (see <ref to="boolean-operations"/>).</p>
 
     <list>
       <item><code>join</code> requires its operands to be connected by shared attributes: each
@@ -580,15 +581,29 @@ true = false       -- false
 false or 1 &lt; 2    -- true
     </example>
 
-    <p><code>not</code>, <code>and</code>, <code>or</code>, and <code>implies</code> take
-    Booleans and produce a Boolean: <code>not a</code> is <code>true</code> when <var>a</var>
-    is <code>false</code>; <code>a and b</code> is <code>true</code> when both are;
-    <code>a or b</code> is <code>true</code> when either is; and <code>a implies b</code>, which
-    is <code>not a or b</code>, is <code>true</code> unless <var>a</var> is <code>true</code>
-    and <var>b</var> is <code>false</code>. <code>and</code> and <code>implies</code> evaluate
-    their right operand only when their left one is <code>true</code>, and <code>or</code> only
-    when its left one is <code>false</code>, so the right operand's errors happen only if its
-    value is needed.</p>
+    <p><code>not</code>, <code>or</code>, and <code>implies</code> take Booleans and produce a
+    Boolean, and so does <code>and</code> when it takes Booleans: <code>not a</code> is
+    <code>true</code> when <var>a</var> is <code>false</code>; <code>a and b</code> is
+    <code>true</code> when both are; <code>a or b</code> is <code>true</code> when either is;
+    and <code>a implies b</code>, which is <code>not a or b</code>, is <code>true</code> unless
+    <var>a</var> is <code>true</code> and <var>b</var> is <code>false</code>.
+    <code>and</code> and <code>implies</code> evaluate their right operand only when their left
+    one is <code>true</code>, and <code>or</code> only when its left one is
+    <code>false</code>, so the right operand's errors happen only if its value is needed.</p>
+
+    <p><code>and</code> takes any relations, not just Booleans: it is the join of its operands
+    (see <ref to="joins"/>) with no requirement of their headings but that the attributes they
+    share have the same types. So it joins relations that share attributes, pairs every tuple
+    of one with every tuple of the other where they share none, and keeps a relation's tuples
+    or none of them where one operand is a Boolean. As between Booleans, it evaluates its right
+    operand only when its left one has a tuple, since otherwise the result has none.</p>
+
+    <example kind="expressions" given='const owned = Relation{ {name: "Ann", pet: "cat"}, {name: "Bo", pet: "dog"} };'>
+count{owned and Relation{ {pet: "cat", legs: 4} }}   -- 1: Ann's cat
+count{owned and Relation{ {x: 1}, {x: 2} }}          -- 4
+count{owned and 1 &lt; 2}                              -- 2
+count{owned and 2 &lt; 1}                              -- 0
+    </example>
 
     <example kind="expressions" given="var n := 0;">
 n &lt;> 0 and 10 div n > 1     -- never divides by zero
