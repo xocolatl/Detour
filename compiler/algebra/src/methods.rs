@@ -30,7 +30,7 @@
 //! every attribute but the ones kept. ◄NOT► stays a function only, since a method called
 //! `not` would read as Rust's `!`.
 
-use crate::{Attribute, Error, Relation, Relconst, Tuple, Value};
+use crate::{Attribute, Error, Relation, Relconst, Tuple, TupleValue, Value};
 
 impl Relation {
     /// ◄AND►: see [`crate::and`].
@@ -118,6 +118,22 @@ impl Relation {
         values: impl FnMut(&Tuple) -> Vec<Value>,
     ) -> Result<Relation, Error> {
         crate::ops::replace(self, attributes, values)
+    }
+
+    /// Whether the relation has `tuple`, which has the relation's attributes, with values of their
+    /// types. Its tuples are in order, so it is found by halving them.
+    pub fn contains(&self, tuple: &TupleValue) -> bool {
+        let values: Option<Vec<&Value>> = self
+            .layout()
+            .iter()
+            .map(|attribute| tuple.value(&attribute.name))
+            .collect();
+        let Some(values) = values else {
+            return false;
+        };
+        self.tuples()
+            .binary_search_by(|candidate| candidate.iter().cmp(values.iter().copied()))
+            .is_ok()
     }
 
     /// GROUP: see [`crate::group`].

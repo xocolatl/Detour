@@ -481,6 +481,14 @@ pub enum Expression {
         attribute: Name,
         span: Span,
     },
+    /// `element in relation`: whether the relation `relation` has the tuple `element`. `keyword`
+    /// is where `in` is written.
+    Membership {
+        element: Box<Expression>,
+        relation: Box<Expression>,
+        keyword: Span,
+        span: Span,
+    },
     /// `image operand`: the image of the relation `operand` in the tuple in scope, where one is:
     /// its tuples that agree with that tuple on the attributes they share, without those
     /// attributes. `keyword` is where `image` is written.
@@ -887,6 +895,7 @@ impl Expression {
             | Expression::Wrap { span, .. }
             | Expression::Unwrap { span, .. }
             | Expression::Extract { span, .. }
+            | Expression::Membership { span, .. }
             | Expression::Tclose { span, .. }
             | Expression::Where { span, .. }
             | Expression::Image { span, .. }

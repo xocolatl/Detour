@@ -12,7 +12,7 @@
     <production name="disjunction"><nt>conjunction</nt> ( ( <t>or</t> | <t>xor</t> ) <nt>conjunction</nt> )*</production>
     <production name="conjunction"><nt>negation</nt> ( <t>and</t> <nt>negation</nt> )*</production>
     <production name="negation"><t>not</t> <nt>negation</nt> | <nt>comparison</nt></production>
-    <production name="comparison"><nt>relational</nt> ( <nt>comparison-operator</nt> <nt>relational</nt> )?</production>
+    <production name="comparison"><nt>relational</nt> ( ( <nt>comparison-operator</nt> | <t>in</t> ) <nt>relational</nt> )?</production>
     <production name="relational"><nt>concatenation</nt> ( <nt>projection</nt> | <nt>removal</nt> | <nt>renaming</nt> | <nt>extension</nt> | <nt>replacement</nt> | <nt>combination</nt> | <nt>restriction</nt> | <nt>selection</nt> | <nt>grouping</nt> | <nt>ungrouping</nt> | <nt>wrapping</nt> | <nt>unwrapping</nt> | <nt>closure</nt> )*</production>
     <production name="comparison-operator"><t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t></production>
     <production name="concatenation"><nt>sum</nt> ( <t>||</t> <nt>sum</nt> )*</production>
@@ -34,7 +34,7 @@
   unary <code>+</code>, <code>-</code>, and <code>image</code>; then <code>*</code>, <code>/</code>,
   <code>div</code>, and <code>mod</code>; then binary <code>+</code> and <code>-</code>; then
   <code>||</code>; then the operations on relations (see <ref to="projection"/>); then the
-  comparisons; then
+  comparisons and <code>in</code>; then
   <code>not</code>; then <code>and</code>; then
   <code>or</code> and <code>xor</code>; then <code>implies</code>. Binary operators of the same precedence group to
   the left, except the comparisons and <code>implies</code>, which don't group at all: neither
@@ -43,8 +43,8 @@
 
   <p><code>not</code> is the operator only where an operand follows it. Where it is followed by
   anything else, it is a name, so <code>not &lt; 3</code> compares the variable
-  <code>not</code> with 3. The same goes for the <code>if</code> that begins a conditional
-  expression (see <ref to="conditional-expressions"/>).</p>
+  <code>not</code> with 3. The same goes for <code>in</code>, and for the <code>if</code> that
+  begins a conditional expression (see <ref to="conditional-expressions"/>).</p>
 
   <example kind="expressions" given="var x := 1; var y := 5; var done := false;">
 1 + 2 * 3                  -- 7
@@ -1009,6 +1009,18 @@ count{owners extend {total := sum{qty * price per image owned}} where total = 10
     two are equal when they are the same procedure with equal arguments given (see <ref
     to="procedure-types"/>). They take tuples too, of the same type, and two are equal when
     they have equal values (see <ref to="tuple-types"/>).</p>
+
+    <p><var>t</var> <code>in</code> <var>r</var> holds when the relation <var>r</var> has the
+    tuple <var>t</var>, which must have <var>r</var>'s attributes, of the same types: it is
+    <code>Relation{</code><var>t</var><code>} &lt;= </code><var>r</var> (see
+    <ref to="relation-literals"/>). It doesn't chain with the comparisons, or with itself.</p>
+
+    <example kind="expressions" given='const pets = Relation{ {name: "Rex", legs: 4}, {name: "Tweety", legs: 2} };'>
+{name: "Rex", legs: 4} in pets                   -- true
+{name: "Rex", legs: 3} in pets                   -- false
+{name: "Tweety", legs: 2} in pets where legs &lt; 3  -- true
+{} in true                                       -- true
+    </example>
 
     <example kind="expressions">
 1 &lt; 2              -- true

@@ -304,6 +304,8 @@ pub(crate) struct Facts {
     pub extractions: Relation,
     /// `{expression, start, end}`: where each one's attribute is written.
     pub extraction_spans: Relation,
+    /// `{expression, element, relation}`: the memberships, `element in relation`.
+    pub memberships: Relation,
     /// `{expression, operand}`: the `image` operations, and their operands.
     pub images: Relation,
     /// `{expression, start, end}`: where each one's `image` is written.
@@ -641,6 +643,14 @@ impl Facts {
                 rows.extractions,
             )?,
             extraction_spans: relation(&spans("expression"), rows.extraction_spans)?,
+            memberships: relation(
+                &[
+                    ("expression", Integer),
+                    ("element", Integer),
+                    ("relation", Integer),
+                ],
+                rows.memberships,
+            )?,
             images: relation(
                 &[("expression", Integer), ("operand", Integer)],
                 rows.images,
@@ -801,6 +811,7 @@ struct Rows {
     restriction_spans: Vec<Vec<Value>>,
     extractions: Vec<Vec<Value>>,
     extraction_spans: Vec<Vec<Value>>,
+    memberships: Vec<Vec<Value>>,
     images: Vec<Vec<Value>>,
     image_spans: Vec<Vec<Value>>,
     negations: Vec<Vec<Value>>,
@@ -1462,6 +1473,14 @@ impl Rows {
                     .push(vec![id.into(), operand.into(), text(attribute)]);
                 let [start, end] = span(&attribute.span);
                 self.extraction_spans.push(vec![id.into(), start, end]);
+            }
+            Expression::Membership {
+                element, relation, ..
+            } => {
+                let element = self.expression(routine, statement, element);
+                let relation = self.expression(routine, statement, relation);
+                self.memberships
+                    .push(vec![id.into(), element.into(), relation.into()]);
             }
             Expression::Image {
                 operand, keyword, ..

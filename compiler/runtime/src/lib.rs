@@ -725,6 +725,12 @@ pub fn subset(left: &Relation, right: &Relation) -> bool {
         == 0
 }
 
+/// `tuple in relation`: whether `relation` has `tuple`, which the checker makes sure has the
+/// relation's attributes.
+pub fn is_in(tuple: &TupleValue, relation: &Relation) -> bool {
+    relation.contains(tuple)
+}
+
 /// `left < right`: whether every tuple of `left` is in `right`, which has others too.
 pub fn proper_subset(left: &Relation, right: &Relation) -> bool {
     left.cardinality() < right.cardinality() && subset(left, right)

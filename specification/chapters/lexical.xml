@@ -136,7 +136,7 @@ call write_line{stream: output, line: "hi"};  -- It can follow code.
     <code>continue</code>,
     <code>d_union</code>, <code>div</code>, <code>else</code>, <code>extend</code>, <code>function</code>,
     <code>group</code>, <code>i_minus</code>, <code>if</code>, <code>image</code>,
-    <code>implies</code>,
+    <code>implies</code>, <code>in</code>,
     <code>intersect</code>, <code>is</code>, <code>join</code>, <code>loop</code>,
     <code>matching</code>,
     <code>minus</code>, <code>mod</code>, <code>not</code>, <code>or</code>, <code>out</code>,

@@ -1147,7 +1147,7 @@ impl<'s> Parser<'s> {
     /// | `+`, `-`                                    | left          |
     /// | `||`                                        | left          |
     /// | `group`, `ungroup`, `where`, the chain      | left          |
-    /// | `=`, `<>`, `<`, `<=`, `>`, `>=`             | none          |
+    /// | `=`, `<>`, `<`, `<=`, `>`, `>=`, `in`       | none          |
     /// | `not`                                       | right         |
     /// | `and`                                       | left          |
     /// | `or`, `xor`                                 | left          |
@@ -1323,15 +1323,33 @@ impl<'s> Parser<'s> {
     /// A comparison of two operands, or just one operand.
     fn comparison(&mut self) -> Option<Expression> {
         let left = self.relational()?;
-        let Some(operator) = self.binary_operator(&Self::COMPARISONS) else {
+        let compared = if self.membership_follows() {
+            let keyword = self.keyword();
+            let right = self.relational()?;
+            Expression::Membership {
+                span: left.span().start..right.span().end,
+                element: Box::new(left),
+                relation: Box::new(right),
+                keyword,
+            }
+        } else if let Some(operator) = self.binary_operator(&Self::COMPARISONS) {
+            let right = self.relational()?;
+            Expression::Binary {
+                operator,
+                span: left.span().start..right.span().end,
+                left: Box::new(left),
+                right: Box::new(right),
+            }
+        } else {
             return Some(left);
         };
-        let right = self.relational()?;
 
-        if self.peek().is_some_and(|token| {
-            let text = self.text(token);
-            Self::COMPARISONS.iter().any(|c| c.symbol() == text)
-        }) {
+        let another = self.membership_follows()
+            || self.peek().is_some_and(|token| {
+                let text = self.text(token);
+                Self::COMPARISONS.iter().any(|c| c.symbol() == text)
+            });
+        if another {
             let span = self.here();
             self.error(
                 span,
@@ -1340,12 +1358,13 @@ impl<'s> Parser<'s> {
             return None;
         }
 
-        Some(Expression::Binary {
-            operator,
-            span: left.span().start..right.span().end,
-            left: Box::new(left),
-            right: Box::new(right),
-        })
+        Some(compared)
+    }
+
+    /// Whether `in` is here as a keyword, which it is only where an operand follows it, as it
+    /// follows one.
+    fn membership_follows(&self) -> bool {
+        self.word_at(0) == Some("in") && self.operand_follows()
     }
 
     /// The operators below the comparisons at each level of precedence, loosest first.
@@ -2487,6 +2506,9 @@ mod tests {
                 Expression::Extract {
                     operand, attribute, ..
                 } => format!("{}.{}", show(operand), attribute.text),
+                Expression::Membership {
+                    element, relation, ..
+                } => format!("({} in {})", show(element), show(relation)),
                 Expression::Tclose { operand, .. } => format!("({} tclose)", show(operand)),
                 Expression::Where {
                     operand, condition, ..
@@ -3639,6 +3661,32 @@ mod tests {
             [problem("expected an attribute name, found `}`", "}")]
         );
         assert_eq!(grouped("r group {a, b,} as c"), "(r group {a, b} as c)");
+    }
+
+    #[test]
+    fn in_is_a_comparison() {
+        assert_eq!(grouped("p in r"), "(p in r)");
+        assert_eq!(grouped("{a: 1} in r join s"), "({a: 1} in (join r, s))");
+        assert_eq!(grouped("not p in r and q"), "((not (p in r)) and q)");
+        assert_eq!(
+            grouped("t.at in r where a = 1"),
+            "(t.at in (r where (a = 1)))"
+        );
+
+        // `in` is a keyword only where an operand follows it.
+        assert_eq!(grouped("in + 1"), "(in + 1)");
+
+        // It doesn't chain, with itself or with the other comparisons.
+        for src in ["p in r in s", "p in r = b", "a = b in r"] {
+            assert_eq!(
+                problems(&format!("procedure p{{}} [ x := {src}; ];")),
+                [problem(
+                    "comparisons don't chain; join them with `and`, as in `a < b and b < c`",
+                    if src == "p in r = b" { "=" } else { "in" }
+                )],
+                "{src}"
+            );
+        }
     }
 
     #[test]

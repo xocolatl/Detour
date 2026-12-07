@@ -3628,6 +3628,41 @@ fn a_tuples_attribute_is_read_with_a_point() {
 }
 
 #[test]
+fn in_asks_whether_a_relation_has_a_tuple() {
+    let src = in_program(
+        r#"const pets = Relation{ {name: "Rex", legs: 4} };
+           var has := {legs: 4, name: "Rex"} in pets;
+           var empty := {} in true;
+           const a = 3 in pets;
+           const b = {name: "Rex"} in 3;
+           const c = {name: "Rex"} in pets;"#,
+    );
+    let checked = check(&src);
+    for local in ["has :=", "empty :="] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some("Boolean"),
+            "{local}"
+        );
+    }
+    assert_eq!(
+        found(checked, &src),
+        [
+            problem("`in` takes a tuple on its left, but this is `Integer`", "3"),
+            problem(
+                "`in` takes a relation on its right, but this is `Integer`",
+                "3"
+            ),
+            problem(
+                "`in` takes a tuple and a relation with the same attributes, but these are \
+                 `Tuple {name: Text}` and `Relation {legs: Integer, name: Text}`",
+                r#"{name: "Rex"} in pets"#
+            ),
+        ]
+    );
+}
+
+#[test]
 fn a_tuple_type_is_finite_when_its_attributes_types_are() {
     // A function of a finite tuple type is a relation the program can use whole, and one of an
     // infinite tuple type needs its parameter given.

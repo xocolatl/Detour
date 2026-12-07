@@ -626,6 +626,27 @@ program {var exit_code: Integer, const output: WriteStream} [
     assert_eq!(output.status.code(), Some(63), "{}", stderr(&output));
     assert_eq!(stdout(&output), "Rex!\n");
 
+    // `in` asks whether a relation has a tuple, as `Relation{p} <= r` does.
+    let file = program(
+        "membership.detour",
+        r#"program {var exit_code: Integer} [
+    const pets = Relation{ {name: "Rex", legs: 4}, {name: "Tweety", legs: 2} };
+    const p = {legs: 4, name: "Rex"};
+    var bits := 0;
+    if p in pets then [ bits := bits + 1; ];
+    if not {name: "Rex", legs: 3} in pets then [ bits := bits + 2; ];
+    if {name: "Tweety", legs: 2} in pets where legs < 3 then [ bits := bits + 4; ];
+    if {} in true and not ({} in false) then [ bits := bits + 8; ];
+    const wrapped = pets wrap {name, legs} as pet;
+    if count{wrapped where pet in pets} = 2 then [ bits := bits + 16; ];
+    if (p in pets) = (Relation{p} <= pets) then [ bits := bits + 32; ];
+    exit_code := bits;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(63), "{}", stderr(&output));
+
     // A relation literal's tuples can be any tuples, not only literals.
     let file = program(
         "tuples_in_relations.detour",

@@ -113,6 +113,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     function_bodies(f, &v, &mut found)?;
     relation_literals(f, &v, &mut found)?;
     extractions(f, &v, &mut found)?;
+    memberships(f, &v, &mut found)?;
     relational_chain(f, &v, &mut found)?;
     combinations(f, &v, &mut found)?;
     restrictions(f, &v, &mut found)?;
@@ -2087,6 +2088,132 @@ fn extractions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
         )
     });
     Ok(())
+}
+
+/// `in` takes a tuple on its left and a relation on its right, with the same attributes.
+fn memberships(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const elements: Relation {expression: Integer, element: Integer, element_type: Text} =
+            f.memberships
+            project {expression, element}
+            join (v.expression_types rename {expression as element, type as element_type});
+
+        const relations: Relation {expression: Integer, relation: Integer, relation_type: Text} =
+            f.memberships
+            project {expression, relation}
+            join (v.expression_types rename {expression as relation, type as relation_type});
+
+        const tupled: Relation {element_type: Text} =
+            tuple_types{elements project {element_type as type}} rename {type as element_type};
+
+        const untupled: Relation {
+            expression: Integer, element: Integer, element_type: Text, start: Integer,
+            end: Integer,
+        } = elements
+            not matching tupled
+            join (f.expression_spans rename {expression as element});
+
+        const unrelated: Relation {
+            expression: Integer, relation: Integer, relation_type: Text, start: Integer,
+            end: Integer,
+        } = relations
+            not matching (v.chain.relation_types rename {type as relation_type})
+            join (f.expression_spans rename {expression as relation});
+
+        const unlike: Relation {
+            expression: Integer, element_type: Text, relation_type: Text, start: Integer,
+            end: Integer,
+        } = join{
+            elements matching tupled project {expression, element_type},
+            relations
+                matching (v.chain.relation_types rename {type as relation_type})
+                project {expression, relation_type},
+        }
+            not matching membership_types{f, types: v.expression_types}
+            join f.expression_spans;
+    */
+    let elements = f.memberships.project(&["expression", "element"])?.and(
+        &v.expression_types
+            .rename_all(&[("expression", "element"), ("type", "element_type")])?,
+    )?;
+    let relations = f.memberships.project(&["expression", "relation"])?.and(
+        &v.expression_types
+            .rename_all(&[("expression", "relation"), ("type", "relation_type")])?,
+    )?;
+    let tupled = tuple_types(
+        &elements
+            .project(&["element_type"])?
+            .rename("element_type", "type")?,
+    )?
+    .rename("type", "element_type")?;
+    let related = v.chain.relation_types.rename("type", "relation_type")?;
+
+    let untupled = elements
+        .and_not(&tupled)?
+        .and(&f.expression_spans.rename("expression", "element")?)?;
+    report(found, &untupled, |row| {
+        format!(
+            "`in` takes a tuple on its left, but this is `{}`",
+            row.text("element_type")
+        )
+    });
+    let unrelated = relations
+        .and_not(&related)?
+        .and(&f.expression_spans.rename("expression", "relation")?)?;
+    report(found, &unrelated, |row| {
+        format!(
+            "`in` takes a relation on its right, but this is `{}`",
+            row.text("relation_type")
+        )
+    });
+    let unlike = elements
+        .and(&tupled)?
+        .project(&["expression", "element_type"])?
+        .and(
+            &relations
+                .and(&related)?
+                .project(&["expression", "relation_type"])?,
+        )?
+        .and_not(&membership_types(f, &v.expression_types)?.project(&["expression"])?)?
+        .and(&f.expression_spans)?;
+    report(found, &unlike, |row| {
+        format!(
+            "`in` takes a tuple and a relation with the same attributes, but these are `{}` and \
+             `{}`",
+            row.text("element_type"),
+            row.text("relation_type")
+        )
+    });
+    Ok(())
+}
+
+/// `{expression, type}`: the type of each `in` whose tuple is of the tuple type of its
+/// relation's heading, Boolean.
+fn membership_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
+    /*
+        const membership_types: Relation {expression: Integer, type: Text} =
+            relation_types_of_tuple_types{
+                f.memberships join (types rename {expression as element}) project {expression, type}
+            }
+            join (f.memberships
+                join (types rename {expression as relation})
+                project {expression, type})
+            project {expression}
+            times Relation{ {type: "Boolean"} };
+    */
+    let lifted = relation_types_of_tuple_types(
+        &f.memberships
+            .and(&types.rename("expression", "element")?)?
+            .project(&["expression", "type"])?,
+    )?;
+    lifted
+        .and(
+            &f.memberships
+                .and(&types.rename("expression", "relation")?)?
+                .project(&["expression", "type"])?,
+        )?
+        .project(&["expression"])?
+        .and(&constant("type", "Boolean"))
 }
 
 /// `{expression, type}`: the type of each extraction whose operand is a tuple with the
@@ -6531,6 +6658,7 @@ impl Variables {
                 .or(&call_types(f, bindings, &expression_types)?)?
                 .or(&literal_types(f, &expression_types)?)?
                 .or(&extraction_types(f, &expression_types)?)?
+                .or(&membership_types(f, &expression_types)?)?
                 .or(&grouping_types(f, &chain)?)?
                 .or(&ungrouping_types(f, &chain)?)?
                 .or(&projection_types(f, &chain)?)?

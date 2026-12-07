@@ -346,6 +346,15 @@ impl TupleValue {
     pub fn values(&self) -> &[Value] {
         &self.0.values
     }
+
+    /// The value of the tuple's attribute `name`, if it has one.
+    pub fn value(&self, name: &str) -> Option<&Value> {
+        let attributes = self.heading().attributes();
+        let position = attributes
+            .binary_search_by(|attribute| (*attribute.name).cmp(name))
+            .ok()?;
+        Some(&self.values()[position])
+    }
 }
 
 /// Written as Detour writes a tuple: `{a: 1, b: "x"}`.

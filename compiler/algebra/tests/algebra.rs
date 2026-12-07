@@ -603,6 +603,28 @@ fn ungroup_undoes_group() {
 }
 
 #[test]
+fn a_relation_contains_its_tuples() {
+    let pets = rel!({name: Text, legs: Integer} ["Rex", 4] ["Tweety", 2]);
+    let wrapped = wrap(&pets, &["legs", "name"], "pet").unwrap();
+    for tuple in wrapped.tuples() {
+        let Value::Tuple(pet) = &tuple[0] else {
+            panic!("{} isn't a tuple", tuple[0]);
+        };
+        assert!(pets.contains(pet));
+    }
+
+    // Laid out in another order, a relation has the same tuples. Tweety comes first, by legs.
+    let Value::Tuple(tweety) = &wrapped.tuples()[0][0] else {
+        panic!("not a tuple");
+    };
+    assert_eq!(tweety.value("name"), Some(&Value::from("Tweety")));
+    assert_eq!(tweety.value("owner"), None);
+    let reordered = rel!({legs: Integer, name: Text} [2, "Tweety"]);
+    assert!(reordered.contains(tweety));
+    assert!(!rel!({legs: Integer, name: Text} [3, "Tweety"]).contains(tweety));
+}
+
+#[test]
 fn unwrap_undoes_wrap() {
     let pets =
         rel!({name: Text, legs: Integer, owner: Text} ["Rex", 4, "Ann"] ["Tweety", 2, "Ann"]);
