@@ -559,6 +559,24 @@ program {var exit_code: Integer} [ exit_code := count{half}; ];
 }
 
 #[test]
+fn exists_says_whether_a_relation_has_tuples() {
+    let file = program(
+        "exists.detour",
+        r#"program {var exit_code: Integer} [
+    const pets = Relation{ {name: "Rex", legs: 4}, {name: "Tweety", legs: 2} };
+    var bits := 0;
+    if exists{pets where legs = 4} then [ bits := bits + 1; ];
+    if not exists{pets where legs = 3} then [ bits := bits + 2; ];
+    if exists{pets project {}} then [ bits := bits + 4; ];
+    exit_code := bits;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+}
+
+#[test]
 fn value_from_takes_the_value_out_of_a_relation() {
     let file = program(
         "value_from.detour",

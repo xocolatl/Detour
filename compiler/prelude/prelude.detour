@@ -87,6 +87,11 @@ function concatenate{left: Text, right: Text} -> Text;
 -- which only the prelude's functions' parameters have, stands for any other attributes.
 function count{relation: Relation {...}} -> Integer;
 
+-- Whether `relation` has any tuples.
+function exists{relation: Relation {...}} -> Boolean [
+    relation project {}
+];
+
 -- The value of the only attribute of the only tuple of `relation`, which can have any one
 -- attribute, of any name and any type: `_` in a heading stands for its only attribute, whatever
 -- its name, and `type T` for whatever type the argument gives it, both only in the prelude's

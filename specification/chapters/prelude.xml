@@ -4,8 +4,9 @@
 
   <p>The <term>prelude</term> is a set of declarations that every program has without
   declaring them. A program uses what the prelude declares exactly as it uses its own
-  declarations, and only the prelude can declare built-ins (see <ref to="built-ins"/>). These
-  are its declarations:</p>
+  declarations, and only the prelude can declare built-ins (see <ref to="built-ins"/>). Most of
+  its declarations are built-ins, and those that aren't are defined in Detour, as a program's
+  own are, by their bodies here. These are its declarations:</p>
 
   <example kind="prelude">
 type Boolean;
@@ -62,6 +63,10 @@ function concatenate{left: Text, right: Text} -> Text;
 
 function count{relation: Relation {...}} -> Integer;
 
+function exists{relation: Relation {...}} -> Boolean [
+    relation project {}
+];
+
 function value_from{relation: Relation {_: type T}} -> type T;
 
 function sum{relation: Relation {sum: Integer, ...}} -> Integer;
@@ -98,6 +103,15 @@ program {
 
   <p><code>count</code> gives the number of tuples in a relation of any type, a Boolean
   included (see <ref to="relation-types"/>).</p>
+
+  <p><code>exists</code> says whether a relation of any type has any tuples: projected onto no
+  attributes, a relation is true if it has a tuple, and false if it has none (see
+  <ref to="projection"/>).</p>
+
+  <example kind="statements">
+const pets = Relation{ {name: "Rex", legs: 4}, {name: "Tweety", legs: 2} };
+if exists{pets where legs = 4} and not exists{pets where legs = 3} then [ ];
+  </example>
 
   <p><code>value_from</code> gives the value of the only attribute of the only tuple of a
   relation with one attribute, of any name and any type, and its result is of that type (see

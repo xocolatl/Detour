@@ -26,7 +26,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use detour_check::check;
+use detour_check::{PRELUDE, check, check_prelude};
 use detour_codegen::generate;
 
 /// Where the runtime's sources are, for the generated crates to depend on.
@@ -168,7 +168,7 @@ fn build(options: &Options) -> Result<PathBuf, Failure> {
         .file_name()
         .map_or_else(|| "program".into(), |name| name.to_string_lossy());
 
-    let main = generate(&checked, &name).map_err(|e| e.to_string())?;
+    let main = generate(&checked, &check_prelude(PRELUDE), &name).map_err(|e| e.to_string())?;
 
     // Each program gets a crate of its own in the cache, named after the source file and a hash
     // of where it is, so that programs with the same name in different places don't collide.
