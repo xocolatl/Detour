@@ -371,9 +371,9 @@ exit_code := found;
 
     <note>
       <p>A transaction does nothing yet beyond running its block, since any error ends the
-      program, so every transaction commits. What a transaction does when something in it
-      fails, and the program's database, which only transactions will reach, are still to be
-      specified.</p>
+      program, so every transaction commits. It is still the only place a program can reach its
+      database, its global variables (see <ref to="global-variables"/>). What a transaction does
+      when something in it fails is still to be specified.</p>
     </note>
   </section>
 </chapter>

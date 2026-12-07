@@ -678,6 +678,45 @@ fn relations_hold_streams() {
 }
 
 #[test]
+fn global_variables_keep_their_values_between_transactions() {
+    // `left` goes from 3 to 2, and `bump` adds 2 to it, there are two names, and `show`'s own
+    // `left` hides the global one.
+    let file = program(
+        "globals.detour",
+        r#"var left: Integer := 3;
+var names: Relation {name: Text};
+var done: Boolean;
+var greeting := "hi " || "there";
+program {var exit_code: Integer, const output: WriteStream} [
+    transaction [
+        left := left - 1;
+        names := names union Relation{ {name: "Ann"}, {name: "Bo"} };
+        call bump{by: left};
+        done := count{names} = 2;
+    ];
+    call show{stream: output};
+    transaction [
+        if done then [ exit_code := left * 10 + count{names}; ];
+    ];
+];
+procedure bump{by: Integer} [
+    transaction [ left := left + by; ];
+];
+procedure show{stream: WriteStream} [
+    transaction [
+        call write_line{stream, line: greeting};
+        var left := "hidden";
+        call write_line{stream, line: left};
+    ];
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(42), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "hi there\nhidden\n");
+}
+
+#[test]
 fn a_transaction_runs_its_block_until_its_end_or_a_commit() {
     let file = program(
         "transactions.detour",

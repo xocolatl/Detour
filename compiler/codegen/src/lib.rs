@@ -73,6 +73,13 @@
 //! on, and `commit` breaks out of the innermost. A transaction does nothing more yet: until
 //! there is error handling, any error ends the program, so every transaction commits.
 //!
+//! The database. A program's global variables are the fields of a struct, `__Database`, of
+//! which there is one, in a static behind a mutex, made with each variable's value before the
+//! program starts. Reading a global takes the lock, copies the value, and lets go, and
+//! assigning one works out the value first and then takes the lock to store it, so the lock is
+//! never held across anything else, and never taken twice at once. Copying is cheap, since a
+//! relation is shared rather than copied, and most Integers fit in a machine word.
+//!
 //! The input must have passed the checker without problems, and everything the checker accepts
 //! can be translated. So anything missing from the checker's results, such as a call that
 //! didn't resolve, is a bug in the compiler, reported as an [`InternalError`].
@@ -399,11 +406,15 @@ pub fn generate(checked: &Checked, source: &str) -> Result<String, InternalError
     };
     out.push_str(&format!(
         "fn main() -> ::std::process::ExitCode {{\n    ::detour_runtime::run({})\n}}\n\n",
-        start(program)?
+        start(program, !generator.globals.is_empty())?
     ));
 
     out.push_str("/// The program's routines.\nmod program {\n");
     let mut first = true;
+    if !generator.globals.is_empty() {
+        generator.database(&mut out)?;
+        first = false;
+    }
     for item in &checked.program.items {
         let (name, parameters, result, body) = match item {
             Item::Operator(operator) => match generator.procedures.get(&operator.name.span.start) {
@@ -416,7 +427,7 @@ pub fn generate(checked: &Checked, source: &str) -> Result<String, InternalError
                 None => return internal(format!("`{}` has no Rust name", operator.name.text)),
             },
             Item::Program(program) => (PROGRAM, &program.parameters, None, &program.body),
-            Item::Type(_) => continue,
+            Item::Type(_) | Item::Global(_) => continue,
         };
         let Some(body) = body else {
             return internal(format!("`{name}` has no body"));
@@ -433,8 +444,9 @@ pub fn generate(checked: &Checked, source: &str) -> Result<String, InternalError
 }
 
 /// The closure that `main` hands the runtime: it passes the `program` function what its heading
-/// asks for, from the fields of what the runtime supplies, in the way the heading says.
-fn start(program: &Program) -> Result<String, InternalError> {
+/// asks for, from the fields of what the runtime supplies, in the way the heading says. A
+/// program with a database, as it has where it has global variables, makes it first.
+fn start(program: &Program, database: bool) -> Result<String, InternalError> {
     let mut inputs = Vec::new();
     let mut targets = Vec::new();
     for parameter in &program.parameters {
@@ -453,7 +465,12 @@ fn start(program: &Program) -> Result<String, InternalError> {
     } else {
         "supplied"
     };
-    Ok(format!("|{supplied}| {}", assigning(&targets, invocation)))
+    let body = assigning(&targets, invocation);
+    Ok(if database {
+        format!("|{supplied}| {{ ::std::sync::LazyLock::force(&program::__DATABASE); {body}; }}")
+    } else {
+        format!("|{supplied}| {body}")
+    })
 }
 
 /// `invocation`, with what it returns assigned to `targets`, the places its `out` arguments
@@ -483,6 +500,8 @@ struct Generator<'c> {
     loops: RefCell<Vec<(usize, bool, Option<String>)>>,
     /// The numbers of the transactions around the statement being generated, innermost last.
     transactions: RefCell<Vec<usize>>,
+    /// The program's global variables, in the order they are declared, with their types.
+    globals: Vec<(&'c Local, String)>,
 }
 
 impl<'c> Generator<'c> {
@@ -490,7 +509,7 @@ impl<'c> Generator<'c> {
         let operators = |file: &'c detour_syntax::ast::File| {
             file.items.iter().filter_map(|item| match item {
                 Item::Operator(operator) => Some(operator),
-                Item::Type(_) | Item::Program(_) => None,
+                Item::Type(_) | Item::Program(_) | Item::Global(_) => None,
             })
         };
 
@@ -518,6 +537,24 @@ impl<'c> Generator<'c> {
             })
             .collect();
 
+        // The checker has worked out every global variable's type, declared or not, so one it
+        // doesn't know of can't be.
+        let globals = checked
+            .program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Global(global) => Some(global),
+                _ => None,
+            })
+            .map(|global| {
+                let ty = checked
+                    .local_type(global.name.span.start)
+                    .unwrap_or_default();
+                (global, ty)
+            })
+            .collect();
+
         Generator {
             checked,
             builtins,
@@ -527,11 +564,72 @@ impl<'c> Generator<'c> {
             labels: Cell::new(0),
             loops: RefCell::new(Vec::new()),
             transactions: RefCell::new(Vec::new()),
+            globals,
         }
     }
 
     /// One routine, a function, a procedure, or the program, as a Rust function called `name`.
     /// A function's `result` is the type it returns.
+    /// The program's database, as Rust items of the `program` module: the struct of its global
+    /// variables, the static that holds the one there is, made with each variable's value, and
+    /// the functions that read it and change it. A global declared without a value holds a
+    /// relation, which starts empty.
+    fn database(&self, out: &mut String) -> Result<(), InternalError> {
+        out.push_str(
+            "    /// The program's database: its global variables, which only transactions reach.\n\
+             \x20   pub(super) struct __Database {\n",
+        );
+        for (global, ty) in &self.globals {
+            out.push_str(&format!(
+                "        {}: {},\n",
+                identifier(&global.name.text),
+                rust_type(ty)?
+            ));
+        }
+        out.push_str("    }\n\n");
+
+        out.push_str(
+            "    /// The database as the program starts, with each global variable's value.\n\
+             \x20   fn __database() -> __Database {\n",
+        );
+        self.temporaries.set(0);
+        let mut fields = Vec::new();
+        for (global, ty) in &self.globals {
+            let field = identifier(&global.name.text);
+            let value = match &global.value {
+                Some(value) => self.value(&Scope::new(), value, ty)?,
+                None if ty == "Boolean" => "false".to_owned(),
+                None => empty_relation(ty)?,
+            };
+            for temporary in self.pending.borrow_mut().drain(..) {
+                out.push_str(&format!("        let mut {temporary};\n"));
+            }
+            out.push_str(&format!(
+                "        let __{field}: {} = {value};\n",
+                rust_type(ty)?
+            ));
+            fields.push(format!("{field}: __{field}"));
+        }
+        out.push_str(&format!(
+            "        __Database {{ {} }}\n    }}\n\n",
+            fields.join(", ")
+        ));
+
+        out.push_str(
+            "    pub(super) static __DATABASE: ::std::sync::LazyLock<::std::sync::Mutex<__Database>> =\n\
+             \x20       ::std::sync::LazyLock::new(|| ::std::sync::Mutex::new(__database()));\n\n\
+             \x20   /// What `read` finds in the database, which is locked only while it looks.\n\
+             \x20   fn __read<T>(read: impl FnOnce(&__Database) -> T) -> T {\n\
+             \x20       read(&__DATABASE.lock().unwrap_or_else(::std::sync::PoisonError::into_inner))\n\
+             \x20   }\n\n\
+             \x20   /// Changes the database with `write`, locked only while it does.\n\
+             \x20   fn __write(write: impl FnOnce(&mut __Database)) {\n\
+             \x20       write(&mut __DATABASE.lock().unwrap_or_else(::std::sync::PoisonError::into_inner))\n\
+             \x20   }\n",
+        );
+        Ok(())
+    }
+
     fn routine(
         &self,
         name: &str,
@@ -575,17 +673,21 @@ impl<'c> Generator<'c> {
         for (variable, ty) in &outs {
             out.push_str(&format!("        let mut {variable}: {ty};\n"));
         }
-        let mut scope: Scope = heading
+        // The global variables are in scope throughout, but where a parameter or a local of
+        // the same name hides one.
+        let mut scope: Scope = self
+            .globals
             .iter()
-            .map(|parameter| {
-                let held = match parameter.mode {
-                    Mode::Const => Held::Shared,
-                    Mode::Var => Held::Borrowed,
-                    Mode::Out => Held::Owned,
-                };
-                (parameter.name.text.as_str(), (held, parameter.ty.text()))
-            })
+            .map(|(global, ty)| (global.name.text.as_str(), (Held::Global, ty.clone())))
             .collect();
+        for parameter in heading {
+            let held = match parameter.mode {
+                Mode::Const => Held::Shared,
+                Mode::Var => Held::Borrowed,
+                Mode::Out => Held::Owned,
+            };
+            scope.insert(parameter.name.text.as_str(), (held, parameter.ty.text()));
+        }
         self.temporaries.set(0);
         self.labels.set(0);
         self.statements(&mut scope, &body.statements, 2, out)?;
@@ -890,10 +992,19 @@ impl<'c> Generator<'c> {
     }
 
     /// An assignment, made where `scope` is in scope, as a Rust statement.
+    /// A global variable's value is worked out before the database is locked to store it, since
+    /// working it out may read the database.
     fn assignment(&self, scope: &Scope, assignment: &Assignment) -> Result<String, InternalError> {
-        let (_, ty) = self.variable(scope, &assignment.target)?;
-        let place = self.place_of(scope, &assignment.target)?;
+        let (held, ty) = self.variable(scope, &assignment.target)?;
         let value = self.value(scope, &assignment.value, ty)?;
+        if *held == Held::Global {
+            return Ok(format!(
+                "{{ let __value: {} = {value}; self::__write(|__database| __database.{} = __value); }}",
+                rust_type(ty)?,
+                identifier(&assignment.target.text)
+            ));
+        }
+        let place = self.place_of(scope, &assignment.target)?;
 
         Ok(format!("{place} = {value};"))
     }
@@ -994,6 +1105,7 @@ impl<'c> Generator<'c> {
         let (held, _) = self.variable(scope, name)?;
 
         Ok(match (held, is_copy(ty)) {
+            (Held::Global, _) => global(&variable),
             (Held::Borrowed, true) => format!("*{variable}"),
             (_, true) => variable,
             (Held::Owned, false) if self.checked.moves(name.span.start) => variable,
@@ -1017,6 +1129,8 @@ impl<'c> Generator<'c> {
                 let variable = identifier(&name.text);
                 let (held, _) = self.variable(scope, name)?;
                 Ok(match (held, is_copy(ty)) {
+                    (Held::Global, true) => global(&variable),
+                    (Held::Global, false) => format!("&{}", global(&variable)),
                     // A `const` parameter is already held the way it is passed on.
                     (Held::Shared, _) => variable,
                     (Held::Borrowed, true) => format!("*{variable}"),
@@ -2461,7 +2575,9 @@ impl<'c> Generator<'c> {
         match self.variable(scope, name)?.0 {
             Held::Borrowed => Ok(format!("*{variable}")),
             Held::Owned => Ok(variable),
-            Held::Shared => internal(format!("`{}` can't be changed", name.text)),
+            Held::Shared | Held::Global => {
+                internal(format!("`{}` can't be changed in place", name.text))
+            }
         }
     }
 
@@ -2487,6 +2603,13 @@ enum Held {
     Borrowed,
     /// An `out` parameter or a local variable: as a Rust local of the routine's own.
     Owned,
+    /// A global variable: in the program's database, which is read by copying.
+    Global,
+}
+
+/// A copy of the value of the global variable whose Rust name is `variable`.
+fn global(variable: &str) -> String {
+    format!("self::__read(|__database| __database.{variable}.clone())")
 }
 
 /// The variables in scope at some point in a routine, by name: how each is held, and its
@@ -2910,6 +3033,7 @@ mod program {
                     }
                 }
                 Item::Type(ty) => assert!(rust_type(&ty.name.text).is_ok(), "{}", ty.name.text),
+                Item::Global(global) => panic!("the prelude declares `{}`", global.name.text),
             }
         }
         for (heading, _) in LISTS {
@@ -3168,6 +3292,49 @@ mod program {
                 }
             }
         }",
+        );
+    }
+
+    #[test]
+    fn global_variables_are_in_a_database() {
+        let rust = generated(
+            "var left: Integer := 3;
+             var names: Relation {name: Text};
+             program {} [
+                 transaction [
+                     left := left - 1;
+                     var copy := left;
+                 ];
+             ];",
+        );
+        contains(
+            &rust,
+            "::detour_runtime::run(|_| { ::std::sync::LazyLock::force(&program::__DATABASE); \
+             program::__program(); })",
+        );
+        contains(
+            &rust,
+            "    pub(super) struct __Database {
+        left: ::detour_runtime::Integer,
+        names: ::detour_runtime::Relation,
+    }",
+        );
+        contains(
+            &rust,
+            "let __left: ::detour_runtime::Integer = ::detour_runtime::Integer::from(3_i64);",
+        );
+        contains(&rust, "__Database { left: __left, names: __names }");
+        contains(
+            &rust,
+            "{ let __value: ::detour_runtime::Integer = ::detour_runtime::subtract(\
+             &self::__read(|__database| __database.left.clone()), \
+             &::detour_runtime::Integer::from(1_i64)); \
+             self::__write(|__database| __database.left = __value); }",
+        );
+        contains(
+            &rust,
+            "let mut copy: ::detour_runtime::Integer = \
+             self::__read(|__database| __database.left.clone());",
         );
     }
 

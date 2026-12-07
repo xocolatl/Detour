@@ -7,7 +7,7 @@
 
   <grammar>
     <production name="program-text"><nt>declaration</nt>*</production>
-    <production name="declaration"><nt>type-declaration</nt> | <nt>procedure-declaration</nt> | <nt>function-declaration</nt> | <nt>program-declaration</nt></production>
+    <production name="declaration"><nt>type-declaration</nt> | <nt>procedure-declaration</nt> | <nt>function-declaration</nt> | <nt>global-variable</nt> | <nt>program-declaration</nt></production>
   </grammar>
 
   <p>The order of the declarations has no meaning: a declaration can use what any other
@@ -206,6 +206,56 @@ function area{width: Integer, height: Integer} -> Integer;
 
     <p>Without a body, this would declare a built-in function, so outside the prelude it is an
     error.</p>
+  </section>
+
+  <section id="global-variables">
+    <title>Global variables</title>
+
+    <grammar>
+      <production name="global-variable"><t>var</t> <nt>name</nt> ( <t>:</t> <nt>type</nt> ( <t>:=</t> <nt>expression</nt> )? | <t>:=</t> <nt>expression</nt> ) <t>;</t></production>
+    </grammar>
+
+    <p>A <term>global variable</term> is declared as a local variable is (see <ref
+    to="local-variables"/>), but among the program's declarations, and is in scope in every
+    procedure and in the program declaration, but where a parameter or a local of the same name
+    hides it. The global variables make up the program's <term>database</term>, which only a
+    transaction can read or change (see <ref to="transactions"/>): a use of one anywhere else is
+    an error. So no function can use one, since a function can't have a transaction, and
+    neither can another global variable's value. No two global variables can have the same
+    name, and only a program can declare them.</p>
+
+    <p>The database is made before the program starts, with each global variable's value, which
+    it keeps from one transaction to the next. A global variable declared without a value must
+    be of a relation type, a Boolean included, and starts empty, or <code>false</code>: one of
+    any other type must be declared with its value, since nothing could prove that it is given
+    one before it is used. Its type is its value's if it isn't declared.</p>
+
+    <p>A global variable can't be passed as <code>var</code> or <code>out</code>, since the
+    procedure could change it by its own name as well as by the parameter.</p>
+
+    <example kind="program" exit="42">
+var left: Integer := 3;
+var names: Relation {name: Text};
+
+program {var exit_code: Integer} [
+    transaction [
+        names := names union Relation{ {name: "Ann"}, {name: "Bo"} };
+        call take{n: 1};
+    ];
+    transaction [
+        exit_code := left * 20 + count{names};
+    ];
+];
+
+procedure take{n: Integer} [
+    transaction [
+        left := left - n;
+    ];
+];
+    </example>
+
+    <p><code>take</code> leaves <code>left</code> at 2, and the second transaction finds it so,
+    with two names, so the program ends with exit status 42.</p>
   </section>
 
   <section id="program-declarations">

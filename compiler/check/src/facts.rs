@@ -102,9 +102,15 @@ pub(crate) struct Facts {
     /// `{type, supertype}`: each declared type and each type it is declared an immediate
     /// subtype of.
     pub supertypes: Relation,
-    /// `{routine, start, end}`: each transaction statement, by its routine and where its keyword
-    /// is.
+    /// `{statement, routine, start, end}`: each transaction statement, with its routine and
+    /// where its keyword is.
     pub transactions: Relation,
+    /// `{declaration, variable}`: each global variable, by its declaration, with its name.
+    pub globals: Relation,
+    /// `{declaration, type}`: the type of each global variable declared with one.
+    pub global_types: Relation,
+    /// `{declaration, expression}`: the value each global variable is declared with, if any.
+    pub global_initializers: Relation,
     /// `{routine, name, kind}`: every function and procedure. `kind` is `"function"` or
     /// `"procedure"`.
     pub operators: Relation,
@@ -329,8 +335,25 @@ impl Facts {
             types: relation(&[("type", Text), ("declaration", Integer)], rows.types)?,
             supertypes: relation(&[("type", Text), ("supertype", Text)], rows.supertypes)?,
             transactions: relation(
-                &[("routine", Integer), ("start", Integer), ("end", Integer)],
+                &[
+                    ("statement", Integer),
+                    ("routine", Integer),
+                    ("start", Integer),
+                    ("end", Integer),
+                ],
                 rows.transactions,
+            )?,
+            globals: relation(
+                &[("declaration", Integer), ("variable", Text)],
+                rows.globals,
+            )?,
+            global_types: relation(
+                &[("declaration", Integer), ("type", Text)],
+                rows.global_types,
+            )?,
+            global_initializers: relation(
+                &[("declaration", Integer), ("expression", Integer)],
+                rows.global_initializers,
             )?,
             operators: relation(
                 &[("routine", Integer), ("name", Text), ("kind", Text)],
@@ -685,6 +708,9 @@ struct Rows {
     types: Vec<Vec<Value>>,
     supertypes: Vec<Vec<Value>>,
     transactions: Vec<Vec<Value>>,
+    globals: Vec<Vec<Value>>,
+    global_types: Vec<Vec<Value>>,
+    global_initializers: Vec<Vec<Value>>,
     operators: Vec<Vec<Value>>,
     programs: Vec<Vec<Value>>,
     parameters: Vec<Vec<Value>>,
@@ -822,7 +848,41 @@ impl Rows {
                         program.body.as_ref(),
                     );
                 }
+
+                Item::Global(global) => self.global(which, checked, global),
             }
+        }
+    }
+
+    /// A global variable, declared in `file`. Its value, if it is declared with one, is
+    /// evaluated by a statement of its own, which is in no routine's block and no transaction.
+    fn global(&mut self, which: &str, checked: bool, global: &Local) {
+        let number = self.declare(&global.name.span, which);
+        self.globals.push(vec![number.into(), text(&global.name)]);
+        if let Some(ty) = &global.ty {
+            self.global_types
+                .push(vec![number.into(), ty.text().into()]);
+        }
+        if !checked {
+            return;
+        }
+
+        if let Some(ty) = &global.ty {
+            self.type_uses_in(ty, "global");
+        }
+        if let Some(value) = &global.value {
+            let (statement, block) = (self.number(), self.number());
+            let place = Place {
+                routine: number,
+                which,
+                enclosing: Vec::new(),
+                loops: Vec::new(),
+                commit: None,
+            };
+            self.place_statement(&place, statement, block, 0);
+            let expression = self.expression(number, statement, value);
+            self.global_initializers
+                .push(vec![number.into(), expression.into()]);
         }
     }
 
@@ -939,7 +999,7 @@ impl Rows {
                 Statement::Transaction(transaction) => {
                     let [start, end] = span(&transaction.keyword);
                     self.transactions
-                        .push(vec![place.routine.into(), start, end]);
+                        .push(vec![node.into(), place.routine.into(), start, end]);
                     let mut inside = place.clone();
                     inside.enclosing.push(node);
                     inside.commit = Some(after);

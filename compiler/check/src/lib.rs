@@ -52,8 +52,8 @@ pub struct Checked {
     /// `{argument, parameter}`: the parameter each argument of a resolved call goes to.
     /// `argument` is the byte position where the argument starts in the program.
     pub arguments: Relation,
-    /// `{local, type}`: the type of each local variable, declared or inferred. `local` is the
-    /// byte position of the variable's name in its declaration.
+    /// `{local, type}`: the type of each local or global variable, declared or inferred. `local`
+    /// is the byte position of the variable's name in its declaration.
     pub locals: Relation,
     /// `{expression}`: the variables read for their values whose values can be moved rather
     /// than copied, since nothing needs them afterwards. `expression` is the byte position of
@@ -137,7 +137,7 @@ impl Checked {
             .collect()
     }
 
-    /// The type of the local variable whose name is at `position` in its declaration.
+    /// The type of the local or global variable whose name is at `position` in its declaration.
     pub fn local_type(&self, position: usize) -> Option<String> {
         let found = self.locals.and(&at("local", position)).ok()?;
         let tuple = found.tuples().first()?;

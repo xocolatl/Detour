@@ -29,6 +29,9 @@ pub enum Item {
     Type(TypeDeclaration),
     Operator(Operator),
     Program(Program),
+    /// `var name: Type;`, `var name: Type := value;`, or `var name := value;`: a global
+    /// variable, in the program's database, written as a local variable is.
+    Global(Local),
 }
 
 /// `type Name;`, `type Name is Supertype;`, or `type Name is {Supertype, ...};`: a type with no

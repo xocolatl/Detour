@@ -3295,3 +3295,84 @@ fn a_transaction_ends_at_its_end_or_at_a_commit() {
         )]
     );
 }
+
+#[test]
+fn global_variables_are_reached_only_through_transactions() {
+    let src = format!(
+        "{}\nvar left: Integer := 3;\nvar names: Relation {{name: Text}};\nvar copy := left;\n\
+         procedure keep{{var v: Integer}} [ ];\n\
+         function peek{{}} -> Integer [ left ];",
+        in_program(
+            r#"transaction [
+                   left := left - 1;
+                   names := names union Relation{ {name: "Ann"} };
+                   var count := left;
+               ];
+               left := 0;
+               call print{line: "x"};
+               transaction [ call keep{var v: left}; ];
+               transaction [ var left := "hidden"; call print{line: left}; ];"#,
+        )
+    );
+    let outside = "is in the program's database, so only a transaction can read or change it";
+    assert_eq!(
+        problems(&src),
+        [
+            problem(&format!("`left` {outside}"), "left"),
+            problem(
+                "`left` is in the program's database, so it can't be passed as `var`",
+                "var v: left"
+            ),
+            problem(&format!("`left` {outside}"), "left"),
+            problem(&format!("`left` {outside}"), "left"),
+        ]
+    );
+
+    // A global's type is its declared one, or its value's.
+    let src = format!(
+        "{}\nvar greeting := \"hi\";",
+        in_program("transaction [ var g := greeting; ];")
+    );
+    assert_eq!(problems(&src), []);
+    assert_eq!(
+        check(&src)
+            .local_type(position(&src, "greeting :=", 0))
+            .as_deref(),
+        Some("Text")
+    );
+}
+
+#[test]
+fn global_variables_have_values_from_the_start() {
+    // A relation, Boolean among them, starts empty; anything else must be given its value.
+    let src = format!(
+        "{PROGRAM}var names: Relation {{name: Text}};\nvar done: Boolean;\nvar left: Integer;\n\
+         var wrong: Text := 1;\nvar left: Integer := 2;"
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "`left` must be declared with its value, since a global of type `Integer` can't \
+                 be without one",
+                "left"
+            ),
+            problem(
+                "there is more than one global variable named `left`",
+                "left"
+            ),
+            problem("`wrong` takes `Text`, but this value is `Integer`", "1"),
+            problem(
+                "there is more than one global variable named `left`",
+                "left"
+            ),
+        ]
+    );
+    assert_eq!(
+        prelude_problems("type Integer; var left: Integer := 1;"),
+        [problem(
+            "the prelude can't declare global variables yet",
+            "left"
+        )]
+    );
+}

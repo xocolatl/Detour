@@ -106,6 +106,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     scope(f, &v, &mut found)?;
     locals(f, &v, &mut found)?;
     assignments(f, &v, &mut found)?;
+    globals(f, &v, &mut found)?;
     definite_assignment(f, &v, &mut found)?;
     function_bodies(f, &v, &mut found)?;
     relation_literals(f, &v, &mut found)?;
@@ -123,12 +124,17 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     // where they start.
     /*
         const locals: Relation {local: Integer, type: Text} =
-            join{f.locals, v.types, f.declarations}
+            join{
+                union{f.locals project {declaration}, f.globals project {declaration}},
+                v.types,
+                f.declarations,
+            }
             project {start as local, type};
     */
     let locals = f
         .locals
         .project(&["declaration"])?
+        .or(&f.globals.project(&["declaration"])?)?
         .and(&v.types)?
         .and(&f.declarations.project(&["declaration", "start"])?)?
         .project(&["start", "type"])?
@@ -5166,6 +5172,167 @@ impl Bindings {
     }
 }
 
+/// Global variables, which are in the program's database. Only a transaction can read or change
+/// one, so no function can, nor can another global's value. One declared without a value holds
+/// a relation, which starts empty, since nothing could prove that one of another type is
+/// assigned before it is read. Only a program declares them, for now.
+fn globals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const inside: Relation {statement: Integer} =
+            f.ancestors
+            matching (f.transactions project {statement as ancestor})
+            project {statement};
+
+        const read_outside: Relation {
+            expression: Integer, declaration: Integer, variable: Text, start: Integer,
+            end: Integer,
+        } = v.bound
+            join f.expressions
+            not matching inside
+            project {expression, declaration}
+            join f.globals
+            join f.expression_spans;
+
+        const changed_outside: Relation {
+            assignment: Integer, declaration: Integer, variable: Text, start: Integer,
+            end: Integer,
+        } = v.assigned
+            join (f.assignments project {assignment, statement})
+            not matching inside
+            project {assignment, declaration}
+            join f.globals
+            join f.assignment_spans;
+    */
+    let inside = f
+        .ancestors
+        .and(
+            &f.transactions
+                .project(&["statement"])?
+                .rename("statement", "ancestor")?,
+        )?
+        .project(&["statement"])?;
+    let outside = |uses: &Relation, spans: &Relation| -> Result<Relation, Error> {
+        uses.and_not(&inside)?.and(&f.globals)?.and(spans)
+    };
+    let read_outside = outside(
+        &v.bound
+            .and(&f.expressions.project(&["expression", "statement"])?)?,
+        &f.expression_spans,
+    )?;
+    let changed_outside = outside(
+        &v.assigned
+            .and(&f.assignments.project(&["assignment", "statement"])?)?,
+        &f.assignment_spans,
+    )?;
+    for uses in [&read_outside, &changed_outside] {
+        report(found, uses, |row| {
+            format!(
+                "`{}` is in the program's database, so only a transaction can read or change it",
+                row.text("variable")
+            )
+        });
+    }
+
+    /*
+        const valueless: Relation {
+            declaration: Integer, variable: Text, type: Text, file: Text, start: Integer,
+            end: Integer,
+        } = f.globals
+            not matching f.global_initializers
+            join f.global_types
+            not matching relation_types{f.global_types project {type}}
+            join f.declarations
+            where file = f.checked;
+    */
+    let valueless = f
+        .globals
+        .and_not(&f.global_initializers.project(&["declaration"])?)?
+        .and(&f.global_types)?
+        .and_not(&relation_types(&f.global_types.project(&["type"])?)?)?;
+    report(found, &in_checked(&valueless, f)?, |row| {
+        format!(
+            "`{}` must be declared with its value, since a global of type `{}` can't be \
+             without one",
+            row.text("variable"),
+            row.text("type")
+        )
+    });
+
+    /*
+        const mistyped: Relation {
+            declaration: Integer, expression: Integer, variable: Text, variable_type: Text,
+            type: Text, start: Integer, end: Integer,
+        } = join{
+                f.globals,
+                f.global_initializers,
+                f.global_types rename {type as variable_type},
+                v.expression_types,
+            }
+            where type <> variable_type
+            not matching (proper_supertypes{f} rename {supertype as variable_type})
+            join f.expression_spans;
+    */
+    let mistyped = unfitting(
+        f,
+        &f.globals
+            .and(&f.global_initializers)?
+            .and(&f.global_types.rename("type", "variable_type")?)?
+            .and(&v.expression_types)?,
+        "type",
+        "variable_type",
+    )?
+    .and(&f.expression_spans)?;
+    report(found, &mistyped, |row| {
+        format!(
+            "`{}` takes `{}`, but this value is `{}`",
+            row.text("variable"),
+            row.text("variable_type"),
+            row.text("type")
+        )
+    });
+
+    /*
+        const duplicates: Relation {
+            declaration: Integer, variable: Text, file: Text, start: Integer, end: Integer,
+        } = f.globals
+            where count{f.globals{variable}} > 1
+            join f.declarations
+            where file = f.checked;
+    */
+    let duplicates = more_than_one(&f.globals, "declaration", &["declaration", "variable"])?;
+    report(found, &in_checked(&duplicates, f)?, |row| {
+        format!(
+            "there is more than one global variable named `{}`",
+            row.text("variable")
+        )
+    });
+
+    if f.checked == PRELUDE {
+        report(found, &in_checked(&f.globals, f)?, |_| {
+            "the prelude can't declare global variables yet".to_owned()
+        });
+    }
+
+    Ok(())
+}
+
+/// `{type}`: those of the `type`s of `types` that are relation types, Boolean, the type of the
+/// relations with no attributes, among them.
+fn relation_types(types: &Relation) -> Result<Relation, Error> {
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    for tuple in types.tuples() {
+        let row = Row {
+            relation: types,
+            tuple,
+        };
+        let ty = row.text("type");
+        if ty == "Boolean" || matches!(parse_type(ty), Some(TypeExpression::Relation { .. })) {
+            rows.push(vec![ty.into()]);
+        }
+    }
+    Relation::new(vec![Attribute::new("type", Type::Text)], rows)
+}
+
 /// Arguments passed as `var` or `out`: they must be variables that may be changed, and no
 /// variable may be passed that way twice in one call, since the order in which the changes
 /// would be copied back is undefined.
@@ -5198,6 +5365,13 @@ fn passing_to_be_changed(
             declaration: Integer, type: Text, variable_mode: Text, start: Integer, end: Integer,
         } = passed
             where variable_mode = "const"
+            join f.argument_spans;
+
+        const global: Relation {
+            argument: Integer, call: Integer, mode: Text, expression: Integer, variable: Text,
+            declaration: Integer, type: Text, variable_mode: Text, start: Integer, end: Integer,
+        } = passed
+            where variable_mode = "global"
             join f.argument_spans;
 
         const changed: Relation {argument: Integer, call: Integer, variable: Text} =
@@ -5234,6 +5408,19 @@ fn passing_to_be_changed(
         )
     });
 
+    // The procedure could reach a global variable by its name as well as by the parameter, so
+    // the two names for one variable would make the order of the changes matter.
+    let global = passed
+        .and(&constant("variable_mode", "global"))?
+        .and(&f.argument_spans)?;
+    report(found, &global, |row| {
+        format!(
+            "`{}` is in the program's database, so it can't be passed as `{}`",
+            row.text("variable"),
+            row.text("mode")
+        )
+    });
+
     let changed = passed.project(&["argument", "call", "variable"])?;
     let twice =
         more_than_one(&changed, "argument", &["argument", "variable"])?.and(&f.argument_spans)?;
@@ -5251,10 +5438,11 @@ fn passing_to_be_changed(
 
 /// Which variable each name refers to, and the variables' types.
 struct Variables {
-    /// `{declaration, statement, variable}`: each variable in scope at each statement, by its
-    /// declaration, with its name. A parameter is in scope throughout its routine, and a local
-    /// variable or constant in the statements after its declaration in its block, and in
-    /// everything those statements contain.
+    /// `{declaration, statement, variable}`: each parameter and local in scope at each
+    /// statement, by its declaration, with its name. A parameter is in scope throughout its
+    /// routine, and a local variable or constant in the statements after its declaration in its
+    /// block, and in everything those statements contain. Global variables are in scope too,
+    /// wherever none of these has their name, but aren't among them.
     visible: Relation,
     /// `{declaration}`: the variables a routine owns, rather than its caller: its `out`
     /// parameters and its local variables. They are the ones that start without a value, and
@@ -5266,8 +5454,9 @@ struct Variables {
     /// `{assignment, declaration}`: the variable each assignment assigns.
     assigned: Relation,
     /// `{declaration, type, variable_mode}`: each variable whose type is known, with its type,
-    /// and the mode it can be used in: a parameter's mode, `"local"` for a local variable, or
-    /// `"const"` for a local constant, which is read like a `const` parameter.
+    /// and the mode it can be used in: a parameter's mode, `"local"` for a local variable,
+    /// `"const"` for a local constant, which is read like a `const` parameter, or `"global"` for
+    /// a global variable.
     types: Relation,
     /// `{expression, variable, declaration, type, variable_mode}`: every expression that names a
     /// variable whose type is known, with the variable's type and mode.
@@ -5323,6 +5512,16 @@ impl Variables {
 
             const visible: Relation {declaration: Integer, statement: Integer, variable: Text} =
                 union{parameters, locals} join names;
+
+            -- A global variable is in scope at every statement, but where a parameter or a local
+            -- of its name is: they hide it.
+            const in_scope: Relation {declaration: Integer, statement: Integer, variable: Text} =
+                union{
+                    visible,
+                    f.globals
+                        times (f.statements project {statement})
+                        not matching (visible project {statement, variable}),
+                };
         */
         let names = f
             .parameters
@@ -5348,28 +5547,32 @@ impl Variables {
             .and_relconst(&Relconst::less("declared", "position"))?
             .project(&["declaration", "statement"])?;
         let visible = parameters.or(&locals)?.and(&names)?;
+        let in_scope = visible.or(&f
+            .globals
+            .and(&f.statements.project(&["statement"])?)?
+            .and_not(&visible.project(&["statement", "variable"])?)?)?;
 
         // A name refers to the variable of that name in scope at the statement that uses it.
         /*
             const bound: Relation {expression: Integer, declaration: Integer} =
-                join{f.references, f.expressions, visible} project {expression, declaration};
+                join{f.references, f.expressions, in_scope} project {expression, declaration};
 
             const assigned: Relation {assignment: Integer, declaration: Integer} =
                 f.assignments
                 rename {target as variable}
-                join visible
+                join in_scope
                 project {assignment, declaration};
         */
         let bound = f
             .references
             .and(&f.expressions.project(&["expression", "statement"])?)?
-            .and(&visible)?
+            .and(&in_scope)?
             .project(&["expression", "declaration"])?;
         let assigned = f
             .assignments
             .project(&["assignment", "target", "statement"])?
             .rename("target", "variable")?
-            .and(&visible)?
+            .and(&in_scope)?
             .project(&["assignment", "declaration"])?;
 
         // The types known without looking at variables are the literals'. An operation's is the
@@ -5404,10 +5607,20 @@ impl Variables {
                 const from_values: Relation {declaration: Integer, type: Text} =
                     untyped join values project {declaration, type};
 
+                -- A global variable declared without a type has its value's.
+                const global_types: Relation {declaration: Integer, type: Text} = union{
+                    f.global_types,
+                    f.global_initializers
+                        not matching f.global_types
+                        join values
+                        project {declaration, type},
+                };
+
                 const known: Relation {declaration: Integer, type: Text} = union{
                     f.parameters project {declaration, type},
                     f.local_types,
                     from_values,
+                    global_types,
                 };
 
                 const from_copies: Relation {declaration: Integer, type: Text} =
@@ -5427,6 +5640,7 @@ impl Variables {
                         local_types
                             matching f.constants
                             times Relation{ {variable_mode: "const"} },
+                        global_types times Relation{ {variable_mode: "global"} },
                     };
 
                 const referenced: Relation {
@@ -5497,11 +5711,17 @@ impl Variables {
             .tclose()?;
         loop {
             let from_values = untyped.and(&values)?.project(&["declaration", "type"])?;
+            let global_types = f.global_types.or(&f
+                .global_initializers
+                .and_not(&f.global_types.project(&["declaration"])?)?
+                .and(&values)?
+                .project(&["declaration", "type"])?)?;
             let known = f
                 .parameters
                 .project(&["declaration", "type"])?
                 .or(&f.local_types)?
-                .or(&from_values)?;
+                .or(&from_values)?
+                .or(&global_types)?;
             let from_copies = copies
                 .and(&known.rename("declaration", "source")?)?
                 .project(&["declaration", "type"])?;
@@ -5516,7 +5736,8 @@ impl Variables {
                     .and(&constant("variable_mode", "local"))?)?
                 .or(&local_types
                     .and(&f.constants)?
-                    .and(&constant("variable_mode", "const"))?)?;
+                    .and(&constant("variable_mode", "const"))?)?
+                .or(&global_types.and(&constant("variable_mode", "global"))?)?;
             let referenced = f.references.and(&bound)?.and(&types)?;
             let expression_types = values.or(&referenced.project(&["expression", "type"])?)?;
 

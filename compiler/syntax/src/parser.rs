@@ -335,13 +335,14 @@ impl<'s> Parser<'s> {
             Some("type") => self.type_declaration(),
             Some("function" | "procedure") => self.operator(),
             Some("program") => self.program(),
-            Some(word @ ("var" | "const")) => {
+            Some("var") => self.local().map(Item::Global),
+            Some("const") => {
                 let span = self.here();
-                self.unsupported(span, &format!("`{word}` declarations"));
+                self.unsupported(span, "`const` declarations");
                 None
             }
             _ => {
-                self.expected("a type, function, procedure, or program declaration");
+                self.expected("a type, function, procedure, global, or program declaration");
                 None
             }
         }
@@ -2165,7 +2166,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 Item::Operator(operator) => Some(operator),
-                Item::Type(_) | Item::Program(_) => None,
+                Item::Type(_) | Item::Program(_) | Item::Global(_) => None,
             })
             .collect()
     }
@@ -2652,6 +2653,37 @@ mod tests {
     }
 
     #[test]
+    fn global_variables_are_declared_as_local_ones_are() {
+        let src = "var left: Integer := 3; var names: Relation {name: Text}; var flag := true;";
+        assert_eq!(problems(src), []);
+        let globals: Vec<(String, Option<String>, bool)> = parse(src)
+            .file
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Global(global) => (
+                    global.name.text.clone(),
+                    global.ty.as_ref().map(TypeExpression::text),
+                    global.value.is_some(),
+                ),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            globals,
+            [
+                ("left".to_owned(), Some("Integer".to_owned()), true),
+                (
+                    "names".to_owned(),
+                    Some("Relation {name: Text}".to_owned()),
+                    false
+                ),
+                ("flag".to_owned(), None, true),
+            ]
+        );
+    }
+
+    #[test]
     fn transactions() {
         let src = "procedure p{} [
             transaction [ call q{}; transaction [ commit; ]; if a then [ commit; ]; ];
@@ -3058,8 +3090,11 @@ mod tests {
             [problem("type definitions aren't supported yet", "{")]
         );
         assert_eq!(
-            problems("var db: Database { r: Relation {a: Integer} key {a}, }"),
-            [problem("`var` declarations aren't supported yet", "var")]
+            problems("const answer = 42;"),
+            [problem(
+                "`const` declarations aren't supported yet",
+                "const"
+            )]
         );
         assert_eq!(
             problems("procedure p{} [ call q{3.0}; ];"),
@@ -3594,6 +3629,7 @@ mod tests {
                 Item::Type(t) => t.name.text.clone(),
                 Item::Operator(o) => o.name.text.clone(),
                 Item::Program(_) => "program".to_owned(),
+                Item::Global(g) => g.name.text.clone(),
             })
             .collect();
         assert_eq!(names, ["Text", "r"]);
