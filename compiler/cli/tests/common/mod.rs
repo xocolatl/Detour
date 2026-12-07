@@ -1,11 +1,15 @@
 //! What the tests that run the `detour` command share.
 //!
 //! They share one cache in Cargo's directory for test files, so the runtime is compiled only
-//! once however many programs they build.
+//! once however many programs they build. Each test file compiles this module for itself and
+//! uses only some of it, so the rest isn't reported as unused.
+
+#![allow(dead_code)]
 
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 /// Runs the `detour` command with `args`.
 pub fn detour(args: &[&str]) -> Output {
@@ -14,6 +18,26 @@ pub fn detour(args: &[&str]) -> Output {
         .env("DETOUR_CACHE", scratch().join("cache"))
         .output()
         .unwrap()
+}
+
+/// Runs the `detour` command with `args`, with `input` as its standard input, which `detour run`
+/// passes on to the program it runs.
+pub fn detour_with_input(args: &[&str], input: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_detour"))
+        .args(args)
+        .env("DETOUR_CACHE", scratch().join("cache"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
 }
 
 /// A directory for this test run's files.

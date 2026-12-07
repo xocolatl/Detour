@@ -1,6 +1,8 @@
 //! Types and values.
 //!
 //! A value is a scalar, of one of a few built-in types, or a relation, whose type is its heading.
+//! A stream is a scalar too: a value that names a stream the runtime has open, so that streams
+//! can be held in relations like any other value.
 //! User-defined types with possreps, and tuple-valued attributes, will come later. Values of
 //! different types are never compared with each other, because every attribute has a single
 //! type; the derived ordering across variants exists only so that tuples can be sorted.
@@ -32,6 +34,8 @@ pub enum Type {
     Integer,
     Text,
     Approximate,
+    /// The streams, of every mode: which modes a stream has is the checker's concern.
+    Stream,
     /// The relations with this heading.
     Relation(Heading),
 }
@@ -44,12 +48,12 @@ impl Type {
     /// Boolean has two, and Approximate one for each binary64 bit pattern but the infinities,
     /// the NaNs, and negative zero. A relation of a relation type is any set of its tuples, of
     /// which there are as many as combinations of its attributes' values. Integer and Text
-    /// have infinitely many.
+    /// have infinitely many, and so do streams, whose names aren't bounded.
     pub fn count(&self) -> Option<u128> {
         match self {
             Type::Boolean => Some(2),
             Type::Approximate => Some((1 << 64) - (1 << 53) - 1),
-            Type::Integer | Type::Text => None,
+            Type::Integer | Type::Text | Type::Stream => None,
             Type::Relation(heading) => {
                 let mut tuples: u128 = 1;
                 for attribute in heading.attributes() {
@@ -111,8 +115,9 @@ impl Type {
                     })
                     .collect()
             }
-            // Integer and Text have infinitely many values, and Approximate more than the limit.
-            Type::Integer | Type::Text | Type::Approximate => {
+            // Integer, Text, and streams have infinitely many values, and Approximate more than
+            // the limit.
+            Type::Integer | Type::Text | Type::Stream | Type::Approximate => {
                 unreachable!("a type with more values than the limit")
             }
         })
@@ -127,6 +132,7 @@ impl fmt::Display for Type {
             Type::Integer => f.write_str("Integer"),
             Type::Text => f.write_str("Text"),
             Type::Approximate => f.write_str("Approximate"),
+            Type::Stream => f.write_str("Stream"),
             Type::Relation(heading) => {
                 f.write_str("Relation {")?;
                 for (i, attribute) in heading.attributes().iter().enumerate() {
@@ -183,6 +189,24 @@ pub enum Value {
     Text(Text),
     Approximate(Approximate),
     Relation(RelationValue),
+    Stream(Stream),
+}
+
+/// A stream, by the number the runtime knows it by. Two are equal when they name the same
+/// stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Stream(pub u64);
+
+impl fmt::Display for Stream {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "stream {}", self.0)
+    }
+}
+
+impl From<Stream> for Value {
+    fn from(stream: Stream) -> Value {
+        Value::Stream(stream)
+    }
 }
 
 /// An Integer too large for an `i64`, as a value holds one.
@@ -197,7 +221,8 @@ impl Value {
             (Value::Boolean(_), Type::Boolean)
             | (Value::Integer(_) | Value::BigInteger(_), Type::Integer)
             | (Value::Text(_), Type::Text)
-            | (Value::Approximate(_), Type::Approximate) => true,
+            | (Value::Approximate(_), Type::Approximate)
+            | (Value::Stream(_), Type::Stream) => true,
             (Value::Relation(relation), Type::Relation(heading)) => {
                 relation.relation().layout() == heading.attributes()
             }
@@ -212,6 +237,7 @@ impl Value {
             Value::Text(_) => Type::Text,
             Value::Approximate(_) => Type::Approximate,
             Value::Relation(relation) => Type::Relation(relation.heading()),
+            Value::Stream(_) => Type::Stream,
         }
     }
 
@@ -234,6 +260,7 @@ impl Value {
             Value::Text(_) => 2,
             Value::Approximate(_) => 3,
             Value::Relation(_) => 4,
+            Value::Stream(_) => 5,
         }
     }
 
@@ -261,6 +288,7 @@ impl Ord for Value {
             (Value::Boolean(left), Value::Boolean(right)) => left.cmp(right),
             (Value::Approximate(left), Value::Approximate(right)) => left.cmp(right),
             (Value::Relation(left), Value::Relation(right)) => left.cmp(right),
+            (Value::Stream(left), Value::Stream(right)) => left.cmp(right),
             _ => self.compare_forms(other),
         }
     }
@@ -479,6 +507,7 @@ impl fmt::Display for Value {
             Value::Text(text) => write!(f, "{text:?}"),
             Value::Approximate(approximate) => write!(f, "{approximate}"),
             Value::Relation(relation) => write!(f, "{}", relation.relation()),
+            Value::Stream(stream) => write!(f, "{stream}"),
         }
     }
 }

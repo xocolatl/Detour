@@ -6,7 +6,7 @@ mod common;
 
 use std::process::Command;
 
-use common::{detour, program, scratch, stderr, stdout};
+use common::{detour, detour_with_input, program, scratch, stderr, stdout};
 
 const HELLO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/hello.detour");
 
@@ -613,6 +613,53 @@ fn a_loop_with_no_condition_runs_until_a_break() {
     let output = detour(&["run", &file]);
     // 1 + 3 + 5 + 7 + 9.
     assert_eq!(output.status.code(), Some(25), "{}", stderr(&output));
+}
+
+#[test]
+fn programs_read_and_write_the_standard_streams() {
+    let file = program(
+        "streams.detour",
+        r#"program {
+    const input: ReadStream, const output: WriteStream, const error: WriteStream,
+    var exit_code: Integer,
+} [
+    loop [
+        var line: Relation {line: Text};
+        call read_line{stream: input, out line};
+        if count{line} = 0 then [ break; ];
+        call write_line{stream: output, line: value_from{line}};
+        exit_code := exit_code + 1;
+    ];
+    call write{stream: output, text: "done"};
+    call write_line{stream: error, line: "finished"};
+];
+"#,
+    );
+    // The last line needn't end with a line break, and a carriage return before a line feed is
+    // part of the line break.
+    let output = detour_with_input(&["run", &file], "one\ntwo\r\nthree");
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "one\ntwo\nthree\ndone");
+    assert_eq!(stderr(&output), "finished\n");
+}
+
+#[test]
+fn relations_hold_streams() {
+    // Two streams are equal when they name the same stream, so the relation holds two tuples,
+    // and a stream taken out of one is written to.
+    let file = program(
+        "stream_relations.detour",
+        r#"program {const output: WriteStream, const error: WriteStream, var exit_code: Integer} [
+    const streams = Relation{ {s: output}, {s: error}, {s: output} };
+    call write_line{stream: value_from{streams where s = error}, line: "to standard error"};
+    exit_code := count{streams};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "to standard error\n");
+    assert_eq!(stdout(&output), "");
 }
 
 #[test]

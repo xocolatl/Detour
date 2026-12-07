@@ -86,9 +86,17 @@
         <cell>the sequences of characters, of any length, including the empty one</cell>
         <cell><ref to="text-literals"/>, <ref to="text-operations"/></cell>
       </row>
+      <row>
+        <cell>Stream</cell>
+        <cell>the streams a program reads text from or writes text to, each value naming one;
+        its subtypes are ReadStream, the streams that can be read from, WriteStream, those
+        that can be written to, and ReadWriteStream, those that can be both, and so are of
+        both</cell>
+        <cell><ref to="prelude"/></cell>
+      </row>
     </table>
 
-    <p>Boolean and Approximate have finitely many values, while Integer and Text have
+    <p>Boolean and Approximate have finitely many values, while Integer, Text, and Stream have
     infinitely many. A relation type has finitely many values when all its attributes' types
     do (see <ref to="relation-types"/>). Whether a type has finitely many values matters to
     the relations that may have infinitely many tuples (see <ref to="infinite-relations"/>).</p>

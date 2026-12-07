@@ -5,7 +5,8 @@
 //!
 //! - Every example, made into a whole program as its kind says (see `specification/schema.rng`),
 //!   has no problems, or at least one if the example says it isn't valid Detour. One that gives
-//!   an exit status or output is run, and must end with that status and write that output. An
+//!   an exit status or output is run, with any input it gives as its standard input, and must
+//!   end with that status and write that output. An
 //!   expression followed by a comment that starts with a literal must equal that literal.
 //! - The prelude's example is the implementation's prelude, token for token.
 //! - The symbols are exactly the ones the lexer reads.
@@ -20,7 +21,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::process::Command;
 
-use common::{detour, program, stderr, stdout};
+use common::{detour_with_input, program, stderr, stdout};
 use detour_check::{PRELUDE, check, check_prelude};
 use detour_syntax::highlight::Highlight;
 use detour_syntax::lexer::{Token, TokenKind, lex};
@@ -45,6 +46,7 @@ struct Example {
     valid: bool,
     exit: Option<i32>,
     given: String,
+    input: String,
     output: Option<String>,
     text: String,
 }
@@ -96,6 +98,7 @@ fn read_manifest(text: &str) -> Manifest {
                     "valid" => example.valid = value == "yes",
                     "exit" => example.exit = Some(value.parse().unwrap()),
                     "given" => example.given = value.to_owned(),
+                    "input" => example.input = unescape(value),
                     "output" => example.output = Some(unescape(value)),
                     _ => panic!("an unknown line in the manifest: {line}"),
                 }
@@ -261,7 +264,7 @@ fn every_example_does_what_it_says() {
             _ => (Some(0), Some(String::new())),
         };
         let name = format!("specification/{}.detour", place.replace(' ', "-"));
-        let ran = detour(&["run", &program(&name, &whole.source)]);
+        let ran = detour_with_input(&["run", &program(&name, &whole.source)], &example.input);
         if exit.is_some_and(|exit| ran.status.code() != Some(exit)) {
             failures.push(format!(
                 "{place}: ended with {:?}, not {exit:?}: {}",

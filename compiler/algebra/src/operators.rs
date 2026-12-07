@@ -186,13 +186,14 @@ impl Operator {
     /// The types the roles can have together: one list per signature, in role order. In every
     /// signature, the type of any one role determines the others'.
     pub fn signatures(self) -> &'static [&'static [Type]] {
-        use Type::{Approximate, Boolean, Integer, Text};
+        use Type::{Approximate, Boolean, Integer, Stream, Text};
         match self {
             Operator::Equal | Operator::NotEqual => &[
                 &[Boolean, Boolean],
                 &[Integer, Integer],
                 &[Text, Text],
                 &[Approximate, Approximate],
+                &[Stream, Stream],
             ],
             Operator::Less
             | Operator::LessOrEqual
@@ -717,6 +718,9 @@ mod tests {
                             .iter()
                             .map(|&a| Value::from(Approximate::new(a).unwrap()))
                             .collect(),
+                        Type::Stream => {
+                            vec![Value::from(crate::Stream(0)), Value::from(crate::Stream(1))]
+                        }
                         Type::Relation(_) => unreachable!("no operator takes a relation"),
                     }
                 };

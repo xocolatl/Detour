@@ -65,21 +65,16 @@ fn position(haystack: &str, needle: &str, skip: usize) -> usize {
     haystack.find(needle).unwrap() + skip
 }
 
-/// Built-in types with supertypes, the streams', and functions to give values of them and take
-/// them, for the tests of subtypes.
+/// Functions to give values of the prelude's stream types and take them, for the tests of
+/// subtypes.
 const STREAMS: &str = "
-type Stream;
-type InStream is Stream;
-type OutStream is Stream;
-type InOutStream is {InStream, OutStream};
-function console{} -> InOutStream;
-function keyboard{} -> InStream;
+function console{} -> ReadWriteStream;
+function keyboard{} -> ReadStream;
 function anything{} -> Stream;
-function pulls{s: InStream} -> Integer;
-function feeds{s: OutStream} -> Integer;
+function pulls{s: ReadStream} -> Integer;
+function feeds{s: WriteStream} -> Integer;
 function any{s: Stream} -> Integer;
-function equal{left: Stream, right: Stream} -> Boolean;
-procedure reopen{var s: InStream};
+procedure reopen{var s: ReadStream};
 ";
 
 /// The problems in `src`, checked against the real prelude and [`STREAMS`].
@@ -2974,30 +2969,30 @@ fn a_value_of_a_subtype_is_a_value_of_its_supertypes() {
 #[test]
 fn a_value_of_a_supertype_is_not_a_value_of_its_subtypes() {
     let src = format!(
-        "{}\nfunction second{{}} -> InStream [ anything{{}} ];",
+        "{}\nfunction second{{}} -> ReadStream [ anything{{}} ];",
         in_program(
             "var a := pulls{s: anything{}};
              var b := feeds{s: keyboard{}};
-             var k: InStream := anything{};",
+             var k: ReadStream := anything{};",
         )
     );
     assert_eq!(
         problems_with_streams(&src),
         [
             problem(
-                "`s` takes `InStream`, but this argument is `Stream`",
+                "`s` takes `ReadStream`, but this argument is `Stream`",
                 "s: anything{}"
             ),
             problem(
-                "`s` takes `OutStream`, but this argument is `InStream`",
+                "`s` takes `WriteStream`, but this argument is `ReadStream`",
                 "s: keyboard{}"
             ),
             problem(
-                "`k` takes `InStream`, but this value is `Stream`",
+                "`k` takes `ReadStream`, but this value is `Stream`",
                 "anything{}"
             ),
             problem(
-                "`second` gives `InStream`, but this is `Stream`",
+                "`second` gives `ReadStream`, but this is `Stream`",
                 "anything{}"
             ),
         ]
@@ -3008,11 +3003,11 @@ fn a_value_of_a_supertype_is_not_a_value_of_its_subtypes() {
 fn a_variable_passed_to_be_changed_has_its_parameters_type() {
     // A procedure could put any value of its parameter's type in the variable, which might not
     // be of the variable's.
-    let src = in_program("var k: InOutStream := console{}; call reopen{var s: k};");
+    let src = in_program("var k: ReadWriteStream := console{}; call reopen{var s: k};");
     assert_eq!(
         problems_with_streams(&src),
         [problem(
-            "`s` takes `InStream`, but this argument is `InOutStream`",
+            "`s` takes `ReadStream`, but this argument is `ReadWriteStream`",
             "var s: k"
         )]
     );
@@ -3020,19 +3015,28 @@ fn a_variable_passed_to_be_changed_has_its_parameters_type() {
 
 #[test]
 fn the_runtime_supplies_a_value_of_a_subtype_as_a_constant() {
-    let prelude = format!("{PRELUDE}{STREAMS}").replace(
-        "program {var exit_code: Integer};",
-        "program {var exit_code: Integer, const console: InOutStream, var port: InOutStream};",
+    // A constant can be asked for as any supertype of what is supplied, but a variable must be
+    // asked for as what it is, since the runtime would be given back a value of another type.
+    let src = "program {const output: Stream, const input: ReadStream} [ ];";
+    assert_eq!(problems(src), []);
+    let prelude = PRELUDE.replace(
+        "    const error: WriteStream,\n};",
+        "    const error: WriteStream,\n    var port: ReadWriteStream,\n};",
     );
-    let src = "program {const console: InStream} [ ];";
-    assert_eq!(found(check_with(&prelude, src), src), []);
-    let src = "program {var port: InStream} [ ];";
+    assert_ne!(prelude, PRELUDE);
+    let src = "program {var port: ReadStream, const output: ReadStream} [ ];";
     assert_eq!(
         found(check_with(&prelude, src), src),
-        [problem(
-            "the runtime supplies `port` as `InOutStream`, not `InStream`",
-            "port"
-        )]
+        [
+            problem(
+                "the runtime supplies `port` as `ReadWriteStream`, not `ReadStream`",
+                "port"
+            ),
+            problem(
+                "the runtime supplies `output` as `WriteStream`, not `ReadStream`",
+                "output"
+            ),
+        ]
     );
 }
 
@@ -3206,4 +3210,36 @@ fn only_a_break_leaves_a_loop_with_no_condition() {
         exit_code := n;
     ];";
     assert_eq!(problems(src), [problem("`n` has no value yet here", "n")]);
+}
+
+#[test]
+fn streams_are_read_from_and_written_to_as_their_types_allow() {
+    let src =
+        "program {const input: ReadStream, const output: WriteStream, const error: WriteStream} [
+        var line: Relation {line: Text};
+        call read_line{stream: input, out line};
+        call write_line{stream: output, line: \"hi\"};
+        call write{stream: error, text: \"!\"};
+        var same := output = error;
+        call write_line{stream: input, line: \"no\"};
+        call read_line{stream: output, out line};
+    ];";
+    assert_eq!(
+        problems(src),
+        [
+            problem(
+                "`stream` takes `WriteStream`, but this argument is `ReadStream`",
+                "stream: input"
+            ),
+            problem(
+                "`stream` takes `ReadStream`, but this argument is `WriteStream`",
+                "stream: output"
+            ),
+        ]
+    );
+    let checked = check(src);
+    assert_eq!(
+        checked.local_type(position(src, "same", 0)).as_deref(),
+        Some("Boolean")
+    );
 }

@@ -93,6 +93,18 @@ const BUILTINS: &[(&str, Builtin)] = {
     &[
         ("writeln{line: Text}", Function("::detour_runtime::writeln")),
         (
+            "write{stream: WriteStream, text: Text}",
+            Function("::detour_runtime::write"),
+        ),
+        (
+            "write_line{stream: WriteStream, line: Text}",
+            Function("::detour_runtime::write_line"),
+        ),
+        (
+            "read_line{stream: ReadStream, out line: Relation {line: Text}}",
+            Function("::detour_runtime::read_line"),
+        ),
+        (
             "count{relation: Relation {...}}",
             Function("::detour_runtime::count"),
         ),
@@ -148,6 +160,7 @@ const BUILTINS: &[(&str, Builtin)] = {
         ("equal{left: Integer, right: Integer}", Infix("==")),
         ("equal{left: Text, right: Text}", Infix("==")),
         ("equal{left: Approximate, right: Approximate}", Infix("==")),
+        ("equal{left: Stream, right: Stream}", Infix("==")),
         ("not_equal{left: Boolean, right: Boolean}", Infix("!=")),
         ("not_equal{left: Integer, right: Integer}", Infix("!=")),
         ("not_equal{left: Text, right: Text}", Infix("!=")),
@@ -155,6 +168,7 @@ const BUILTINS: &[(&str, Builtin)] = {
             "not_equal{left: Approximate, right: Approximate}",
             Infix("!="),
         ),
+        ("not_equal{left: Stream, right: Stream}", Infix("!=")),
         ("less{left: Integer, right: Integer}", Infix("<")),
         ("less{left: Text, right: Text}", Infix("<")),
         ("less{left: Approximate, right: Approximate}", Infix("<")),
@@ -298,8 +312,19 @@ enum Builtin {
 }
 
 /// The field of `::detour_runtime::Supplied` behind each attribute of the heading of the
-/// prelude's `program` declaration, by the attribute as [`attribute`] writes it.
-const SUPPLIED: &[(&str, &str)] = &[("var exit_code: Integer", "exit_code")];
+/// prelude's `program` declaration, by the attribute's name. The checker makes sure that a
+/// program asks for each in the mode the prelude declares, and of its type, or for a constant,
+/// of one of its supertypes.
+const SUPPLIED: &[(&str, &str)] = &[
+    ("exit_code", "exit_code"),
+    ("input", "input"),
+    ("output", "output"),
+    ("error", "error"),
+];
+
+/// The stream types, which are all held as a `::detour_runtime::Stream`, the number of a
+/// stream: which modes a stream has is the checker's concern.
+const STREAMS: &[&str] = &["Stream", "ReadStream", "WriteStream", "ReadWriteStream"];
 
 /// The Rust name of the `program` declaration's function.
 const PROGRAM: &str = "__program";
@@ -2564,6 +2589,7 @@ fn tuple_bindings(reads: &[(String, String)]) -> Vec<String> {
                 "Text" => ("text", ""),
                 "Boolean" => ("boolean", "*"),
                 "Approximate" => ("approximate", "*"),
+                stream if STREAMS.contains(&stream) => ("stream", ""),
                 _ => ("relation", ""),
             };
             format!(
@@ -2595,10 +2621,10 @@ fn attribute(parameter: &Parameter) -> String {
 
 /// The field of what the runtime supplies behind an attribute of the `program` heading.
 fn supplied(parameter: &Parameter) -> Result<&'static str, InternalError> {
-    let attribute = attribute(parameter);
-    match SUPPLIED.iter().find(|(a, _)| *a == attribute) {
+    let name = parameter.name.text.as_str();
+    match SUPPLIED.iter().find(|(supplied, _)| *supplied == name) {
         Some((_, field)) => Ok(field),
-        None => internal(format!("the runtime doesn't supply `{attribute}`")),
+        None => internal(format!("the runtime doesn't supply `{name}`")),
     }
 }
 
@@ -2661,6 +2687,9 @@ fn rust_type(name: &str) -> Result<String, InternalError> {
     if name.starts_with("Relation {") {
         return Ok("::detour_runtime::Relation".to_owned());
     }
+    if STREAMS.contains(&name) {
+        return Ok("::detour_runtime::Stream".to_owned());
+    }
     match name {
         "Boolean" => Ok("::core::primitive::bool".to_owned()),
         "Integer" => Ok("::detour_runtime::Integer".to_owned()),
@@ -2680,6 +2709,7 @@ fn engine_type(name: &str) -> Result<String, InternalError> {
         "Integer" => "Integer",
         "Text" => "Text",
         "Approximate" => "Approximate",
+        _ if STREAMS.contains(&name) => "Stream",
         _ => {
             let Some(TypeExpression::Relation {
                 heading,
@@ -2733,7 +2763,7 @@ fn empty_relation(ty: &str) -> Result<String, InternalError> {
 }
 
 fn is_copy(name: &str) -> bool {
-    matches!(name, "Boolean" | "Approximate")
+    matches!(name, "Boolean" | "Approximate") || STREAMS.contains(&name)
 }
 
 /// A Detour name as a Rust identifier.
@@ -3322,6 +3352,32 @@ mod program {
         contains(
             &rust,
             "let mut b: ::core::primitive::bool = (true && (!false));",
+        );
+    }
+
+    #[test]
+    fn streams_are_supplied_and_passed_by_value() {
+        // A stream is a number, which is cheap to copy.
+        let rust = generated(
+            "program {const input: ReadStream, const output: WriteStream} [
+                 var line: Relation {line: Text};
+                 call read_line{stream: input, out line};
+                 call write_line{stream: output, line: \"hi\"};
+             ];",
+        );
+        contains(
+            &rust,
+            "::detour_runtime::run(|supplied| program::__program(supplied.input, supplied.output))",
+        );
+        contains(
+            &rust,
+            "pub(super) fn __program(input: ::detour_runtime::Stream, \
+             output: ::detour_runtime::Stream)",
+        );
+        contains(&rust, "line = ::detour_runtime::read_line(input);");
+        contains(
+            &rust,
+            "::detour_runtime::write_line(output, &::detour_runtime::Text::literal(\"hi\"));",
         );
     }
 

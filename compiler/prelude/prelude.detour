@@ -16,6 +16,16 @@ type Integer;
 type Text;
 type Approximate;
 
+-- Streams, which a program reads text from or writes text to: a ReadStream can be read from, a
+-- WriteStream written to, and a ReadWriteStream is both, so it is a value of each. A stream
+-- value names a stream, and two are equal when they name the same one. Reading from a stream
+-- or writing to one can't be undone: what is written is gone, and what is read can't be put
+-- back.
+type Stream;
+type ReadStream is Stream;
+type WriteStream is Stream;
+type ReadWriteStream is {ReadStream, WriteStream};
+
 -- The functions the operators call. The language's table of symbols says which one each
 -- operator calls: `a + b` calls `add{left: a, right: b}`, and `-a` calls `negate{operand: a}`.
 -- Each has an overload for every type its operator takes, and no value is converted to another
@@ -28,10 +38,12 @@ function equal{left: Boolean, right: Boolean} -> Boolean;
 function equal{left: Integer, right: Integer} -> Boolean;
 function equal{left: Text, right: Text} -> Boolean;
 function equal{left: Approximate, right: Approximate} -> Boolean;
+function equal{left: Stream, right: Stream} -> Boolean;
 function not_equal{left: Boolean, right: Boolean} -> Boolean;
 function not_equal{left: Integer, right: Integer} -> Boolean;
 function not_equal{left: Text, right: Text} -> Boolean;
 function not_equal{left: Approximate, right: Approximate} -> Boolean;
+function not_equal{left: Stream, right: Stream} -> Boolean;
 function less{left: Integer, right: Integer} -> Boolean;
 function less{left: Text, right: Text} -> Boolean;
 function less{left: Approximate, right: Approximate} -> Boolean;
@@ -97,7 +109,22 @@ function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 -- Writes `line` to standard output, followed by a line break.
 procedure writeln{line: Text};
 
+-- Writing to streams and reading from them. `write` writes `text` as it is, and `write_line`
+-- writes `line` followed by a line break. `read_line` reads the next line, without its line
+-- break, and gives it as the one tuple of `line`, or gives `line` no tuples at the end of the
+-- stream.
+procedure write{stream: WriteStream, text: Text};
+procedure write_line{stream: WriteStream, line: Text};
+procedure read_line{stream: ReadStream, out line: Relation {line: Text}};
+
 -- What the runtime supplies to a program: a program's own `program` declaration may ask for
--- any of these, declared exactly as here. `exit_code` is the status the program ends with,
--- starting at 0; it must be from 0 to 255 by the time the program ends.
-program {var exit_code: Integer};
+-- any of these, declared as here, though a constant can be of a supertype of its type.
+-- `exit_code` is the status the program ends with, starting at 0; it must be from 0 to 255 by
+-- the time the program ends. `input`, `output`, and `error` are standard input, standard
+-- output, and standard error.
+program {
+    var exit_code: Integer,
+    const input: ReadStream,
+    const output: WriteStream,
+    const error: WriteStream,
+};

@@ -115,7 +115,8 @@
     An example that isn't valid Detour says so, and must then be reported as an error. `given`
     is Detour text that goes before the example's statements or expressions without being shown,
     such as declarations of the variables they use. `exit` is the exit status a program or
-    statements must end with when run, and `output` what they must write to standard output.
+    statements must end with when run, `input` what they are given to read on standard input,
+    and `output` what they must write to standard output.
   -->
   <define name="example">
     <element name="example">
@@ -136,6 +137,9 @@
       </optional>
       <optional>
         <attribute name="exit"><data type="nonNegativeInteger"/></attribute>
+      </optional>
+      <optional>
+        <attribute name="input"><text/></attribute>
       </optional>
       <optional>
         <attribute name="output"><text/></attribute>

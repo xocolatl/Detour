@@ -9,9 +9,10 @@
 
     @@ example <id> <number>   an example, where <id> is its section's or chapter's, and
                                <number> counts the examples in the whole specification;
-                               "kind", "valid", "exit", "given", and "output" lines follow,
-                               from its attributes (see schema.rng), with each line break in
-                               "output" written as \n and each backslash as \\
+                               "kind", "valid", "exit", "given", "input", and "output" lines
+                               follow, from its attributes (see schema.rng), with each line
+                               break in "input" and "output" written as \n and each backslash
+                               as \\
     @@ text                    the example's text, up to the next record
     @@ symbols                 the terminals of the `symbol` production, one on each line
     @@ keywords                the words the Keywords section lists, one on each line
@@ -67,6 +68,12 @@
     <xsl:if test="@given">
       <xsl:text>&#10;given </xsl:text>
       <xsl:value-of select="@given"/>
+    </xsl:if>
+    <xsl:if test="@input">
+      <xsl:text>&#10;input </xsl:text>
+      <xsl:call-template name="escape">
+        <xsl:with-param name="text" select="@input"/>
+      </xsl:call-template>
     </xsl:if>
     <xsl:if test="@output">
       <xsl:text>&#10;output </xsl:text>
