@@ -58,9 +58,9 @@ pub struct Token {
 }
 
 /// Longer symbols come first so that, for example, `:=` isn't read as `:` then `=`.
-const SYMBOLS: [&str; 23] = [
+const SYMBOLS: [&str; 24] = [
     "...", ":=", "->", "<=", ">=", "<>", "||", "{", "}", "[", "]", "(", ")", ",", ";", ":", "=",
-    "<", ">", "+", "-", "*", "/",
+    "<", ">", "+", "-", "*", "/", ".",
 ];
 
 /// Splits `src` into tokens, skipping whitespace.
@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn rationals_need_digits_after_the_point() {
         assert_eq!(kinds("3.0"), [(Rational, "3.0")]);
-        assert_eq!(kinds("3.x"), [(Integer, "3"), (Unknown, "."), (Word, "x")]);
+        assert_eq!(kinds("3.x"), [(Integer, "3"), (Symbol, "."), (Word, "x")]);
     }
 
     #[test]

@@ -1141,6 +1141,7 @@ impl<'s> Parser<'s> {
     ///
     /// | operators                                   | associativity |
     /// |---------------------------------------------|---------------|
+    /// | `.`, an attribute of a tuple                | left          |
     /// | unary `+`, `-`, and `image`                 | right         |
     /// | `*`, `/`, `div`, `mod`                      | left          |
     /// | `+`, `-`                                    | left          |
@@ -1682,7 +1683,7 @@ impl<'s> Parser<'s> {
         } else if self.at_symbol("-") {
             UnaryOperator::Minus
         } else {
-            return self.primary();
+            return self.extraction();
         };
         let start = self.bump().start;
         let operand = self.unary()?;
@@ -1765,6 +1766,22 @@ impl<'s> Parser<'s> {
         }
 
         Some((operands, end))
+    }
+
+    /// A primary followed by any number of `.name`, each the value of an attribute of the tuple
+    /// before it, as in `t.at.x`.
+    fn extraction(&mut self) -> Option<Expression> {
+        let mut operand = self.primary()?;
+        while self.at_symbol(".") {
+            self.bump();
+            let attribute = self.name("an attribute name", Highlight::Parameter)?;
+            operand = Expression::Extract {
+                span: operand.span().start..attribute.span.end,
+                operand: Box::new(operand),
+                attribute,
+            };
+        }
+        Some(operand)
     }
 
     /// A literal, a name, or an expression in parentheses.
@@ -2467,6 +2484,9 @@ mod tests {
                 Expression::Unwrap {
                     operand, attribute, ..
                 } => format!("({} unwrap {})", show(operand), attribute.text),
+                Expression::Extract {
+                    operand, attribute, ..
+                } => format!("{}.{}", show(operand), attribute.text),
                 Expression::Tclose { operand, .. } => format!("({} tclose)", show(operand)),
                 Expression::Where {
                     operand, condition, ..
@@ -3619,6 +3639,23 @@ mod tests {
             [problem("expected an attribute name, found `}`", "}")]
         );
         assert_eq!(grouped("r group {a, b,} as c"), "(r group {a, b} as c)");
+    }
+
+    #[test]
+    fn a_tuples_attribute_follows_a_point() {
+        assert_eq!(grouped("t.a"), "t.a");
+        assert_eq!(grouped("t.at.x + 1"), "(t.at.x + 1)");
+        assert_eq!(grouped("-t.a * 2"), "((-t.a) * 2)");
+        // `image` takes the relation an attribute holds: `(image t).a` would take an attribute
+        // of a relation, which has none of its own.
+        assert_eq!(grouped("image t.pets"), "(image t.pets)");
+        assert_eq!(grouped("{a: 1}.a"), "{a: 1}.a");
+        assert_eq!(grouped("f{x}.a = (s).b"), "(f{x}.a = s.b)");
+        assert_eq!(grouped("r where t.a = 1"), "(r where (t.a = 1))");
+        assert_eq!(
+            problems("procedure p{} [ x := t.; ];"),
+            [problem("expected an attribute name, found `;`", ";")]
+        );
     }
 
     #[test]

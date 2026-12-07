@@ -112,6 +112,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     definite_assignment(f, &v, &mut found)?;
     function_bodies(f, &v, &mut found)?;
     relation_literals(f, &v, &mut found)?;
+    extractions(f, &v, &mut found)?;
     relational_chain(f, &v, &mut found)?;
     combinations(f, &v, &mut found)?;
     restrictions(f, &v, &mut found)?;
@@ -2033,6 +2034,76 @@ fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> R
         )
     });
     Ok(())
+}
+
+/// An extraction takes a tuple, and the attribute it names must be the tuple's.
+fn extractions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const typed: Relation {
+            expression: Integer, operand: Integer, attribute: Text, type: Text,
+        } = f.extractions join (v.expression_types rename {expression as operand});
+
+        const untupled: Relation {
+            expression: Integer, operand: Integer, attribute: Text, type: Text, start: Integer,
+            end: Integer,
+        } = typed
+            not matching tuple_types{typed project {type}}
+            join (f.expression_spans rename {expression as operand});
+
+        const missing: Relation {
+            expression: Integer, operand: Integer, attribute: Text, type: Text, start: Integer,
+            end: Integer,
+        } = typed
+            matching tuple_types{typed project {type}}
+            not matching (headings_of_tuple_types{typed project {type}} project {type, attribute})
+            join f.extraction_spans;
+    */
+    let typed = f
+        .extractions
+        .and(&v.expression_types.rename("expression", "operand")?)?;
+    let tuples = tuple_types(&typed.project(&["type"])?)?;
+    let untupled = typed
+        .and_not(&tuples)?
+        .and(&f.expression_spans.rename("expression", "operand")?)?;
+    report(found, &untupled, |row| {
+        format!(
+            "`.{}` takes a tuple, but this is `{}`",
+            row.text("attribute"),
+            row.text("type")
+        )
+    });
+    let missing = typed
+        .and(&tuples)?
+        .and_not(
+            &headings_of_tuple_types(&typed.project(&["type"])?)?
+                .project(&["type", "attribute"])?,
+        )?
+        .and(&f.extraction_spans)?;
+    report(found, &missing, |row| {
+        format!(
+            "there is no `{}` in `{}`",
+            row.text("attribute"),
+            row.text("type")
+        )
+    });
+    Ok(())
+}
+
+/// `{expression, type}`: the type of each extraction whose operand is a tuple with the
+/// attribute it names, which is that attribute's type.
+fn extraction_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
+    /*
+        const extraction_types: Relation {expression: Integer, type: Text} =
+            f.extractions
+            join (types rename {expression as operand})
+            join headings_of_tuple_types{types project {type}}
+            project {expression, attribute_type as type};
+    */
+    f.extractions
+        .and(&types.rename("expression", "operand")?)?
+        .and(&headings_of_tuple_types(&types.project(&["type"])?)?)?
+        .project(&["expression", "attribute_type"])?
+        .rename("attribute_type", "type")
 }
 
 /// The operations of the relational chain take relations, and the attributes they name must be
@@ -6459,6 +6530,7 @@ impl Variables {
                 .or(&operation_types(f, catalog, &expression_types)?)?
                 .or(&call_types(f, bindings, &expression_types)?)?
                 .or(&literal_types(f, &expression_types)?)?
+                .or(&extraction_types(f, &expression_types)?)?
                 .or(&grouping_types(f, &chain)?)?
                 .or(&ungrouping_types(f, &chain)?)?
                 .or(&projection_types(f, &chain)?)?

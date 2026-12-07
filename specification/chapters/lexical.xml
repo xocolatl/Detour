@@ -286,7 +286,7 @@ procedure type{out: Text, stream: WriteStream} [
     <p>The remaining tokens are punctuation:</p>
 
     <grammar>
-      <production name="symbol"><t>{</t> | <t>}</t> | <t>[</t> | <t>]</t> | <t>(</t> | <t>)</t> | <t>,</t> | <t>;</t> | <t>:</t> | <t>:=</t> | <t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t> | <t>-></t> | <t>+</t> | <t>-</t> | <t>*</t> | <t>/</t> | <t>||</t> | <t>...</t></production>
+      <production name="symbol"><t>{</t> | <t>}</t> | <t>[</t> | <t>]</t> | <t>(</t> | <t>)</t> | <t>,</t> | <t>;</t> | <t>:</t> | <t>:=</t> | <t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t> | <t>-></t> | <t>+</t> | <t>-</t> | <t>*</t> | <t>/</t> | <t>||</t> | <t>...</t> | <t>.</t></production>
     </grammar>
   </section>
 </chapter>

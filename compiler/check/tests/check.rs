@@ -3584,6 +3584,50 @@ fn a_relation_literal_lists_tuples_of_one_type() {
 }
 
 #[test]
+fn a_tuples_attribute_is_read_with_a_point() {
+    let src = in_program(
+        r#"const p = {name: "Rex", at: {x: 1, y: 2}};
+           const name = p.name;
+           const y = p.at.y;
+           const pets = Relation{ {who: p} };
+           const names = pets extend {name := who.name} project {name};
+           const n = 3;
+           const e1 = n.a;
+           const e2 = p.b;
+           const e3 = pets.who;
+           const e4 = {}.a;"#,
+    );
+    let checked = check(&src);
+    for (local, ty) in [
+        ("name =", "Text"),
+        ("y =", "Integer"),
+        ("names =", "Relation {name: Text}"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+    assert_eq!(
+        found(checked, &src),
+        [
+            problem("`.a` takes a tuple, but this is `Integer`", "n"),
+            problem(
+                "there is no `b` in `Tuple {at: Tuple {x: Integer, y: Integer}, name: Text}`",
+                "b"
+            ),
+            problem(
+                "`.who` takes a tuple, but this is \
+                 `Relation {who: Tuple {at: Tuple {x: Integer, y: Integer}, name: Text}}`",
+                "pets"
+            ),
+            problem("there is no `a` in `Tuple {}`", "a"),
+        ]
+    );
+}
+
+#[test]
 fn a_tuple_type_is_finite_when_its_attributes_types_are() {
     // A function of a finite tuple type is a relation the program can use whole, and one of an
     // infinite tuple type needs its parameter given.

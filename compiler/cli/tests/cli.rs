@@ -602,6 +602,30 @@ program {var exit_code: Integer} [
     let output = detour(&["run", &file]);
     assert_eq!(output.status.code(), Some(15), "{}", stderr(&output));
 
+    // A tuple's attributes are read with a point, in a routine and in each tuple of a relation.
+    let file = program(
+        "tuple_attributes.detour",
+        r#"function legs_of{pet: Tuple {name: Text, legs: Integer}} -> Integer [ pet.legs ];
+program {var exit_code: Integer, const output: WriteStream} [
+    const p = {name: "Rex", legs: 4, at: {x: 1, y: 2}, flag: true, pets: Relation{ {n: 1}, {n: 2} }};
+    var bits := 0;
+    if p.legs = 4 then [ bits := bits + 1; ];
+    if p.at.y - p.at.x = 1 then [ bits := bits + 2; ];
+    if p.flag and count{p.pets} = 2 then [ bits := bits + 4; ];
+    call write_line{stream: output, line: p.name || "!"};
+    const pets = Relation{ {name: "Rex", legs: 4, owner: "Ann"}, {name: "Tweety", legs: 2, owner: "Bo"} };
+    const owners = pets wrap {name, owner} as who extend {owner := who.owner} project {owner};
+    if count{owners} = 2 then [ bits := bits + 8; ];
+    if legs_of{pet: {name: "Tweety", legs: 2}} = 2 and {a: 5}.a = 5 then [ bits := bits + 16; ];
+    if count{pets wrap {name, owner} as who where who.owner = "Bo"} = 1 then [ bits := bits + 32; ];
+    exit_code := bits;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(63), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "Rex!\n");
+
     // A relation literal's tuples can be any tuples, not only literals.
     let file = program(
         "tuples_in_relations.detour",

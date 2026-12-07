@@ -299,6 +299,11 @@ pub(crate) struct Facts {
     pub restrictions: Relation,
     /// `{expression, start, end}`: where each one's operator is written.
     pub restriction_spans: Relation,
+    /// `{expression, operand, attribute}`: the extractions, `operand.attribute`, each the value of
+    /// an attribute of the tuple that is its operand.
+    pub extractions: Relation,
+    /// `{expression, start, end}`: where each one's attribute is written.
+    pub extraction_spans: Relation,
     /// `{expression, operand}`: the `image` operations, and their operands.
     pub images: Relation,
     /// `{expression, start, end}`: where each one's `image` is written.
@@ -627,6 +632,15 @@ impl Facts {
                 rows.restrictions,
             )?,
             restriction_spans: relation(&spans("expression"), rows.restriction_spans)?,
+            extractions: relation(
+                &[
+                    ("expression", Integer),
+                    ("operand", Integer),
+                    ("attribute", Text),
+                ],
+                rows.extractions,
+            )?,
+            extraction_spans: relation(&spans("expression"), rows.extraction_spans)?,
             images: relation(
                 &[("expression", Integer), ("operand", Integer)],
                 rows.images,
@@ -785,6 +799,8 @@ struct Rows {
     where_conditions: Vec<Vec<Value>>,
     restrictions: Vec<Vec<Value>>,
     restriction_spans: Vec<Vec<Value>>,
+    extractions: Vec<Vec<Value>>,
+    extraction_spans: Vec<Vec<Value>>,
     images: Vec<Vec<Value>>,
     image_spans: Vec<Vec<Value>>,
     negations: Vec<Vec<Value>>,
@@ -1437,6 +1453,15 @@ impl Rows {
                 self.rows.pop();
                 self.where_conditions
                     .push(vec![id.into(), condition.into()]);
+            }
+            Expression::Extract {
+                operand, attribute, ..
+            } => {
+                let operand = self.expression(routine, statement, operand);
+                self.extractions
+                    .push(vec![id.into(), operand.into(), text(attribute)]);
+                let [start, end] = span(&attribute.span);
+                self.extraction_spans.push(vec![id.into(), start, end]);
             }
             Expression::Image {
                 operand, keyword, ..

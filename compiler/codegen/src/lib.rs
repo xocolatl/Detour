@@ -1305,6 +1305,7 @@ impl<'c> Generator<'c> {
                 return self.relation_literal(scope, span, tuples);
             }
             Expression::Tuple(tuple) => return self.tuple_literal(scope, tuple),
+            Expression::Extract { .. } => return self.extracted(scope, value),
             Expression::Group { .. }
             | Expression::Ungroup { .. }
             | Expression::Wrap { .. }
@@ -1404,6 +1405,8 @@ impl<'c> Generator<'c> {
                 Ok(format!("&{}", self.relation_literal(scope, span, tuples)?))
             }
             Expression::Tuple(tuple) => Ok(format!("&{}", self.tuple_literal(scope, tuple)?)),
+            Expression::Extract { .. } if is_copy(ty) => self.extracted(scope, value),
+            Expression::Extract { .. } => Ok(format!("&{}", self.extracted(scope, value)?)),
             Expression::Group { .. }
             | Expression::Ungroup { .. }
             | Expression::Wrap { .. }
@@ -2799,6 +2802,38 @@ impl<'c> Generator<'c> {
         ))
     }
 
+    /// An extraction, `tuple.attribute`, as a Rust expression whose value is the attribute's value,
+    /// of its own, read from where it is among the tuple's values, which are in the order of its
+    /// attributes' names.
+    fn extracted(&self, scope: &Scope, extraction: &Expression) -> Result<String, InternalError> {
+        let Expression::Extract {
+            operand, attribute, ..
+        } = extraction
+        else {
+            return internal("an extraction that isn't one");
+        };
+        let (Some(ty), Some(tuple_type)) = (
+            self.checked().expression_type(&extraction.span()),
+            self.checked().expression_type(&operand.span()),
+        ) else {
+            return internal("an extraction without a type");
+        };
+        let Some(TypeExpression::Tuple { heading, .. }) = parse_type(&tuple_type) else {
+            return internal(format!("an extraction from `{tuple_type}`"));
+        };
+        let mut names: Vec<&str> = heading.iter().map(|a| a.name.text.as_str()).collect();
+        names.sort();
+        let Some(position) = names.iter().position(|name| *name == attribute.text) else {
+            return internal(format!("`{tuple_type}` without `{}`", attribute.text));
+        };
+
+        Ok(format!(
+            "<{} as ::detour_runtime::FromValue>::from_value(&({}).values()[{position}])",
+            rust_type(&ty)?,
+            self.argument(scope, operand, &tuple_type)?
+        ))
+    }
+
     /// The values of `tuple`'s attributes, whose names and types are `types`, in their order, as
     /// a Rust vector of engine values. They are evaluated in the order they are written, so where
     /// that isn't the order of the attributes' names, they are evaluated first, in a block, into
@@ -3707,6 +3742,14 @@ mod program {
         );
         contains(&rust, "(&p == &::detour_runtime::tuple(");
         contains(&rust, "fn take(t: &::detour_runtime::TupleValue)");
+
+        // An attribute is read from where it is among the tuple's values, in its name's order.
+        let rust = generated("program {} [ const p = {b: \"x\", a: 1}; const n = p.a; ];");
+        contains(
+            &rust,
+            "let n: ::detour_runtime::Integer = <::detour_runtime::Integer as \
+             ::detour_runtime::FromValue>::from_value(&(&p).values()[0]);",
+        );
 
         // `wrap` and `unwrap` are the runtime's.
         let rust = generated(

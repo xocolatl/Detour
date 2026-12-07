@@ -18,7 +18,8 @@
     <production name="concatenation"><nt>sum</nt> ( <t>||</t> <nt>sum</nt> )*</production>
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
     <production name="product"><nt>factor</nt> ( ( <t>*</t> | <t>/</t> | <t>div</t> | <t>mod</t> ) <nt>factor</nt> )*</production>
-    <production name="factor">( <t>+</t> | <t>-</t> | <t>image</t> ) <nt>factor</nt> | <nt>primary</nt></production>
+    <production name="factor">( <t>+</t> | <t>-</t> | <t>image</t> ) <nt>factor</nt> | <nt>extraction</nt></production>
+    <production name="extraction"><nt>primary</nt> ( <t>.</t> <nt>name</nt> )*</production>
     <production name="primary"><nt>integer-literal</nt> | <nt>approximate-literal</nt> | <nt>text-literal</nt> | <nt>boolean-literal</nt> | <nt>tuple</nt> | <nt>relation-literal</nt> | <nt>braced-combination</nt> | <nt>braced-operation</nt> | <nt>bracketed-operation</nt> | <nt>function-call</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
   </grammar>
 
@@ -29,7 +30,8 @@
   value.</p>
 
   <p>The grammar gives the operators their precedence. From the tightest to the loosest, they
-  are unary <code>+</code>, <code>-</code>, and <code>image</code>; then <code>*</code>, <code>/</code>,
+  are <code>.</code>, which takes a tuple's attribute (see <ref to="tuple-attributes"/>); then
+  unary <code>+</code>, <code>-</code>, and <code>image</code>; then <code>*</code>, <code>/</code>,
   <code>div</code>, and <code>mod</code>; then binary <code>+</code> and <code>-</code>; then
   <code>||</code>; then the operations on relations (see <ref to="projection"/>); then the
   comparisons; then
@@ -349,6 +351,25 @@ program {const output: WriteStream} [
 {name: "Ann", age: 3} = {name: "Ann", age: 4}     -- false
 {} = {}                                           -- true
 {at: {x: 1, y: 2}} &lt;> {at: {x: 2, y: 1}}       -- true
+    </example>
+  </section>
+
+  <section id="tuple-attributes">
+    <title>Tuple attributes</title>
+
+    <p><var>t</var><code>.</code><var>a</var> is the value of the attribute <var>a</var> of the
+    tuple <var>t</var>, which must have one, and its type is that attribute's type. It is the
+    same as <code>value_from{Relation{</code><var>t</var><code>} project {</code><var>a</var><code>}}</code>
+    (see <ref to="relation-literals"/>, <ref to="projection"/>, and <ref to="prelude"/>).
+    <code>.</code> is tighter than every other operator, so <code>-t.a</code> is
+    <code>-(t.a)</code>, and <code>image t.a</code> is the image of the relation that
+    <var>t</var>'s <code>a</code> holds (see <ref to="images"/>), and a chain of them reads from
+    left to right: <code>t.at.x</code> is <code>(t.at).x</code>.</p>
+
+    <example kind="expressions" given='const t = {name: "Rex", at: {x: 1, y: 2}};'>
+t.name                  -- "Rex"
+t.at.y - t.at.x         -- 1
+{a: 5}.a                -- 5
     </example>
   </section>
 
