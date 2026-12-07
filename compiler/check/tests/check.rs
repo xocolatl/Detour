@@ -3188,3 +3188,22 @@ fn type_variables_and_any_name_are_for_the_preludes_functions() {
         ]
     );
 }
+
+#[test]
+fn only_a_break_leaves_a_loop_with_no_condition() {
+    // So a variable that every `break` follows an assignment to has a value after the loop,
+    // which it wouldn't after a loop that tests a condition before its body, since the test
+    // could end it before the body runs.
+    let src = "program {var exit_code: Integer} [
+        var n: Integer;
+        loop [ n := 3; break; ];
+        exit_code := n;
+    ];";
+    assert_eq!(problems(src), []);
+    let src = "program {var exit_code: Integer} [
+        var n: Integer;
+        while true loop [ n := 3; break; ];
+        exit_code := n;
+    ];";
+    assert_eq!(problems(src), [problem("`n` has no value yet here", "n")]);
+}

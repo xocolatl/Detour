@@ -596,6 +596,26 @@ fn value_from_takes_the_value_out_of_a_relation() {
 }
 
 #[test]
+fn a_loop_with_no_condition_runs_until_a_break() {
+    let file = program(
+        "bare_loop.detour",
+        r#"program {var exit_code: Integer} [
+    var n := 0;
+    loop [
+        n := n + 1;
+        if n mod 2 = 0 then [ continue; ];
+        exit_code := exit_code + n;
+        if n >= 9 then [ break; ];
+    ];
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    // 1 + 3 + 5 + 7 + 9.
+    assert_eq!(output.status.code(), Some(25), "{}", stderr(&output));
+}
+
+#[test]
 fn relations_compare_as_sets_of_tuples() {
     let file = program(
         "comparisons.detour",

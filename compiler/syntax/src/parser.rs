@@ -35,7 +35,7 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 use crate::ast::{
     Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed, Constant,
     Expression, File, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind,
-    Parameter, Program, Renaming, Restrictor, Span, Statement, TupleAttribute, TupleLiteral,
+    Parameter, Program, Renaming, Restrictor, Span, Statement, Test, TupleAttribute, TupleLiteral,
     TypeDeclaration, TypeExpression, UnaryOperator,
 };
 
@@ -883,28 +883,31 @@ impl<'s> Parser<'s> {
 
         Some(Loop {
             label,
-            condition,
+            test: Test::First(condition),
             body,
-            tests_first: true,
             span: start..end,
         })
     }
 
-    /// `loop [ ... ] while condition;` or `loop as name [ ... ] while condition;`. The condition
-    /// is outside the block, so the body's locals aren't in scope in it.
+    /// `loop [ ... ] while condition;` or `loop as name [ ... ] while condition;`, or the same
+    /// without `while condition`, for a loop that only a `break` ends. The condition is outside
+    /// the block, so the body's locals aren't in scope in it.
     fn loop_while(&mut self) -> Option<Loop> {
         let start = self.keyword().start;
         let label = self.loop_label()?;
         let body = self.loop_body(&label)?;
-        self.expect_keyword("while")?;
-        let condition = self.expression()?;
+        let test = if self.at_symbol(";") {
+            Test::Never
+        } else {
+            self.expect_keyword("while")?;
+            Test::Last(self.expression()?)
+        };
         let end = self.expect_symbol(";")?.end;
 
         Some(Loop {
             label,
-            condition,
+            test,
             body,
-            tests_first: false,
             span: start..end,
         })
     }
@@ -2589,22 +2592,33 @@ mod tests {
             while a loop [ call q{}; if b then [ break; ]; continue; ];
             loop [ call r{}; ] while c;
             while a loop [ loop [ break; ] while b; continue; ];
+            loop [ break; ];
         ];";
         assert_eq!(problems(src), []);
 
         let file = parse(src).file;
-        let tests: Vec<bool> = operators(&file)[0]
+        let tests: Vec<&str> = operators(&file)[0]
             .body
             .as_ref()
             .unwrap()
             .statements
             .iter()
             .map(|statement| match statement {
-                Statement::Loop(l) => l.tests_first,
+                Statement::Loop(l) => match l.test {
+                    Test::First(_) => "first",
+                    Test::Last(_) => "last",
+                    Test::Never => "never",
+                },
                 _ => panic!("expected only loops"),
             })
             .collect();
-        assert_eq!(tests, [true, false, true]);
+        assert_eq!(tests, ["first", "last", "first", "never"]);
+
+        // After a loop's body, either `while` and a condition or nothing.
+        assert_eq!(
+            problems("procedure p{} [ loop [ ] until c; ];"),
+            [problem("expected `while`, found `until`", "until")]
+        );
 
         // `break` and `continue` belong in loops; an `if` doesn't count.
         assert_eq!(

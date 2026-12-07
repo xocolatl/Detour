@@ -50,7 +50,7 @@
 use detour_algebra::{Approximate, Attribute, Error, Relation, Type, Value};
 use detour_syntax::ast::{
     Assignment, AttributeType, BinaryOperator, Block, Call, Computed, Constant, Expression, File,
-    Item, Jump, ListForm, Local, Loop, Mode, Name, OperatorKind, Parameter, Span, Statement,
+    Item, Jump, ListForm, Local, Loop, Mode, Name, OperatorKind, Parameter, Span, Statement, Test,
     TupleLiteral, TypeExpression, UnaryOperator, relation_type,
 };
 
@@ -1000,16 +1000,21 @@ impl Rows {
         next: i64,
     ) {
         // A loop that tests first tests at its own node. One that tests after its body tests at
-        // a node of its own, in the loop's place, and its own node only enters the body.
-        let test = if looped.tests_first {
-            node
-        } else {
-            let test = self.number();
-            self.place_statement(place, test, block, position);
-            test
+        // a node of its own, in the loop's place, and its own node only enters the body. One
+        // that never tests goes back to its own node after its body, and on into the body
+        // again, so only a `break` leaves it.
+        let test = match &looped.test {
+            Test::First(_) | Test::Never => node,
+            Test::Last(_) => {
+                let test = self.number();
+                self.place_statement(place, test, block, position);
+                test
+            }
         };
-        let condition = self.expression(place.routine, test, &looped.condition);
-        self.conditions.push(vec![test.into(), condition.into()]);
+        if let Test::First(condition) | Test::Last(condition) = &looped.test {
+            let condition = self.expression(place.routine, test, condition);
+            self.conditions.push(vec![test.into(), condition.into()]);
+        }
 
         let mut inside = place.clone();
         inside.enclosing.push(node);
@@ -1021,9 +1026,13 @@ impl Rows {
         let start = self.block(&inside, &looped.body, test);
 
         self.edge(test, start);
-        self.edge(test, next);
-        if !looped.tests_first {
-            self.edge(node, start);
+        match looped.test {
+            Test::First(_) => self.edge(test, next),
+            Test::Last(_) => {
+                self.edge(test, next);
+                self.edge(node, start);
+            }
+            Test::Never => {}
         }
     }
 

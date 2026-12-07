@@ -82,7 +82,7 @@ use detour_syntax::ast::relation_type;
 use detour_syntax::ast::{
     Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed, Constant,
     Expression, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, Parameter, Program,
-    Renaming, Restrictor, Statement, TupleLiteral, TypeExpression, UnaryOperator,
+    Renaming, Restrictor, Statement, Test, TupleLiteral, TypeExpression, UnaryOperator,
 };
 use detour_syntax::parser::parse_type;
 
@@ -443,7 +443,7 @@ struct Generator<'c> {
     /// How many loops the current routine has so far.
     labels: Cell<usize>,
     /// The loops around the statement being generated, innermost last: each one's number,
-    /// whether it tests its condition first, and its name, if it has one.
+    /// whether it tests its condition after its body, and its name, if it has one.
     loops: RefCell<Vec<(usize, bool, Option<String>)>>,
 }
 
@@ -601,8 +601,8 @@ impl<'c> Generator<'c> {
                     None => return internal("`break` outside the loop it means"),
                 },
                 Statement::Continue(jump) => match self.target(jump) {
-                    Some((number, true)) => format!("continue '__loop{number};"),
-                    Some((number, false)) => format!("break '__body{number};"),
+                    Some((number, false)) => format!("continue '__loop{number};"),
+                    Some((number, true)) => format!("break '__body{number};"),
                     None => return internal("`continue` outside the loop it means"),
                 },
             };
@@ -657,7 +657,8 @@ impl<'c> Generator<'c> {
     }
 
     /// The loop that a `break` or `continue` means, the one it names or the innermost: its
-    /// number, and whether it tests its condition first.
+    /// number, and whether it tests its condition after its body, so that `continue` must
+    /// leave the body to reach the test.
     fn target(&self, jump: &Jump) -> Option<(usize, bool)> {
         let loops = self.loops.borrow();
         let found = match &jump.label {
@@ -668,11 +669,13 @@ impl<'c> Generator<'c> {
             None => loops.last(),
         };
 
-        found.map(|(number, tests_first, _)| (*number, *tests_first))
+        found.map(|(number, tests_last, _)| (*number, *tests_last))
     }
 
     /// A loop, where `scope` is in scope, as a labelled Rust loop whose first line is indented by
-    /// the caller and the rest `depth` levels. Its body has a scope of its own.
+    /// the caller and the rest `depth` levels: a `while`, a `loop` whose body is a block that
+    /// `continue` can leave before the test, or for a loop with no condition, a plain `loop`.
+    /// Its body has a scope of its own.
     fn looped<'a>(
         &self,
         scope: &Scope<'a>,
@@ -681,20 +684,22 @@ impl<'c> Generator<'c> {
     ) -> Result<String, InternalError> {
         let number = self.labels.get();
         self.labels.set(number + 1);
-        let condition = self.argument(scope, &looped.condition, "Boolean")?;
+        let condition = match &looped.test {
+            Test::First(condition) | Test::Last(condition) => {
+                Some(self.argument(scope, condition, "Boolean")?)
+            }
+            Test::Never => None,
+        };
+        let tests_last = matches!(looped.test, Test::Last(_));
         let (indent, inner) = ("    ".repeat(depth), "    ".repeat(depth + 1));
 
         self.loops.borrow_mut().push((
             number,
-            looped.tests_first,
+            tests_last,
             looped.label.as_ref().map(|label| label.text.clone()),
         ));
         let mut body = String::new();
-        let body_depth = if looped.tests_first {
-            depth + 1
-        } else {
-            depth + 2
-        };
+        let body_depth = if tests_last { depth + 2 } else { depth + 1 };
         let generated = self.statements(
             &mut scope.clone(),
             &looped.body.statements,
@@ -704,15 +709,17 @@ impl<'c> Generator<'c> {
         self.loops.borrow_mut().pop();
         generated?;
 
-        Ok(if looped.tests_first {
-            format!("'__loop{number}: while {condition} {{\n{body}{indent}}}")
-        } else {
-            format!(
+        Ok(match (&looped.test, condition) {
+            (Test::First(_), Some(condition)) => {
+                format!("'__loop{number}: while {condition} {{\n{body}{indent}}}")
+            }
+            (Test::Last(_), Some(condition)) => format!(
                 "'__loop{number}: loop {{\n\
                  {inner}'__body{number}: {{\n{body}{inner}}}\n\
                  {inner}if !({condition}) {{\n{inner}    break '__loop{number};\n{inner}}}\n\
                  {indent}}}"
-            )
+            ),
+            _ => format!("'__loop{number}: loop {{\n{body}{indent}}}"),
         })
     }
 
@@ -3074,6 +3081,32 @@ mod program {
                 if !(false) {
                     break '__loop1;
                 }
+            }
+        }",
+        );
+    }
+
+    #[test]
+    fn a_loop_with_no_condition_is_a_plain_loop() {
+        let rust = generated(
+            r#"program {var exit_code: Integer} [
+                   loop [
+                       exit_code := exit_code + 1;
+                       if exit_code = 2 then [ continue; ];
+                       if exit_code = 3 then [ break; ];
+                   ];
+               ];"#,
+        );
+        contains(
+            &rust,
+            "        '__loop0: loop {
+            *exit_code = ::detour_runtime::add(&*exit_code, \
+                &::detour_runtime::Integer::from(1_i64));
+            if (&*exit_code == &::detour_runtime::Integer::from(2_i64)) {
+                continue '__loop0;
+            }
+            if (&*exit_code == &::detour_runtime::Integer::from(3_i64)) {
+                break '__loop0;
             }
         }",
         );

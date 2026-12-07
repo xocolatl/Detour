@@ -247,17 +247,27 @@ pub struct Jump {
     pub span: Span,
 }
 
-/// `while condition loop [ ... ];`, which tests its condition before each pass, or
-/// `loop [ ... ] while condition;`, which tests it after each. Either can be named, with
-/// `loop as name`, so that `break` and `continue` in loops inside it can name it.
+/// `while condition loop [ ... ];`, which tests its condition before each pass,
+/// `loop [ ... ] while condition;`, which tests it after each, or `loop [ ... ];`, which has
+/// none, so that only a `break` ends it. Any of them can be named, with `loop as name`, so that
+/// `break` and `continue` in loops inside it can name it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Loop {
     pub label: Option<Name>,
-    pub condition: Expression,
+    pub test: Test,
     pub body: Block,
-    /// Whether the condition is tested before each pass rather than after.
-    pub tests_first: bool,
     pub span: Span,
+}
+
+/// When a loop tests its condition, if it has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Test {
+    /// Before each pass, as `while condition loop [ ... ];` does.
+    First(Expression),
+    /// After each pass, as `loop [ ... ] while condition;` does.
+    Last(Expression),
+    /// Never, as `loop [ ... ];` doesn't.
+    Never,
 }
 
 /// `if c then [ ... ] else if d then [ ... ] else [ ... ];`, where any number of `else if`
