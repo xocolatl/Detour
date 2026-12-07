@@ -69,6 +69,8 @@ function exists{relation: Relation {...}} -> Boolean [
 
 function value_from{relation: Relation {_: type T}} -> type T;
 
+function tuple_from{relation: Relation heading H} -> Tuple heading H;
+
 function sum{relation: Relation {sum: Integer, ...}} -> Integer;
 function sum{relation: Relation {sum: Approximate, ...}} -> Approximate;
 function avg{relation: Relation {avg: Approximate, ...}} -> Approximate;
@@ -122,6 +124,16 @@ if exists{pets where legs = 4} and not exists{pets where legs = 3} then [ ];
 const line = value_from{Relation{ {line: "hi"} }};
 const n = value_from{Relation{ {n: 41} }} + 1;
 if line = "hi" and n = 42 then [ ];
+  </example>
+
+  <p><code>tuple_from</code> gives the only tuple of a relation of any type, as a tuple of the
+  relation's heading (see <ref to="relation-types"/>): of <code>true</code>, it gives
+  <code>{}</code>. A relation with no tuples, or more than one, has no such tuple, which is a
+  runtime error (see <ref to="errors"/>).</p>
+
+  <example kind="statements">
+const rex = tuple_from{Relation{ {name: "Rex", legs: 4} }};
+if rex.legs = 4 and tuple_from{true} = {} then [ ];
   </example>
 
   <p><code>write</code> writes the characters of <code>text</code> to a stream, and

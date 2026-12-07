@@ -63,11 +63,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use detour_algebra::{Attribute, Error, Relation, Relconst, Tuple, Type, Value};
 use detour_syntax::ast::{
-    Span, TypeExpression, open_relation_type, procedure_type, relation_type, tuple_type,
+    Generator, Span, TypeExpression, open_relation_type, procedure_type, relation_type, tuple_type,
 };
 use detour_syntax::parser::{Diagnostic, parse_type};
 
-use crate::facts::{Facts, PRELUDE, PROGRAM};
+use crate::facts::{Facts, PRELUDE, PROGRAM, heading_variable};
 
 /// What applying the rules produces: the violations, and the calls that resolved.
 pub(crate) struct Outcome {
@@ -327,10 +327,10 @@ fn open_headings(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Type variables, `type T`, are for the signatures of the prelude's functions, and an attribute
-/// named `_`, for one of any name, for their parameters, for now. Only the checked file's are
-/// gathered. A variable in a function's result must be in one of its parameters too, since the
-/// arguments are what give it a type.
+/// Type variables, `type T`, and heading variables, `heading H`, are for the signatures of the
+/// prelude's functions, and an attribute named `_`, for one of any name, for their parameters,
+/// for now. Only the checked file's are gathered. A variable in a function's result must be in
+/// one of its parameters too, since the arguments are what give it a type or a heading.
 fn holes(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     /*
         const signature: Relation {place: Text} =
@@ -357,8 +357,13 @@ fn holes(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     } else {
         (f.type_variables.clone(), f.any_names.clone())
     };
-    report(found, &variables.and(&f.use_spans)?, |_| {
-        "type variables are only for the signatures of the prelude's functions, for now".to_owned()
+    report(found, &variables.and(&f.use_spans)?, |row| {
+        let kind = if row.text("variable").starts_with("heading ") {
+            "heading"
+        } else {
+            "type"
+        };
+        format!("{kind} variables are only for the signatures of the prelude's functions, for now")
     });
     report(found, &names.and(&f.use_spans)?, |_| {
         "`_` is only for the parameters of the prelude's functions, for now".to_owned()
@@ -388,10 +393,12 @@ fn holes(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         .and_not(&given)?
         .rename("routine", "declaration")?;
     report(found, &in_checked(&unbound, f)?, |row| {
-        format!(
-            "`type {}` must be in a parameter's type too, which gives it its type",
-            row.text("variable")
-        )
+        let variable = row.text("variable");
+        if variable.starts_with("heading ") {
+            format!("`{variable}` must be in a parameter's type too, which gives it its heading")
+        } else {
+            format!("`type {variable}` must be in a parameter's type too, which gives it its type")
+        }
     });
 
     Ok(())
@@ -402,7 +409,7 @@ fn holes(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 fn has_holes(ty: &TypeExpression) -> bool {
     match ty {
         TypeExpression::Named(_) => false,
-        TypeExpression::Variable { .. } => true,
+        TypeExpression::Variable { .. } | TypeExpression::Headed { .. } => true,
         TypeExpression::Relation { heading, .. } => heading
             .iter()
             .any(|attribute| attribute.name.text == "_" || has_holes(&attribute.ty)),
@@ -441,9 +448,11 @@ struct Matched {
 
 /// Matches each argument type, `type`, of `pairs` (`{parameter_type, type}`) against its
 /// parameter type, where that has type variables or `_` in it. A type variable matches any type,
-/// and is given it; an attribute named `_` matches a heading's only attribute, whatever its
-/// name; `...` matches any other attributes; and anything else must be the same. One variable
-/// must be given one type wherever it is in a parameter type.
+/// and is given it; a heading variable matches a relation type or a tuple type, as it is written
+/// with, and is given its heading, as the tuple type of it; an attribute named `_` matches a
+/// heading's only attribute, whatever its name; `...` matches any other attributes; and anything
+/// else must be the same. One variable must be given one type, or one heading, wherever it is in
+/// a parameter type.
 fn matched_types(pairs: &Relation) -> Result<Matched, Error> {
     /// Whether `actual` matches `pattern`, adding to `given` what it gives the variables.
     fn matches(
@@ -483,6 +492,39 @@ fn matched_types(pairs: &Relation) -> Result<Matched, Error> {
                     true
                 }
             },
+            // The relations with no attributes are written `Boolean`.
+            TypeExpression::Headed {
+                generator,
+                variable,
+                ..
+            } => {
+                let heading = match (generator, parse_type(actual)) {
+                    (
+                        Generator::Relation,
+                        Some(TypeExpression::Relation {
+                            heading,
+                            others: None,
+                            ..
+                        }),
+                    )
+                    | (Generator::Tuple, Some(TypeExpression::Tuple { heading, .. })) => heading,
+                    (Generator::Relation, _) if actual == "Boolean" => Vec::new(),
+                    _ => return false,
+                };
+                let heading = tuple_type(
+                    heading
+                        .iter()
+                        .map(|attribute| (attribute.name.text.clone(), attribute.ty.text())),
+                );
+                let key = heading_variable(&variable.text);
+                match given.get(&key) {
+                    Some(earlier) => *earlier == heading,
+                    None => {
+                        given.insert(key, heading);
+                        true
+                    }
+                }
+            }
             TypeExpression::Relation {
                 heading, others, ..
             } => {
@@ -572,6 +614,25 @@ fn instantiated(results: &Relation, given: &Relation) -> Result<Relation, Error>
                 [only] => Some(only.clone()),
                 _ => None,
             },
+            // A heading is given as the tuple type of it.
+            TypeExpression::Headed {
+                generator,
+                variable,
+                ..
+            } => {
+                let [heading] = given.get(&heading_variable(&variable.text))?.as_slice() else {
+                    return None;
+                };
+                match (generator, parse_type(heading)?) {
+                    (Generator::Tuple, _) => Some(heading.clone()),
+                    (Generator::Relation, TypeExpression::Tuple { heading, .. }) => {
+                        Some(relation_type(heading.iter().map(|attribute| {
+                            (attribute.name.text.clone(), attribute.ty.text())
+                        })))
+                    }
+                    (Generator::Relation, _) => None,
+                }
+            }
             TypeExpression::Relation {
                 heading, others, ..
             } => {
@@ -652,6 +713,9 @@ fn variables_of_types(types: &Relation) -> Result<Relation, Error> {
         match ty {
             TypeExpression::Named(_) => {}
             TypeExpression::Variable { name, .. } => found.push(name.text.clone()),
+            TypeExpression::Headed { variable, .. } => {
+                found.push(heading_variable(&variable.text));
+            }
             TypeExpression::Relation { heading, .. }
             | TypeExpression::Procedure { heading, .. }
             | TypeExpression::Tuple { heading, .. } => {
@@ -5294,11 +5358,12 @@ fn calls(
         .and(&explained)?
         .and(&f.call_spans)?;
     report(found, &conflicting, |row| {
-        format!(
-            "the arguments of `{}` give `type {}` more than one type",
-            row.text("name"),
-            row.text("variable")
-        )
+        let (name, variable) = (row.text("name"), row.text("variable"));
+        if variable.starts_with("heading ") {
+            format!("the arguments of `{name}` give `{variable}` more than one heading")
+        } else {
+            format!("the arguments of `{name}` give `type {variable}` more than one type")
+        }
     });
 
     /*

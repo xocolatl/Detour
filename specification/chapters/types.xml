@@ -160,7 +160,7 @@ if some = value_from{streams} then [ ];
     <title>Tuple types</title>
 
     <grammar>
-      <production name="tuple-type"><t>Tuple</t> <t>{</t> ( <nt>name</nt> <t>:</t> <nt>type</nt> ( <t>,</t> <nt>name</nt> <t>:</t> <nt>type</nt> )* <t>,</t>? )? <t>}</t></production>
+      <production name="tuple-type"><t>Tuple</t> ( <t>{</t> ( <nt>name</nt> <t>:</t> <nt>type</nt> ( <t>,</t> <nt>name</nt> <t>:</t> <nt>type</nt> )* <t>,</t>? )? <t>}</t> | <nt>heading-variable</nt> )</production>
     </grammar>
 
     <p>A tuple is a value of its own, as well as part of a relation (see
@@ -188,11 +188,12 @@ if here = {y: 0, x: 0} and count{moves} = 1 then [ ];
     <title>Relation types</title>
 
     <grammar>
-      <production name="relation-type"><t>Relation</t> <nt>relation-heading</nt></production>
+      <production name="relation-type"><t>Relation</t> ( <nt>relation-heading</nt> | <nt>heading-variable</nt> )</production>
       <production name="relation-heading"><t>{</t> ( <nt>heading-item</nt> ( <t>,</t> <nt>heading-item</nt> )* <t>,</t>? )? <t>}</t></production>
       <production name="heading-item"><nt>attribute-type</nt> | <t>...</t></production>
       <production name="attribute-type">( <nt>name</nt> | <nt>any-name</nt> ) <t>:</t> <nt>type</nt></production>
       <production name="type-variable"><t>type</t> <nt>name</nt></production>
+      <production name="heading-variable"><t>heading</t> <nt>name</nt></production>
     </grammar>
 
     <p>A <term>relation</term> is a set of tuples, and a <term>tuple</term> is a set of
@@ -240,6 +241,16 @@ if here = {y: 0, x: 0} and count{moves} = 1 then [ ];
     too. A call whose arguments give one type variable different types is an error, and such
     a function can't stand for a relation (see <ref to="function-values"/>). Neither can be in
     an attribute's relation type, nor in a relation literal's heading.</p>
+
+    <p>Likewise, a heading can be a <term>heading variable</term>, <code>heading H</code>, which
+    stands for whatever heading the arguments of a call give it, the same heading wherever
+    <code>heading H</code> appears in the same heading or result, after <code>Relation</code>
+    or after <code>Tuple</code>: <code>Relation heading H</code> stands for every relation
+    type, and gives <code>H</code> its heading, and <code>Tuple heading H</code> for every
+    tuple type, so <code>tuple_from</code>'s result is a tuple of its argument's heading (see
+    <ref to="prelude"/>). For now, only the prelude can write them, in the types of its
+    functions' parameters and results, where each must be in a parameter's type too, and a
+    call whose arguments give one heading variable different headings is an error.</p>
 
     <example kind="declarations">
 -- The number of people in `people`, twice.

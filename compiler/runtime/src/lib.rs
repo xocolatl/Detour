@@ -705,6 +705,26 @@ pub fn value_from<T: FromValue>(relation: &Relation) -> T {
     }
 }
 
+/// `tuple_from{relation}`: the only tuple of `relation`, as a tuple of its heading. A relation
+/// with no tuples, or more than one, has no such tuple, which is an error.
+pub fn tuple_from(relation: &Relation) -> TupleValue {
+    let [tuple] = relation.tuples() else {
+        if relation.tuples().is_empty() {
+            fail("`tuple_from` of a relation with no tuples has no tuple");
+        }
+        fail("`tuple_from` of a relation with more than one tuple has no single tuple");
+    };
+    // A relation can be laid out in any order, and a tuple's values are in its heading's, which
+    // is the order of the attributes' names.
+    let heading = Heading::new(relation.layout().to_vec()).expect("a relation's own heading");
+    let values = heading
+        .attributes()
+        .iter()
+        .map(|attribute| tuple[positions(relation, &[&attribute.name])[0]].clone())
+        .collect();
+    TupleValue::new(heading, values).expect("a relation's own tuple")
+}
+
 /// The Boolean that a relation with no attributes is: `true` for TABLE_DEE, whose one tuple has
 /// no attributes, and `false` for TABLE_DUM, with no tuples.
 pub fn as_boolean(relation: &Relation) -> bool {

@@ -3217,6 +3217,74 @@ fn value_from_gives_the_type_of_the_only_attribute() {
 }
 
 #[test]
+fn tuple_from_gives_the_only_tuple() {
+    let src = in_program(
+        r#"const pets = Relation{ {name: "Rex", legs: 4} };
+           const rex = tuple_from{pets};
+           const empty = tuple_from{true};
+           const nested = tuple_from{Relation{ {at: {x: 1}} }};"#,
+    );
+    assert_eq!(problems(&src), []);
+    let checked = check(&src);
+    for (local, ty) in [
+        ("rex =", "Tuple {legs: Integer, name: Text}"),
+        ("empty =", "Tuple {}"),
+        ("nested =", "Tuple {at: Tuple {x: Integer}}"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    // Its argument must be a relation, and it can't stand for a relation.
+    let src = in_program(
+        "const scalar = tuple_from{3}; const t = tuple_from{{a: 1}}; const g = tuple_from;",
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "`relation` takes `Relation heading H`, but this argument is `Integer`",
+                "3"
+            ),
+            problem(
+                "`relation` takes `Relation heading H`, but this argument is `Tuple {a: Integer}`",
+                "{a: 1}"
+            ),
+            problem(
+                "`tuple_from` can't be a relation, since it works on relations of any type",
+                "tuple_from"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_heading_variable_has_one_heading_in_each_call() {
+    let prelude = format!(
+        "{PRELUDE}function both{{r: Relation heading H, t: Tuple heading H}} -> Relation heading H;\n"
+    );
+    let src = in_program(
+        "const same = both{r: Relation{ {x: 1} }, t: {x: 2}};
+         const mixed = both{r: Relation{ {x: 1} }, t: {y: 2}};",
+    );
+    let checked = check_with(&prelude, &src);
+    assert_eq!(
+        checked.local_type(position(&src, "same", 0)).as_deref(),
+        Some("Relation {x: Integer}")
+    );
+    assert_eq!(
+        found(checked, &src),
+        [problem(
+            "the arguments of `both` give `heading H` more than one heading",
+            "both"
+        )]
+    );
+}
+
+#[test]
 fn a_type_variable_has_one_type_in_each_call() {
     let prelude = format!("{PRELUDE}function pick{{a: type T, b: type T}} -> type T;\n");
     let src = in_program(r#"const same = pick{a: 1, b: 2}; const mixed = pick{a: 1, b: "x"};"#);
@@ -3254,12 +3322,30 @@ fn type_variables_and_any_name_are_for_the_preludes_functions() {
             problem(misplaced, "type U"),
         ]
     );
+    assert_eq!(
+        problems(&format!(
+            "{PROGRAM}procedure p{{r: Relation heading H, t: Tuple heading H}} [ ];"
+        )),
+        [
+            problem(
+                "heading variables are only for the signatures of the prelude's functions, for \
+                 now",
+                "Relation heading H"
+            ),
+            problem(
+                "heading variables are only for the signatures of the prelude's functions, for \
+                 now",
+                "Tuple heading H"
+            ),
+        ]
+    );
 
     // In the prelude, a variable in a function's result must be in a parameter's type too, and
     // `_` is only for parameters.
     assert_eq!(
         prelude_problems(
-            "type Integer; function f{x: Integer} -> type T; procedure p{r: Relation {_: Integer}};"
+            "type Integer; function f{x: Integer} -> type T; procedure p{r: Relation {_: Integer}};
+             function g{x: Integer} -> Tuple heading H;"
         ),
         [
             problem(
@@ -3269,6 +3355,10 @@ fn type_variables_and_any_name_are_for_the_preludes_functions() {
             problem(
                 "`_` is only for the parameters of the prelude's functions, for now",
                 "_"
+            ),
+            problem(
+                "`heading H` must be in a parameter's type too, which gives it its heading",
+                "g"
             ),
         ]
     );

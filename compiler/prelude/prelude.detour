@@ -98,6 +98,12 @@ function exists{relation: Relation {...}} -> Boolean [
 -- functions. A relation with no tuples or more than one has no such value, which is an error.
 function value_from{relation: Relation {_: type T}} -> type T;
 
+-- The only tuple of `relation`, which can be a relation of any type: `heading H` stands for
+-- whatever heading the argument gives it, the same heading wherever it appears, only in the
+-- prelude's functions. A relation with no tuples or more than one has no such tuple, which is
+-- an error.
+function tuple_from{relation: Relation heading H} -> Tuple heading H;
+
 -- The aggregates. Each takes a relation with an attribute named after it, among any others,
 -- and works on that attribute's values in all the relation's tuples, one for each tuple, so a
 -- value that several tuples have counts each time: `sum{orders extend {sum := qty * price}}`.

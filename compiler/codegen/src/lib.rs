@@ -142,6 +142,10 @@ const BUILTINS: &[(&str, Builtin)] = {
             Generic("::detour_runtime::value_from"),
         ),
         (
+            "tuple_from{relation: Relation heading H}",
+            Function("::detour_runtime::tuple_from"),
+        ),
+        (
             "sum{relation: Relation {sum: Integer, ...}}",
             Function("::detour_runtime::aggregate::sum_integers"),
         ),
@@ -2693,6 +2697,9 @@ impl<'c> Generator<'c> {
                 TypeExpression::Relation {
                     others: Some(_),
                     ..
+                } | TypeExpression::Headed {
+                    generator: detour_syntax::ast::Generator::Relation,
+                    ..
                 }
             );
             let input = if open
@@ -4226,6 +4233,16 @@ mod program {
         contains(
             &rust,
             "::detour_runtime::write_line(output, &::detour_runtime::Text::literal(\"hi\"));",
+        );
+    }
+
+    #[test]
+    fn tuple_from_takes_a_boolean_as_the_relation_it_is() {
+        let rust = generated("program {} [ var t := tuple_from{true}; ];");
+        contains(
+            &rust,
+            "let mut t: ::detour_runtime::TupleValue = \
+             ::detour_runtime::tuple_from(&::detour_runtime::as_relation(true));",
         );
     }
 

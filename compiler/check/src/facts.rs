@@ -161,8 +161,9 @@ pub(crate) struct Facts {
     /// `"function parameter"`, `"other parameter"`, `"result"`, or `"local"`. The span of its
     /// `...` is in `use_spans`.
     pub open_headings: Relation,
-    /// `{use, variable, place}`: each use of a type variable, `type T`, in the checked file,
-    /// where `place` is as for `open_headings`.
+    /// `{use, variable, place}`: each use of a type variable, `type T`, or a heading variable,
+    /// `heading H`, in the checked file, where `place` is as for `open_headings`. A type variable
+    /// is known by its name, and a heading variable as [`heading_variable`] writes it.
     pub type_variables: Relation,
     /// `{use, place}`: each attribute named `_`, for an attribute of any name, in a heading of
     /// the checked file, where `place` is as for `open_headings`.
@@ -706,6 +707,12 @@ fn lists() -> (Vec<Vec<Value>>, Vec<Vec<Value>>) {
     (folded, exact)
 }
 
+/// How the heading variable `heading name` is known among the variables of types: by
+/// `heading name`, which no type variable's name can be, since a name has no spaces.
+pub(crate) fn heading_variable(name: &str) -> String {
+    format!("heading {name}")
+}
+
 /// The rows of [`Facts::finite_types`], as the engine knows them: the scalar types, and the tuple
 /// type with no attributes, which the rules can't work out from attributes' types (see
 /// `Finiteness`).
@@ -1209,6 +1216,18 @@ impl Rows {
                 let number = self.number();
                 self.type_variables
                     .push(vec![number.into(), text(name), place.into()]);
+                let [start, end] = span(at);
+                self.use_spans.push(vec![number.into(), start, end]);
+            }
+            TypeExpression::Headed {
+                variable, span: at, ..
+            } => {
+                let number = self.number();
+                self.type_variables.push(vec![
+                    number.into(),
+                    heading_variable(&variable.text).into(),
+                    place.into(),
+                ]);
                 let [start, end] = span(at);
                 self.use_spans.push(vec![number.into(), start, end]);
             }

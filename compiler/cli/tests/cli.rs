@@ -760,6 +760,58 @@ fn value_from_takes_the_value_out_of_a_relation() {
 }
 
 #[test]
+fn tuple_from_takes_the_only_tuple_out_of_a_relation() {
+    let file = program(
+        "tuple_from.detour",
+        r#"program {var exit_code: Integer} [
+    const pets = Relation{ {name: "Rex", legs: 4}, {name: "Tweety", legs: 2} };
+    const rex = tuple_from{pets where name = "Rex"};
+    var bits := 0;
+    if rex = {legs: 4, name: "Rex"} then [ bits := bits + 1; ];
+    if rex.legs = 4 then [ bits := bits + 2; ];
+    if tuple_from{true} = {} then [ bits := bits + 4; ];
+    if rex in pets then [ bits := bits + 8; ];
+    if tuple_from{Relation{rex}} = rex then [ bits := bits + 16; ];
+    exit_code := bits;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(31), "{}", stderr(&output));
+
+    // A relation with more than one tuple, or none, has no single tuple.
+    for (name, relation, error) in [
+        (
+            "tuple_from_two",
+            "pets",
+            "more than one tuple has no single tuple",
+        ),
+        (
+            "tuple_from_none",
+            "pets where name = \"Cy\"",
+            "no tuples has no tuple",
+        ),
+    ] {
+        let file = program(
+            &format!("{name}.detour"),
+            &format!(
+                "program {{var exit_code: Integer}} [
+    const pets = Relation{{ {{name: \"Ann\"}}, {{name: \"Bo\"}} }};
+    if tuple_from{{{relation}}}.name = \"Ann\" then [ exit_code := 3; ];
+];
+"
+            ),
+        );
+        let output = detour(&["run", &file]);
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        assert_eq!(
+            stderr(&output),
+            format!("error: `tuple_from` of a relation with {error}\n")
+        );
+    }
+}
+
+#[test]
 fn a_loop_with_no_condition_runs_until_a_break() {
     let file = program(
         "bare_loop.detour",

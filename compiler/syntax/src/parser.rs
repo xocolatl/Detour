@@ -34,9 +34,9 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
     Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed, Constant,
-    Expression, File, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind,
-    Parameter, Program, Renaming, Restrictor, Span, Statement, Test, Transaction, TupleAttribute,
-    TupleLiteral, TypeDeclaration, TypeExpression, UnaryOperator,
+    Expression, File, Generator, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator,
+    OperatorKind, Parameter, Program, Renaming, Restrictor, Span, Statement, Test, Transaction,
+    TupleAttribute, TupleLiteral, TypeDeclaration, TypeExpression, UnaryOperator,
 };
 
 /// What a block holds: a statement, or the value it ends with.
@@ -532,6 +532,13 @@ impl<'s> Parser<'s> {
                 span: start..end,
             });
         }
+        let heading_follows = |parser: &Self| {
+            parser.word_at(1) == Some("heading")
+                && parser.tokens.get(parser.pos + 2).map(|t| t.kind) == Some(TokenKind::Word)
+        };
+        if self.word_at(0) == Some("Tuple") && heading_follows(self) {
+            return self.headed(Generator::Tuple);
+        }
         if self.word_at(0) == Some("Tuple") && self.symbol_at(1, "{") {
             let start = self.keyword().start;
             let (heading, _, end) = self.attribute_types(Others::Tuple)?;
@@ -544,6 +551,9 @@ impl<'s> Parser<'s> {
             return self
                 .name("a type", Highlight::Type)
                 .map(TypeExpression::Named);
+        }
+        if heading_follows(self) {
+            return self.headed(Generator::Relation);
         }
 
         let keyword = self.keyword();
@@ -566,6 +576,18 @@ impl<'s> Parser<'s> {
             heading,
             others: rest,
             span: keyword.start..end,
+        })
+    }
+
+    /// `Relation heading H` or `Tuple heading H`, as `generator` says.
+    fn headed(&mut self, generator: Generator) -> Option<TypeExpression> {
+        let start = self.keyword().start;
+        self.keyword();
+        let variable = self.name("a heading variable", Highlight::Type)?;
+        Some(TypeExpression::Headed {
+            generator,
+            span: start..variable.span.end,
+            variable,
         })
     }
 
@@ -2811,6 +2833,31 @@ mod tests {
                 "a tuple type names every attribute, so it can't have `_`",
                 "_"
             )]
+        );
+    }
+
+    #[test]
+    fn a_heading_variable_follows_relation_or_tuple() {
+        let src = "function f{r: Relation heading H} -> Tuple heading H;";
+        assert_eq!(problems(src), []);
+        let file = parse(src).file;
+        let operator = &operators(&file)[0];
+        assert_eq!(operator.parameters[0].ty.text(), "Relation heading H");
+        assert_eq!(
+            operator
+                .result
+                .as_ref()
+                .map(TypeExpression::text)
+                .as_deref(),
+            Some("Tuple heading H")
+        );
+
+        // `heading` is the word only before a name: here it is a type's name.
+        assert_eq!(
+            operators(&parse("function f{heading: heading} -> Integer;").file)[0].parameters[0]
+                .ty
+                .text(),
+            "heading"
         );
     }
 
