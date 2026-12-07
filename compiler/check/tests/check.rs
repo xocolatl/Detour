@@ -3263,3 +3263,35 @@ fn streams_are_ephemeral_values() {
         Some("Boolean")
     );
 }
+
+#[test]
+fn a_transaction_ends_at_its_end_or_at_a_commit() {
+    // Its block is a scope of its own, and what follows it comes after its end or a `commit`,
+    // which may skip the rest of the block.
+    let src = in_program(
+        r#"var a: Text;
+           transaction [ a := "x"; var b := a; ];
+           call print{a};
+           var c: Text;
+           transaction [ if true then [ commit; ]; c := "y"; ];
+           call print{c};
+           call print{b};"#,
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem("`c` has no value yet here", "c"),
+            problem("there is no `b` here", "b"),
+        ]
+    );
+
+    // A function changes nothing, so it has no transactions.
+    let src = format!("{PROGRAM}function f{{}} -> Integer [ transaction [ ]; 1 ];");
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "a function changes nothing, so it can't have a transaction",
+            "transaction"
+        )]
+    );
+}

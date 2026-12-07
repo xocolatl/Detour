@@ -62,6 +62,8 @@ struct Place<'w> {
     which: &'w str,
     enclosing: Vec<i64>,
     loops: Vec<Jumps>,
+    /// Where a `commit` leads: past the innermost transaction around the place, if any.
+    commit: Option<i64>,
 }
 
 impl Place<'_> {
@@ -100,6 +102,9 @@ pub(crate) struct Facts {
     /// `{type, supertype}`: each declared type and each type it is declared an immediate
     /// subtype of.
     pub supertypes: Relation,
+    /// `{routine, start, end}`: each transaction statement, by its routine and where its keyword
+    /// is.
+    pub transactions: Relation,
     /// `{routine, name, kind}`: every function and procedure. `kind` is `"function"` or
     /// `"procedure"`.
     pub operators: Relation,
@@ -323,6 +328,10 @@ impl Facts {
             checked: if program.is_some() { PROGRAM } else { PRELUDE },
             types: relation(&[("type", Text), ("declaration", Integer)], rows.types)?,
             supertypes: relation(&[("type", Text), ("supertype", Text)], rows.supertypes)?,
+            transactions: relation(
+                &[("routine", Integer), ("start", Integer), ("end", Integer)],
+                rows.transactions,
+            )?,
             operators: relation(
                 &[("routine", Integer), ("name", Text), ("kind", Text)],
                 rows.operators,
@@ -675,6 +684,7 @@ struct Rows {
     last_number: i64,
     types: Vec<Vec<Value>>,
     supertypes: Vec<Vec<Value>>,
+    transactions: Vec<Vec<Value>>,
     operators: Vec<Vec<Value>>,
     programs: Vec<Vec<Value>>,
     parameters: Vec<Vec<Value>>,
@@ -867,6 +877,7 @@ impl Rows {
                 which,
                 enclosing: Vec::new(),
                 loops: Vec::new(),
+                commit: None,
             };
             let start = self.block(&place, body, exit);
             self.edge(entry, start);
@@ -920,6 +931,24 @@ impl Rows {
                 Statement::Continue(jump) => {
                     let test = place.jumps(jump).map_or(after, |jumps| jumps.test);
                     self.edge(node, test);
+                    continue;
+                }
+                // A transaction's block runs and flows on to what follows it, as does a
+                // `commit` in it. One outside a transaction, which the parser reports, goes
+                // straight on.
+                Statement::Transaction(transaction) => {
+                    let [start, end] = span(&transaction.keyword);
+                    self.transactions
+                        .push(vec![place.routine.into(), start, end]);
+                    let mut inside = place.clone();
+                    inside.enclosing.push(node);
+                    inside.commit = Some(after);
+                    let start = self.block(&inside, &transaction.body, after);
+                    self.edge(node, start);
+                    continue;
+                }
+                Statement::Commit(_) => {
+                    self.edge(node, place.commit.unwrap_or(after));
                     continue;
                 }
             }

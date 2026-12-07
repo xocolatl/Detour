@@ -678,6 +678,31 @@ fn relations_hold_streams() {
 }
 
 #[test]
+fn a_transaction_runs_its_block_until_its_end_or_a_commit() {
+    let file = program(
+        "transactions.detour",
+        r#"program {var exit_code: Integer, const output: WriteStream} [
+    transaction [
+        call write_line{stream: output, line: "inside"};
+        var n := 0;
+        loop [
+            n := n + 1;
+            if n = 3 then [ break; ];
+        ];
+        exit_code := n;
+        if n = 3 then [ commit; ];
+        exit_code := 99;
+    ];
+    call write_line{stream: output, line: "after"};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "inside\nafter\n");
+}
+
+#[test]
 fn relations_compare_as_sets_of_tuples() {
     let file = program(
         "comparisons.detour",

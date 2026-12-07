@@ -132,7 +132,8 @@ call write_line{stream: output, line: "hi"};  -- It can follow code.
     <p>A <term>keyword</term> is a name that has a special meaning where the grammar calls for
     it, and only there; anywhere else it is an ordinary name. In the grammar, keywords appear
     as terminals. The keywords so far are <code>and</code>, <code>as</code>, <code>break</code>,
-    <code>call</code>, <code>compose</code>, <code>const</code>, <code>continue</code>,
+    <code>call</code>, <code>commit</code>, <code>compose</code>, <code>const</code>,
+    <code>continue</code>,
     <code>d_union</code>, <code>div</code>, <code>else</code>, <code>extend</code>, <code>function</code>,
     <code>group</code>, <code>i_minus</code>, <code>if</code>, <code>image</code>,
     <code>implies</code>,
@@ -142,7 +143,8 @@ call write_line{stream: output, line: "hi"};  -- It can follow code.
     <code>per</code>,
     <code>procedure</code>, <code>program</code>, <code>project</code>, <code>Relation</code>,
     <code>remove</code>, <code>rename</code>, <code>replace</code>, <code>tclose</code>,
-    <code>then</code>, <code>times</code>, <code>type</code>, <code>ungroup</code>,
+    <code>then</code>, <code>times</code>, <code>transaction</code>, <code>type</code>,
+    <code>ungroup</code>,
     <code>union</code>, <code>var</code>, <code>where</code>, <code>while</code>,
     <code>xor</code>, and <code>xunion</code>.</p>
 

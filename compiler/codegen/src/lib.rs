@@ -69,6 +69,10 @@
 //! `loop [ ... ] while c;` is a `loop` whose body is a block labelled `'__body0` and so on,
 //! followed by the test; `continue` breaks out of that block, so that the test still runs.
 //!
+//! Transactions. A transaction is a block labelled `'__transaction0`, `'__transaction1`, and so
+//! on, and `commit` breaks out of the innermost. A transaction does nothing more yet: until
+//! there is error handling, any error ends the program, so every transaction commits.
+//!
 //! The input must have passed the checker without problems, and everything the checker accepts
 //! can be translated. So anything missing from the checker's results, such as a call that
 //! didn't resolve, is a bug in the compiler, reported as an [`InternalError`].
@@ -82,7 +86,8 @@ use detour_syntax::ast::relation_type;
 use detour_syntax::ast::{
     Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed, Constant,
     Expression, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, Parameter, Program,
-    Renaming, Restrictor, Statement, Test, TupleLiteral, TypeExpression, UnaryOperator,
+    Renaming, Restrictor, Statement, Test, Transaction, TupleLiteral, TypeExpression,
+    UnaryOperator,
 };
 use detour_syntax::parser::parse_type;
 
@@ -476,6 +481,8 @@ struct Generator<'c> {
     /// The loops around the statement being generated, innermost last: each one's number,
     /// whether it tests its condition after its body, and its name, if it has one.
     loops: RefCell<Vec<(usize, bool, Option<String>)>>,
+    /// The numbers of the transactions around the statement being generated, innermost last.
+    transactions: RefCell<Vec<usize>>,
 }
 
 impl<'c> Generator<'c> {
@@ -519,6 +526,7 @@ impl<'c> Generator<'c> {
             pending: RefCell::new(Vec::new()),
             labels: Cell::new(0),
             loops: RefCell::new(Vec::new()),
+            transactions: RefCell::new(Vec::new()),
         }
     }
 
@@ -636,6 +644,13 @@ impl<'c> Generator<'c> {
                     Some((number, true)) => format!("break '__body{number};"),
                     None => return internal("`continue` outside the loop it means"),
                 },
+                Statement::Transaction(transaction) => {
+                    self.transaction(scope, transaction, depth)?
+                }
+                Statement::Commit(_) => match self.transactions.borrow().last() {
+                    Some(number) => format!("break '__transaction{number};"),
+                    None => return internal("`commit` outside a transaction"),
+                },
             };
             for temporary in self.pending.borrow_mut().drain(..) {
                 out.push_str(&format!("{indent}let mut {temporary};\n"));
@@ -685,6 +700,32 @@ impl<'c> Generator<'c> {
         }
 
         Ok(rust)
+    }
+
+    /// A transaction, where `scope` is in scope, as a labelled Rust block whose first line is
+    /// indented by the caller and the rest `depth` levels. Its body has a scope of its own.
+    fn transaction<'a>(
+        &self,
+        scope: &Scope<'a>,
+        transaction: &'a Transaction,
+        depth: usize,
+    ) -> Result<String, InternalError> {
+        let number = self.labels.get();
+        self.labels.set(number + 1);
+        let indent = "    ".repeat(depth);
+
+        self.transactions.borrow_mut().push(number);
+        let mut body = String::new();
+        let generated = self.statements(
+            &mut scope.clone(),
+            &transaction.body.statements,
+            depth + 1,
+            &mut body,
+        );
+        self.transactions.borrow_mut().pop();
+        generated?;
+
+        Ok(format!("'__transaction{number}: {{\n{body}{indent}}}"))
     }
 
     /// The loop that a `break` or `continue` means, the one it names or the innermost: its
@@ -3126,6 +3167,33 @@ mod program {
                     break '__loop1;
                 }
             }
+        }",
+        );
+    }
+
+    #[test]
+    fn a_transaction_is_a_block_that_commit_leaves() {
+        let rust = generated(
+            r#"program {var exit_code: Integer} [
+                   transaction [
+                       exit_code := 1;
+                       transaction [ commit; ];
+                       if exit_code = 1 then [ commit; ];
+                       exit_code := 2;
+                   ];
+               ];"#,
+        );
+        contains(
+            &rust,
+            "        '__transaction0: {
+            *exit_code = ::detour_runtime::Integer::from(1_i64);
+            '__transaction1: {
+                break '__transaction1;
+            }
+            if (&*exit_code == &::detour_runtime::Integer::from(1_i64)) {
+                break '__transaction0;
+            }
+            *exit_code = ::detour_runtime::Integer::from(2_i64);
         }",
         );
     }

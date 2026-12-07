@@ -35,8 +35,8 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 use crate::ast::{
     Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed, Constant,
     Expression, File, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind,
-    Parameter, Program, Renaming, Restrictor, Span, Statement, Test, TupleAttribute, TupleLiteral,
-    TypeDeclaration, TypeExpression, UnaryOperator,
+    Parameter, Program, Renaming, Restrictor, Span, Statement, Test, Transaction, TupleAttribute,
+    TupleLiteral, TypeDeclaration, TypeExpression, UnaryOperator,
 };
 
 /// What a block holds: a statement, or the value it ends with.
@@ -87,7 +87,7 @@ pub fn parse_type(src: &str) -> Option<TypeExpression> {
 const DECLARATION_STARTS: [&str; 6] = ["type", "function", "procedure", "program", "var", "const"];
 
 /// Words that start statements the parser doesn't handle yet.
-const UNSUPPORTED_STATEMENTS: [&str; 2] = ["transaction", "return"];
+const UNSUPPORTED_STATEMENTS: [&str; 1] = ["return"];
 
 /// The loosest operators but `implies`, which share their precedence: `or` and `xor`.
 const DISJUNCTIONS: &[BinaryOperator] = &[BinaryOperator::Or, BinaryOperator::Xor];
@@ -120,6 +120,10 @@ struct Parser<'s> {
     /// The loops around the statement being parsed, innermost last, with their names if they
     /// have them. `break` and `continue` can only be in a loop, and can name only these.
     loops: Vec<Option<String>>,
+    /// How many of `loops` are outside the innermost transaction around the statement being
+    /// parsed, if it is in one: a `break` or `continue` can't leave a transaction, and only a
+    /// `commit` in one can.
+    transaction: Option<usize>,
     /// Whether an operation on relations can follow an operand here. It can't at the top of a
     /// `where`'s condition, which it ends, though it can inside any brackets there.
     chain: bool,
@@ -134,6 +138,7 @@ impl<'s> Parser<'s> {
             diagnostics: Vec::new(),
             highlights: Vec::new(),
             loops: Vec::new(),
+            transaction: None,
             chain: true,
         };
 
@@ -744,6 +749,10 @@ impl<'s> Parser<'s> {
             Some("while") => self.while_loop().map(Statement::Loop),
             Some("loop") => self.loop_while().map(Statement::Loop),
             Some(word @ ("break" | "continue")) => self.jump(word),
+            Some("transaction") if self.symbol_at(1, "[") => {
+                self.transaction().map(Statement::Transaction)
+            }
+            Some("commit") if self.symbol_at(1, ";") => Some(self.commit()),
             Some(word) if UNSUPPORTED_STATEMENTS.contains(&word) => {
                 let span = self.here();
                 self.unsupported(span, &format!("`{word}` statements"));
@@ -840,7 +849,9 @@ impl<'s> Parser<'s> {
                 matches!(
                     word,
                     "call" | "var" | "const" | "while" | "loop" | "break" | "continue"
-                ) || UNSUPPORTED_STATEMENTS.contains(&word)
+                ) || (word == "transaction" && self.symbol_at(1, "["))
+                    || (word == "commit" && self.symbol_at(1, ";"))
+                    || UNSUPPORTED_STATEMENTS.contains(&word)
             }
             None => false,
         }
@@ -946,23 +957,67 @@ impl<'s> Parser<'s> {
         body
     }
 
+    /// `transaction [ ... ];`. A `break` or `continue` inside can't leave it, since a
+    /// transaction ends only at the end of its block, or at a `commit`.
+    fn transaction(&mut self) -> Option<Transaction> {
+        let keyword = self.keyword();
+        let outer = self.transaction.replace(self.loops.len());
+        let body = self.block(false);
+        self.transaction = outer;
+        let body = body?;
+        let end = self.expect_symbol(";")?.end;
+
+        Some(Transaction {
+            span: keyword.start..end,
+            keyword,
+            body,
+        })
+    }
+
+    /// `commit;`, which only a transaction can hold.
+    fn commit(&mut self) -> Statement {
+        let keyword = self.keyword();
+        let end = self.bump().end; // the `;`
+        if self.transaction.is_none() {
+            self.error(
+                keyword.clone(),
+                "`commit` can only be used inside a transaction".to_owned(),
+            );
+        }
+        Statement::Commit(keyword.start..end)
+    }
+
     /// `break;`, `continue;`, `break name;`, or `continue name;`, where `word` is `break` or
-    /// `continue`. Only a loop can hold one, and only a loop around it can be named.
+    /// `continue`. Only a loop can hold one, and only a loop around it can be named, inside the
+    /// innermost transaction around it, if any.
     fn jump(&mut self, word: &str) -> Option<Statement> {
         let keyword = self.keyword();
+        let inside = self.transaction.unwrap_or(0);
+        let leaving = "can't leave a transaction, which ends only at the end of its block or at \
+                       a `commit`";
         if self.loops.is_empty() {
             self.error(
                 keyword.clone(),
                 format!("`{word}` can only be used inside a loop"),
             );
+        } else if self.loops.len() == inside {
+            self.error(keyword.clone(), format!("`{word}` {leaving}"));
         }
 
         let label = if self.at_symbol(";") {
             None
         } else {
             let label = self.name("a loop name or `;`", Highlight::Variable)?;
-            let known = self.loops.iter().flatten().any(|name| *name == label.text);
-            if !self.loops.is_empty() && !known {
+            let named =
+                |loops: &[Option<String>]| loops.iter().flatten().any(|name| *name == label.text);
+            if named(&self.loops[inside..]) || self.loops.len() == inside {
+                // A loop it can reach, or a jump already reported as leaving a transaction.
+            } else if named(&self.loops[..inside]) {
+                self.error(
+                    label.span.clone(),
+                    format!("`{word} {}` {leaving}", label.text),
+                );
+            } else if !self.loops.is_empty() {
                 self.error(
                     label.span.clone(),
                     format!(
@@ -2593,6 +2648,51 @@ mod tests {
         assert_eq!(
             problems("procedure p{} [ if a then [ ] else call q{}; ];"),
             [problem("expected `[`, found `call`", "call")]
+        );
+    }
+
+    #[test]
+    fn transactions() {
+        let src = "procedure p{} [
+            transaction [ call q{}; transaction [ commit; ]; if a then [ commit; ]; ];
+            while a loop [ transaction [ loop [ break; ]; commit; ]; ];
+            transaction := 1;
+            commit := 2;
+        ];";
+        assert_eq!(problems(src), []);
+        let file = parse(src).file;
+        let statements = &operators(&file)[0].body.as_ref().unwrap().statements;
+        let Statement::Transaction(outer) = &statements[0] else {
+            panic!("expected a transaction, got {:?}", statements[0]);
+        };
+        assert!(matches!(
+            outer.body.statements[1],
+            Statement::Transaction(_)
+        ));
+        assert!(matches!(statements[2], Statement::Assignment(_)));
+        assert!(matches!(statements[3], Statement::Assignment(_)));
+
+        // Only a transaction holds a `commit`, and a `break` or `continue` can't leave one,
+        // which ends only at the end of its block or at a `commit`.
+        let leaving = "can't leave a transaction, which ends only at the end of its block or at \
+                       a `commit`";
+        assert_eq!(
+            problems(
+                "procedure p{} [
+                    commit;
+                    while a loop as outer [
+                        transaction [ break; ];
+                        transaction [ continue; ];
+                        transaction [ loop [ break outer; ]; ];
+                    ];
+                ];"
+            ),
+            [
+                problem("`commit` can only be used inside a transaction", "commit"),
+                problem(&format!("`break` {leaving}"), "break"),
+                problem(&format!("`continue` {leaving}"), "continue"),
+                problem(&format!("`break outer` {leaving}"), "outer"),
+            ]
         );
     }
 

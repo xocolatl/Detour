@@ -4444,6 +4444,16 @@ fn function_bodies(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Res
         "a function changes nothing, so it can't call a procedure".to_owned()
     });
 
+    // Nor can it have a transaction, which is for changing what the program's database holds.
+    /*
+        const transacting: Relation {routine: Integer, start: Integer, end: Integer} =
+            f.transactions matching functions;
+    */
+    let transacting = f.transactions.and(&functions.project(&["routine"])?)?;
+    report(found, &transacting, |_| {
+        "a function changes nothing, so it can't have a transaction".to_owned()
+    });
+
     Ok(())
 }
 

@@ -237,6 +237,20 @@ pub enum Statement {
     /// `continue;` or `continue name;`, which goes on to the test of the innermost loop, or
     /// of the loop of that name.
     Continue(Jump),
+    Transaction(Transaction),
+    /// `commit;`, which ends the innermost transaction around it at once, committing it, as
+    /// reaching the end of its block does.
+    Commit(Span),
+}
+
+/// `transaction [ ... ];`, which runs its block as a transaction, committed when the block
+/// ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transaction {
+    /// Where the `transaction` keyword is.
+    pub keyword: Span,
+    pub body: Block,
+    pub span: Span,
 }
 
 /// A `break` or a `continue`.

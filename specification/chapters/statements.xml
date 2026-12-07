@@ -12,7 +12,7 @@
 
     <grammar>
       <production name="block"><t>[</t> <nt>statement</nt>* <t>]</t></production>
-      <production name="statement"><nt>call</nt> | <nt>assignment</nt> | <nt>local-variable</nt> | <nt>local-constant</nt> | <nt>if-statement</nt> | <nt>loop</nt> | <nt>break</nt> | <nt>continue</nt></production>
+      <production name="statement"><nt>call</nt> | <nt>assignment</nt> | <nt>local-variable</nt> | <nt>local-constant</nt> | <nt>if-statement</nt> | <nt>loop</nt> | <nt>break</nt> | <nt>continue</nt> | <nt>transaction</nt> | <nt>commit</nt></production>
     </grammar>
 
     <p>A <term>block</term> holds statements in brackets, and runs them one after another. A
@@ -332,5 +332,48 @@ const found = square;
 
     <p>This finds 64, the first square over 50, and <code>square</code> has a value after the
     loop, since the only way out of it is the <code>break</code>, after the assignment.</p>
+  </section>
+  <section id="transactions">
+    <title>Transactions</title>
+
+    <grammar>
+      <production name="transaction"><t>transaction</t> <nt>block</nt> <t>;</t></production>
+      <production name="commit"><t>commit</t> <t>;</t></production>
+    </grammar>
+
+    <p>A transaction statement runs its block as a <term>transaction</term>, which ends when its
+    block ends, and is then committed. A <code>commit</code> statement ends the innermost
+    transaction around it at once, committing it, as <code>break</code> ends a loop: the
+    statement after the transaction comes next. A <code>commit</code> outside a transaction is
+    an error. Transactions can be inside one another, and a <code>break</code> or
+    <code>continue</code> can't leave one, since it ends only at the end of its block or at a
+    <code>commit</code>. A function can't have a transaction, since it changes nothing. The
+    transaction's block has a scope of its own, as any block does.</p>
+
+    <example kind="statements" exit="8">
+var found := 0;
+transaction [
+    var n := 0;
+    loop [
+        n := n + 1;
+        if n * n > 50 then [ break; ];
+    ];
+    found := n;
+    if found > 5 then [ commit; ];
+    found := 0;
+];
+exit_code := found;
+    </example>
+
+    <p>This commits with <code>found</code> 8, the first number whose square is over 50,
+    without reaching the assignment after the <code>commit</code>, and ends with exit status
+    8.</p>
+
+    <note>
+      <p>A transaction does nothing yet beyond running its block, since any error ends the
+      program, so every transaction commits. What a transaction does when something in it
+      fails, and the program's database, which only transactions will reach, are still to be
+      specified.</p>
+    </note>
   </section>
 </chapter>
