@@ -342,14 +342,45 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `type Name;`
+    /// `type Name;`, `type Name is Supertype;`, or `type Name is {Supertype, ...};`
     fn type_declaration(&mut self) -> Option<Item> {
         let start = self.keyword().start;
         let name = self.name("a type name", Highlight::Type)?;
 
+        // The types it is an immediate subtype of: one, or a set of them in braces, which has
+        // no order, as braces never do.
+        let mut supertypes = Vec::new();
+        if self.word_at(0) == Some("is") {
+            self.keyword();
+            if self.eat_symbol("{") {
+                loop {
+                    let supertype = self.name("a type name", Highlight::Type)?;
+                    if supertypes
+                        .iter()
+                        .any(|other: &Name| other.text == supertype.text)
+                    {
+                        self.error(
+                            supertype.span.clone(),
+                            format!(
+                                "`{}` is named as a supertype more than once",
+                                supertype.text
+                            ),
+                        );
+                    }
+                    supertypes.push(supertype);
+                    if !self.eat_symbol(",") || self.at_symbol("}") {
+                        break;
+                    }
+                }
+                self.expect_symbol("}")?;
+            } else {
+                supertypes.push(self.name("a type name", Highlight::Type)?);
+            }
+        }
+
         // A type with a definition, such as `type Square is Rectangle { ... }`, is valid Detour
         // that isn't handled yet.
-        if self.at_symbol("{") || self.word_at(0) == Some("is") {
+        if self.at_symbol("{") {
             let span = self.here();
             self.unsupported(span, "type definitions");
             return None;
@@ -359,6 +390,7 @@ impl<'s> Parser<'s> {
 
         Some(Item::Type(TypeDeclaration {
             name,
+            supertypes,
             span: start..end,
         }))
     }
@@ -2846,7 +2878,7 @@ mod tests {
     fn valid_detour_not_handled_yet_is_reported_as_such() {
         assert_eq!(
             problems("type Square is Rectangle { {side: Approximate := width}, }"),
-            [problem("type definitions aren't supported yet", "is")]
+            [problem("type definitions aren't supported yet", "{")]
         );
         assert_eq!(
             problems("var db: Database { r: Relation {a: Integer} key {a}, }"),
@@ -3388,6 +3420,52 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["Text", "r"]);
+    }
+
+    #[test]
+    fn type_declarations_name_their_supertypes() {
+        let src =
+            "type Stream; type InStream is Stream; type InOutStream is {InStream, OutStream,};";
+        assert_eq!(problems(src), []);
+        let supertypes: Vec<(String, Vec<String>)> = parse(src)
+            .file
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Type(t) => (
+                    t.name.text.clone(),
+                    t.supertypes.iter().map(|s| s.text.clone()).collect(),
+                ),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            supertypes,
+            [
+                ("Stream".to_owned(), vec![]),
+                ("InStream".to_owned(), vec!["Stream".to_owned()]),
+                (
+                    "InOutStream".to_owned(),
+                    vec!["InStream".to_owned(), "OutStream".to_owned()]
+                ),
+            ]
+        );
+
+        assert_eq!(
+            problems("type InOutStream is {InStream, InStream};"),
+            [problem(
+                "`InStream` is named as a supertype more than once",
+                "InStream"
+            )]
+        );
+        assert_eq!(
+            problems("type InStream is {};"),
+            [problem("expected a type name, found `}`", "}")]
+        );
+        assert_eq!(
+            problems("type InStream is;"),
+            [problem("expected a type name, found `;`", ";")]
+        );
     }
 
     #[test]

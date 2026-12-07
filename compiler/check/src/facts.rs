@@ -97,6 +97,9 @@ pub(crate) struct Facts {
     pub checked: &'static str,
     /// `{type, declaration}`: every declared type.
     pub types: Relation,
+    /// `{type, supertype}`: each declared type and each type it is declared an immediate
+    /// subtype of.
+    pub supertypes: Relation,
     /// `{routine, name, kind}`: every function and procedure. `kind` is `"function"` or
     /// `"procedure"`.
     pub operators: Relation,
@@ -313,6 +316,7 @@ impl Facts {
         Ok(Facts {
             checked: if program.is_some() { PROGRAM } else { PRELUDE },
             types: relation(&[("type", Text), ("declaration", Integer)], rows.types)?,
+            supertypes: relation(&[("type", Text), ("supertype", Text)], rows.supertypes)?,
             operators: relation(
                 &[("routine", Integer), ("name", Text), ("kind", Text)],
                 rows.operators,
@@ -659,6 +663,7 @@ fn relation(attributes: &[(&str, Type)], rows: Vec<Vec<Value>>) -> Result<Relati
 struct Rows {
     last_number: i64,
     types: Vec<Vec<Value>>,
+    supertypes: Vec<Vec<Value>>,
     operators: Vec<Vec<Value>>,
     programs: Vec<Vec<Value>>,
     parameters: Vec<Vec<Value>>,
@@ -755,6 +760,13 @@ impl Rows {
                     let number = self.declare(&declaration.name.span, which);
                     self.types
                         .push(vec![text(&declaration.name), number.into()]);
+                    for supertype in &declaration.supertypes {
+                        self.supertypes
+                            .push(vec![text(&declaration.name), text(supertype)]);
+                        if checked {
+                            self.type_use(supertype);
+                        }
+                    }
                 }
 
                 Item::Operator(operator) => {

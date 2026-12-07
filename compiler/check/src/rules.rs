@@ -324,6 +324,29 @@ fn types(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         format!("there is more than one type named `{}`", row.text("type"))
     });
 
+    // A type can't be its own supertype, by way of the types it is declared under.
+    /*
+        const own_supertypes: Relation {
+            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+        } = proper_supertypes{f}
+            where type = supertype
+            project {type}
+            join f.types
+            join f.declarations
+            where file = f.checked;
+    */
+    let own_supertypes = proper_supertypes(f)?
+        .and_relconst(&Relconst::equal("type", "supertype"))?
+        .project(&["type"])?
+        .and(&f.types)?;
+    let own_supertypes = in_checked(&own_supertypes, f)?;
+    report(found, &own_supertypes, |row| {
+        format!(
+            "`{}` is its own supertype, by way of the types it is declared under",
+            row.text("type")
+        )
+    });
+
     Ok(())
 }
 
@@ -484,11 +507,17 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             supplied_mode: Text,
         } = asked join supplied;
 
+        const substituted: Relation {
+            parameter: Text, type: Text, mode: Text, declaration: Integer, supplied_type: Text,
+            supplied_mode: Text,
+        } = matched
+            where mode = "const"
+            matching (proper_supertypes{f} rename {type as supplied_type, supertype as type});
+
         const wrong_type: Relation {
             parameter: Text, type: Text, mode: Text, declaration: Integer, supplied_type: Text,
             supplied_mode: Text, file: Text, start: Integer, end: Integer,
-        } = matched
-            where type <> supplied_type
+        } = (matched where type <> supplied_type) minus substituted
             join f.declarations
             where file = f.checked;
 
@@ -500,9 +529,17 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             join f.declarations
             where file = f.checked;
     */
+    // A `const` parameter can be of a supertype of the type it is supplied as, since a value of
+    // a type is a value of its supertypes too. A variable can't, since the runtime would then
+    // be given back a value of another type.
     let matched = asked.and(&supplied)?;
+    let substituted = matched.and(&constant("mode", "const"))?.and(
+        &proper_supertypes(f)?.rename_all(&[("type", "supplied_type"), ("supertype", "type")])?,
+    )?;
     let wrong_type = in_checked(
-        &matched.and_relconst(&Relconst::not_equal("type", "supplied_type"))?,
+        &matched
+            .and_relconst(&Relconst::not_equal("type", "supplied_type"))?
+            .and_not(&substituted)?,
         f,
     )?;
     report(found, &wrong_type, |row| {
@@ -626,6 +663,7 @@ fn operations(
             join f.operations
             join (catalog.roles not matching catalog.overloaded rename {type as operand_type})
             where type <> operand_type
+            not matching (proper_supertypes{f} rename {supertype as operand_type})
             project {operand as expression, operator, operand_type, type}
             join f.expression_spans;
     */
@@ -635,13 +673,17 @@ fn operations(
         .operands
         .and(&v.expression_types.rename("expression", "operand")?)?;
 
-    let wrong_type = operand_types
-        .and(&f.operations)?
-        .and(&roles.and_not(overloaded)?.rename("type", "operand_type")?)?
-        .and_relconst(&Relconst::not_equal("type", "operand_type"))?
-        .project(&["operand", "operator", "operand_type", "type"])?
-        .rename("operand", "expression")?
-        .and(&f.expression_spans)?;
+    let wrong_type = unfitting(
+        f,
+        &operand_types
+            .and(&f.operations)?
+            .and(&roles.and_not(overloaded)?.rename("type", "operand_type")?)?,
+        "type",
+        "operand_type",
+    )?
+    .project(&["operand", "operator", "operand_type", "type"])?
+    .rename("operand", "expression")?
+    .and(&f.expression_spans)?;
     report(found, &wrong_type, |row| {
         format!(
             "`{}` takes `{}`, but this operand is `{}`",
@@ -945,6 +987,7 @@ fn locals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), E
                 v.expression_types,
             }
             where type <> variable_type
+            not matching (proper_supertypes{f} rename {supertype as variable_type})
             project {expression, variable, variable_type, type}
             join f.expression_spans;
     */
@@ -958,15 +1001,18 @@ fn locals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), E
         format!("`{}` is already declared here", row.text("variable"))
     });
 
-    let wrong_type = f
-        .locals
-        .project(&["declaration", "variable"])?
-        .and(&f.local_types.rename("type", "variable_type")?)?
-        .and(&f.initializers)?
-        .and(&v.expression_types)?
-        .and_relconst(&Relconst::not_equal("type", "variable_type"))?
-        .project(&["expression", "variable", "variable_type", "type"])?
-        .and(&f.expression_spans)?;
+    let wrong_type = unfitting(
+        f,
+        &f.locals
+            .project(&["declaration", "variable"])?
+            .and(&f.local_types.rename("type", "variable_type")?)?
+            .and(&f.initializers)?
+            .and(&v.expression_types)?,
+        "type",
+        "variable_type",
+    )?
+    .project(&["expression", "variable", "variable_type", "type"])?
+    .and(&f.expression_spans)?;
     report(found, &wrong_type, |row| {
         format!(
             "`{}` takes `{}`, but this value is `{}`",
@@ -1004,6 +1050,7 @@ fn assignments(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
         } = targets
             join v.expression_types
             where type <> variable_type
+            not matching (proper_supertypes{f} rename {supertype as variable_type})
             project {expression, variable, variable_type, type}
             join f.expression_spans;
     */
@@ -1024,11 +1071,14 @@ fn assignments(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
         )
     });
 
-    let wrong_type = targets
-        .and(&v.expression_types)?
-        .and_relconst(&Relconst::not_equal("type", "variable_type"))?
-        .project(&["expression", "variable", "variable_type", "type"])?
-        .and(&f.expression_spans)?;
+    let wrong_type = unfitting(
+        f,
+        &targets.and(&v.expression_types)?,
+        "type",
+        "variable_type",
+    )?
+    .project(&["expression", "variable", "variable_type", "type"])?
+    .and(&f.expression_spans)?;
     report(found, &wrong_type, |row| {
         format!(
             "`{}` takes `{}`, but this value is `{}`",
@@ -1415,6 +1465,7 @@ fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> R
         } = values
             join (f.literal_headings rename {type as attribute_type})
             where type <> attribute_type
+            not matching (proper_supertypes{f} rename {supertype as attribute_type})
             join (f.expression_spans rename {expression as value});
 
         const typed: Relation {expression: Integer, attribute: Text, type: Text} =
@@ -1433,10 +1484,13 @@ fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> R
         .and(&f.tuples)?
         .and(&v.expression_types.rename("expression", "value")?)?;
     let value_spans = f.expression_spans.rename("expression", "value")?;
-    let mistyped = values
-        .and(&f.literal_headings.rename("type", "attribute_type")?)?
-        .and_relconst(&Relconst::not_equal("type", "attribute_type"))?
-        .and(&value_spans)?;
+    let mistyped = unfitting(
+        f,
+        &values.and(&f.literal_headings.rename("type", "attribute_type")?)?,
+        "type",
+        "attribute_type",
+    )?
+    .and(&value_spans)?;
     report(found, &mistyped, |row| {
         format!(
             "`{}` takes `{}`, but this value is `{}`",
@@ -4009,13 +4063,16 @@ fn function_bodies(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Res
         )
     });
 
-    let mistyped = f
-        .returned
-        .and(&functions)?
-        .and(&f.results.rename("type", "result")?)?
-        .and(&v.expression_types)?
-        .and_relconst(&Relconst::not_equal("type", "result"))?
-        .and(&f.expression_spans)?;
+    let mistyped = unfitting(
+        f,
+        &f.returned
+            .and(&functions)?
+            .and(&f.results.rename("type", "result")?)?
+            .and(&v.expression_types)?,
+        "type",
+        "result",
+    )?
+    .and(&f.expression_spans)?;
     report(found, &mistyped, |row| {
         format!(
             "`{}` gives `{}`, but this is `{}`",
@@ -4563,6 +4620,10 @@ impl Bindings {
                 join self.parameters
                 join argument_types
                 where type <> parameter_type
+                not matching (
+                    proper_supertypes{f} rename {supertype as parameter_type}
+                    times Relation{ {parameter_mode: "const"} }
+                )
                 project {argument, call, candidate, parameter, type, parameter_type};
 
             const open: Tuple {
@@ -4593,11 +4654,14 @@ impl Bindings {
             .project(&["argument", "expression"])?
             .and(types)?
             .project(&["argument", "type"])?;
+        let substitutable = constant("parameter_mode", "const")
+            .and(&proper_supertypes(f)?.rename("supertype", "parameter_type")?)?;
         let unequal = self
             .bound
             .and(&self.parameters)?
             .and(&argument_types)?
             .and_relconst(&Relconst::not_equal("type", "parameter_type"))?
+            .and_not(&substitutable)?
             .project(&[
                 "argument",
                 "call",
@@ -5512,14 +5576,14 @@ fn fitting(f: &Facts, catalog: &Catalog, types: &Relation) -> Result<Relation, E
             catalog.roles rename {type as role_type},
         };
 
-        const matched: Relation {expression: Integer, signature: Integer} =
-            tried where type = role_type project {expression, signature};
-
         const ruled_out: Relation {expression: Integer, signature: Integer} =
-            tried where type <> role_type project {expression, signature};
+            tried
+            where type <> role_type
+            not matching (proper_supertypes{f} rename {supertype as role_type})
+            project {expression, signature};
 
         const fitted: Relation {expression: Integer, signature: Integer} =
-            union{sole, matched minus ruled_out};
+            union{sole, tried project {expression, signature} minus ruled_out};
     */
     let sole = f
         .operations
@@ -5532,14 +5596,12 @@ fn fitting(f: &Facts, catalog: &Catalog, types: &Relation) -> Result<Relation, E
         .and(&types.rename("expression", "operand")?)?
         .and(&f.operations)?
         .and(&catalog.roles.rename("type", "role_type")?)?;
-    let matched = tried
-        .and_relconst(&Relconst::equal("type", "role_type"))?
-        .project(&["expression", "signature"])?;
-    let ruled_out = tried
-        .and_relconst(&Relconst::not_equal("type", "role_type"))?
-        .project(&["expression", "signature"])?;
+    let ruled_out =
+        unfitting(f, &tried, "type", "role_type")?.project(&["expression", "signature"])?;
 
-    let fitted = sole.or(&matched.and_not(&ruled_out)?)?;
+    let fitted = sole.or(&tried
+        .project(&["expression", "signature"])?
+        .and_not(&ruled_out)?)?;
     Ok(fitted)
 }
 
@@ -5626,6 +5688,24 @@ fn more_than_one(r: &Relation, distinct: &str, keep: &[&str]) -> Result<Relation
     r.and(&r.rename(distinct, "other")?)?
         .and_relconst(&Relconst::not_equal(distinct, "other"))?
         .project(keep)
+}
+
+/// `{type, supertype}`: each declared type with each of its proper supertypes: the types it is
+/// declared an immediate subtype of, and theirs, and so on.
+fn proper_supertypes(f: &Facts) -> Result<Relation, Error> {
+    /*
+        const proper_supertypes: Relation {type: Text, supertype: Text} = f.supertypes tclose;
+    */
+    f.supertypes.tclose()
+}
+
+/// The tuples of `r` whose value doesn't fit where it goes: its type, the attribute `value`, is
+/// neither the type it meets there, the attribute `declared`, nor one of that type's subtypes.
+/// The Detour comments write it out as `r where value <> declared not matching
+/// (proper_supertypes{f} rename {type as value, supertype as declared})`.
+fn unfitting(f: &Facts, r: &Relation, value: &str, declared: &str) -> Result<Relation, Error> {
+    r.and_relconst(&Relconst::not_equal(value, declared))?
+        .and_not(&proper_supertypes(f)?.rename_all(&[("type", value), ("supertype", declared)])?)
 }
 
 /// The tuples of `r`, which has a `declaration` attribute, declared in the file being checked,

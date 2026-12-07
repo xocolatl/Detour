@@ -65,6 +65,28 @@ fn position(haystack: &str, needle: &str, skip: usize) -> usize {
     haystack.find(needle).unwrap() + skip
 }
 
+/// Built-in types with supertypes, the streams', and functions to give values of them and take
+/// them, for the tests of subtypes.
+const STREAMS: &str = "
+type Stream;
+type InStream is Stream;
+type OutStream is Stream;
+type InOutStream is {InStream, OutStream};
+function console{} -> InOutStream;
+function keyboard{} -> InStream;
+function anything{} -> Stream;
+function pulls{s: InStream} -> Integer;
+function feeds{s: OutStream} -> Integer;
+function any{s: Stream} -> Integer;
+function equal{left: Stream, right: Stream} -> Boolean;
+procedure reopen{var s: InStream};
+";
+
+/// The problems in `src`, checked against the real prelude and [`STREAMS`].
+fn problems_with_streams(src: &str) -> Vec<(String, &str)> {
+    found(check_with(&format!("{PRELUDE}{STREAMS}"), src), src)
+}
+
 #[test]
 fn hello_world_is_correct() {
     assert_eq!(problems(HELLO), []);
@@ -2916,6 +2938,133 @@ fn approximate_literals_must_be_in_range() {
         [problem(
             "`1e-999` is too close to zero for an Approximate, whose smallest positive value is 5e-324",
             "1e-999"
+        )]
+    );
+}
+
+#[test]
+fn a_value_of_a_subtype_is_a_value_of_its_supertypes() {
+    // An argument for a `const` parameter, through one supertype or two, and either of two.
+    let src = in_program(
+        "var a := pulls{s: console{}};
+         var b := feeds{s: console{}};
+         var c := any{s: keyboard{}};
+         var d := any{s: console{}};",
+    );
+    assert_eq!(problems_with_streams(&src), []);
+
+    // An operand, a variable's value, an attribute's, and a function's result.
+    let src = format!(
+        "{}\nfunction first{{}} -> Stream [ keyboard{{}} ];",
+        in_program(
+            "var same := keyboard{} = console{};
+             var s: Stream := keyboard{};
+             s := console{};
+             const r = Relation {s: Stream} { {s: keyboard{}}, {s: anything{}} };",
+        )
+    );
+    assert_eq!(problems_with_streams(&src), []);
+    let checked = check_with(&format!("{PRELUDE}{STREAMS}"), &src);
+    assert_eq!(
+        checked.local_type(position(&src, "same", 0)).as_deref(),
+        Some("Boolean")
+    );
+}
+
+#[test]
+fn a_value_of_a_supertype_is_not_a_value_of_its_subtypes() {
+    let src = format!(
+        "{}\nfunction second{{}} -> InStream [ anything{{}} ];",
+        in_program(
+            "var a := pulls{s: anything{}};
+             var b := feeds{s: keyboard{}};
+             var k: InStream := anything{};",
+        )
+    );
+    assert_eq!(
+        problems_with_streams(&src),
+        [
+            problem(
+                "`s` takes `InStream`, but this argument is `Stream`",
+                "s: anything{}"
+            ),
+            problem(
+                "`s` takes `OutStream`, but this argument is `InStream`",
+                "s: keyboard{}"
+            ),
+            problem(
+                "`k` takes `InStream`, but this value is `Stream`",
+                "anything{}"
+            ),
+            problem(
+                "`second` gives `InStream`, but this is `Stream`",
+                "anything{}"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_variable_passed_to_be_changed_has_its_parameters_type() {
+    // A procedure could put any value of its parameter's type in the variable, which might not
+    // be of the variable's.
+    let src = in_program("var k: InOutStream := console{}; call reopen{var s: k};");
+    assert_eq!(
+        problems_with_streams(&src),
+        [problem(
+            "`s` takes `InStream`, but this argument is `InOutStream`",
+            "var s: k"
+        )]
+    );
+}
+
+#[test]
+fn the_runtime_supplies_a_value_of_a_subtype_as_a_constant() {
+    let prelude = format!("{PRELUDE}{STREAMS}").replace(
+        "program {var exit_code: Integer};",
+        "program {var exit_code: Integer, const console: InOutStream, var port: InOutStream};",
+    );
+    let src = "program {const console: InStream} [ ];";
+    assert_eq!(found(check_with(&prelude, src), src), []);
+    let src = "program {var port: InStream} [ ];";
+    assert_eq!(
+        found(check_with(&prelude, src), src),
+        [problem(
+            "the runtime supplies `port` as `InOutStream`, not `InStream`",
+            "port"
+        )]
+    );
+}
+
+#[test]
+fn supertypes_are_types_and_never_lead_back() {
+    assert_eq!(
+        prelude_problems("type A is B; type B is {A, Text}; type C is C; type D is Nothing;"),
+        [
+            problem(
+                "`A` is its own supertype, by way of the types it is declared under",
+                "A"
+            ),
+            problem(
+                "`B` is its own supertype, by way of the types it is declared under",
+                "B"
+            ),
+            problem("there is no type named `Text`", "Text"),
+            problem(
+                "`C` is its own supertype, by way of the types it is declared under",
+                "C"
+            ),
+            problem("there is no type named `Nothing`", "Nothing"),
+        ]
+    );
+
+    // Only the prelude declares types, with supertypes or not.
+    let src = format!("{PROGRAM}type Name is Text;");
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`Name` has no definition; only the prelude declares built-in types",
+            "Name"
         )]
     );
 }

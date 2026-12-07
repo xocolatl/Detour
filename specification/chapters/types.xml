@@ -5,20 +5,53 @@
   <p>A <term>type</term> is a set of values: a type declared by name, or a relation type, which
   is written out (see <ref to="relation-types"/>). Every variable, constant, parameter, and
   expression has a type, which the program's text determines before it runs: a variable only
-  ever holds values of its type, and an expression only ever denotes values of its type. The
-  types so far have no values in common.</p>
+  ever holds values of its type, and an expression only ever denotes values of its type. Two
+  types have values in common only when one is a subtype of the other, or they have a subtype
+  in common (see <ref to="subtypes"/>).</p>
 
   <grammar>
     <production name="type"><nt>type-name</nt> | <nt>relation-type</nt></production>
   </grammar>
 
   <p>A value is never converted to another type to fit where it is used. An operator takes only
-  operands of the types it is defined for, and a parameter only arguments of its own type, so
-  <code>1 + 2e0</code> is an error, and so is passing an Integer where a Text is wanted.</p>
+  operands of the types it is defined for, and a parameter only arguments of its own type or a
+  subtype of it, so <code>1 + 2e0</code> is an error, and so is passing an Integer where a Text
+  is wanted.</p>
 
   <p>Two values are equal when they are the same value, and only then: no operator can tell
   equal values apart. The comparison <code>=</code> takes two values of the same built-in type,
   and is <code>true</code> exactly when they are equal (see <ref to="boolean-operations"/>).</p>
+
+  <section id="subtypes">
+    <title>Subtypes</title>
+
+    <p>A type can be declared a subtype of others (see <ref to="type-declarations"/>). Every
+    value of a subtype is a value of each of its supertypes too, so where a value of a type is
+    wanted, a value of one of its subtypes will do:</p>
+
+    <list>
+      <item>an argument for a <code>const</code> parameter, and an operand;</item>
+      <item>the value assigned to a variable, or given to a local variable or constant when it
+      is declared;</item>
+      <item>an attribute's value in a relation literal with a heading;</item>
+      <item>a function's result;</item>
+      <item>a constant that the runtime supplies to the <code>program</code> declaration.</item>
+    </list>
+
+    <p>A variable passed to a <code>var</code> or <code>out</code> parameter must be of the
+    parameter's type exactly, since the procedure could give it any value of that type, which
+    might not be one of the variable's. So must a variable that the runtime supplies.</p>
+
+    <p>An expression keeps its own type, whatever the type of the place its value goes to.</p>
+
+    <note>
+      <p>Where one type is worked out from several, as for the branches of an
+      <code>if</code> expression, the operands of a union, or the values of an attribute in a
+      relation literal without a heading, the types must still be the same, and no overload
+      is chosen over another for being more specific. Relation types with attributes of
+      subtypes aren't subtypes of each other yet either.</p>
+    </note>
+  </section>
 
   <section id="built-in-types">
     <title>Built-in types</title>

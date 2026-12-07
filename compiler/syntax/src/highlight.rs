@@ -114,6 +114,8 @@ mod tests {
             [
                 ("type", Keyword),
                 ("Square", Type),
+                ("is", Keyword),
+                ("Rectangle", Type),
                 ("1", Number),
                 ("-- later", Comment),
             ]

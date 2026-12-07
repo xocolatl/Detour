@@ -45,17 +45,34 @@
     <title>Type declarations</title>
 
     <grammar>
-      <production name="type-declaration"><t>type</t> <nt>name</nt> <t>;</t></production>
+      <production name="type-declaration"><t>type</t> <nt>name</nt> ( <t>is</t> <nt>supertypes</nt> )? <t>;</t></production>
+      <production name="supertypes"><nt>type-name</nt> | <t>{</t> <nt>type-name</nt> ( <t>,</t> <nt>type-name</nt> )* <t>,</t>? <t>}</t></production>
       <production name="type-name"><nt>name</nt></production>
     </grammar>
 
     <p>A type declaration declares a type of that name. No two types can have the same name. A
     type name, wherever it is used, must name a declared type.</p>
 
+    <p>After <code>is</code>, a type declaration names the types it is an <term>immediate
+    subtype</term> of: one, or several in braces, in no particular order, none of them more than
+    once. <code>type B is A;</code> declares <code>B</code> an immediate subtype of
+    <code>A</code>, and <code>type C is {A, B};</code> declares <code>C</code> one of both. A
+    type's <term>supertypes</term> are the types it is an immediate subtype of, their supertypes,
+    and so on. No type can be its own supertype. A type is a <term>subtype</term> of each of its
+    supertypes, and every value of a type is a value of each of its supertypes too (see <ref
+    to="subtypes"/>).</p>
+
     <note>
       <p>Type definitions aren't specified yet, so a type declaration has none, and only the
-      prelude can declare types for now.</p>
+      prelude can declare types for now, with supertypes or without.</p>
     </note>
+
+    <example kind="declarations" valid="no">
+type Name is Text;
+    </example>
+
+    <p>A program can't declare <code>Name</code>, a subtype of Text, until types can have
+    definitions.</p>
   </section>
 
   <section id="headings">

@@ -31,10 +31,12 @@ pub enum Item {
     Program(Program),
 }
 
-/// `type Name;`: a type with no definition, which is built in.
+/// `type Name;`, `type Name is Supertype;`, or `type Name is {Supertype, ...};`: a type with no
+/// definition, which is built in, and the types it is an immediate subtype of, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeDeclaration {
     pub name: Name,
+    pub supertypes: Vec<Name>,
     pub span: Span,
 }
 
