@@ -67,7 +67,7 @@ use detour_syntax::ast::{
 };
 use detour_syntax::parser::{Diagnostic, parse_type};
 
-use crate::facts::{Facts, PRELUDE, PROGRAM, heading_variable};
+use crate::facts::{Facts, PRELUDE, PROGRAM, heading_of};
 
 /// What applying the rules produces: the violations, and the calls that resolved.
 pub(crate) struct Outcome {
@@ -220,17 +220,20 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
             .and(&f.expression_spans)?
             .project(&["start", "end", "attribute"])?;
 
-    // Each use of a type's name, and where the type is declared.
+    // Each use of a type's name, or an alias's, and where the type or the alias is declared.
     /*
         const type_uses: Relation {use: Integer, file: Text, type: Integer} =
             f.type_uses
             join f.use_spans
             project {start as use, type as name}
-            join (f.types join f.declarations project {type as name, file, start as type})
+            join ((f.types union f.aliases)
+                join f.declarations
+                project {type as name, file, start as type})
             project {use, file, type};
     */
     let declared = f
         .types
+        .or(&f.aliases)?
         .and(&f.declarations.project(&["declaration", "file", "start"])?)?
         .project(&["type", "file", "start"])?
         .rename_all(&[("type", "name"), ("start", "type")])?;
@@ -327,10 +330,11 @@ fn open_headings(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Type variables, `type T`, and heading variables, `heading H`, are for the signatures of the
-/// prelude's functions, and an attribute named `_`, for one of any name, for their parameters,
-/// for now. Only the checked file's are gathered. A variable in a function's result must be in
-/// one of its parameters too, since the arguments are what give it a type or a heading.
+/// Type variables, `type T`, and parameters' headings, `heading of p`, are for the signatures of
+/// the prelude's functions, and an attribute named `_`, for one of any name, for their
+/// parameters, for now. Only the checked file's are gathered. A type variable in a function's
+/// result must be in one of its parameters too, since the arguments are what give it a type, and
+/// a heading must be a parameter's, since its argument is what gives it one.
 fn holes(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     /*
         const signature: Relation {place: Text} =
@@ -358,25 +362,31 @@ fn holes(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         (f.type_variables.clone(), f.any_names.clone())
     };
     report(found, &variables.and(&f.use_spans)?, |row| {
-        let kind = if row.text("variable").starts_with("heading ") {
-            "heading"
+        if row.text("variable").starts_with("heading of ") {
+            "`heading of` is only for the signatures of the prelude's functions, for now".to_owned()
         } else {
-            "type"
-        };
-        format!("{kind} variables are only for the signatures of the prelude's functions, for now")
+            "type variables are only for the signatures of the prelude's functions, for now"
+                .to_owned()
+        }
     });
     report(found, &names.and(&f.use_spans)?, |_| {
         "`_` is only for the parameters of the prelude's functions, for now".to_owned()
     });
 
+    // A routine's parameters give its type variables types, and each its own heading.
     /*
-        const given: Relation {routine: Integer, variable: Text} =
+        const given: Relation {routine: Integer, variable: Text} = union{
             f.parameters join variables_of_types{f.parameters project {type}}
-            project {routine, variable};
+                project {routine, variable},
+            headings_of_parameters{f.parameters project {routine, parameter}},
+        };
 
         const unbound: Relation {
             declaration: Integer, variable: Text, file: Text, start: Integer, end: Integer,
-        } = f.results join variables_of_types{f.results project {type}}
+        } = union{
+            f.results join variables_of_types{f.results project {type}},
+            f.parameters join variables_of_types{f.parameters project {type}},
+        }
             project {routine as declaration, variable}
             not matching (given rename {routine as declaration})
             join f.declarations
@@ -385,19 +395,30 @@ fn holes(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     let given = f
         .parameters
         .and(&variables_of_types(&f.parameters.project(&["type"])?)?)?
-        .project(&["routine", "variable"])?;
-    let unbound = f
-        .results
-        .and(&variables_of_types(&f.results.project(&["type"])?)?)?
         .project(&["routine", "variable"])?
+        .or(&headings_of_parameters(
+            &f.parameters.project(&["routine", "parameter"])?,
+        )?)?;
+    let used = |declared: &Relation| -> Result<Relation, Error> {
+        declared
+            .and(&variables_of_types(&declared.project(&["type"])?)?)?
+            .project(&["routine", "variable"])
+    };
+    let unbound = used(&f.results)?
+        .or(&used(&f.parameters)?)?
         .and_not(&given)?
         .rename("routine", "declaration")?;
     report(found, &in_checked(&unbound, f)?, |row| {
         let variable = row.text("variable");
-        if variable.starts_with("heading ") {
-            format!("`{variable}` must be in a parameter's type too, which gives it its heading")
-        } else {
-            format!("`type {variable}` must be in a parameter's type too, which gives it its type")
+        match variable.strip_prefix("heading of ") {
+            Some(parameter) => {
+                format!("there is no parameter `{parameter}` to take a heading from")
+            }
+            None => {
+                format!(
+                    "`type {variable}` must be in a parameter's type too, which gives it its type"
+                )
+            }
         }
     });
 
@@ -409,7 +430,7 @@ fn holes(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 fn has_holes(ty: &TypeExpression) -> bool {
     match ty {
         TypeExpression::Named(_) => false,
-        TypeExpression::Variable { .. } | TypeExpression::Headed { .. } => true,
+        TypeExpression::Variable { .. } | TypeExpression::HeadingOf { .. } => true,
         TypeExpression::Relation { heading, .. } => heading
             .iter()
             .any(|attribute| attribute.name.text == "_" || has_holes(&attribute.ty)),
@@ -448,8 +469,9 @@ struct Matched {
 
 /// Matches each argument type, `type`, of `pairs` (`{parameter_type, type}`) against its
 /// parameter type, where that has type variables or `_` in it. A type variable matches any type,
-/// and is given it; a heading variable matches a relation type or a tuple type, as it is written
-/// with, and is given its heading, as the tuple type of it; an attribute named `_` matches a
+/// and is given it; another parameter's heading matches a relation type or a tuple type, as it is
+/// written with, and is given its heading, as the tuple type of it, which the other parameter's
+/// argument must give it too (see [`Bindings::given`]); an attribute named `_` matches a
 /// heading's only attribute, whatever its name; `...` matches any other attributes; and anything
 /// else must be the same. One variable must be given one type, or one heading, wherever it is in
 /// a parameter type.
@@ -493,9 +515,9 @@ fn matched_types(pairs: &Relation) -> Result<Matched, Error> {
                 }
             },
             // The relations with no attributes are written `Boolean`.
-            TypeExpression::Headed {
+            TypeExpression::HeadingOf {
                 generator,
-                variable,
+                parameter,
                 ..
             } => {
                 let heading = match (generator, parse_type(actual)) {
@@ -516,7 +538,7 @@ fn matched_types(pairs: &Relation) -> Result<Matched, Error> {
                         .iter()
                         .map(|attribute| (attribute.name.text.clone(), attribute.ty.text())),
                 );
-                let key = heading_variable(&variable.text);
+                let key = heading_of(&parameter.text);
                 match given.get(&key) {
                     Some(earlier) => *earlier == heading,
                     None => {
@@ -615,12 +637,12 @@ fn instantiated(results: &Relation, given: &Relation) -> Result<Relation, Error>
                 _ => None,
             },
             // A heading is given as the tuple type of it.
-            TypeExpression::Headed {
+            TypeExpression::HeadingOf {
                 generator,
-                variable,
+                parameter,
                 ..
             } => {
-                let [heading] = given.get(&heading_variable(&variable.text))?.as_slice() else {
+                let [heading] = given.get(&heading_of(&parameter.text))?.as_slice() else {
                     return None;
                 };
                 match (generator, parse_type(heading)?) {
@@ -706,6 +728,73 @@ fn instantiated(results: &Relation, given: &Relation) -> Result<Relation, Error>
     )
 }
 
+/// `{routine, variable}`: for each of `parameters` (`{routine, parameter}`), its heading, as the
+/// variables of types know it (see [`heading_of`]).
+fn headings_of_parameters(parameters: &Relation) -> Result<Relation, Error> {
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    for tuple in parameters.tuples() {
+        let row = Row {
+            relation: parameters,
+            tuple,
+        };
+        rows.push(vec![
+            row.integer("routine").into(),
+            heading_of(row.text("parameter")).into(),
+        ]);
+    }
+    Relation::new(
+        vec![
+            Attribute::new("routine", Type::Integer),
+            Attribute::new("variable", Type::Text),
+        ],
+        rows,
+    )
+}
+
+/// `{parameter, type, variable, given}`: for each of `arguments` (`{parameter, type}`) of a
+/// relation type, a Boolean among them, or a tuple type, the heading it gives its parameter's
+/// `heading of`, as the tuple type of the heading.
+fn headings_of_arguments(arguments: &Relation) -> Result<Relation, Error> {
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    for tuple in arguments.tuples() {
+        let row = Row {
+            relation: arguments,
+            tuple,
+        };
+        let (parameter, ty) = (row.text("parameter"), row.text("type"));
+        let heading = match parse_type(ty) {
+            Some(TypeExpression::Relation {
+                heading,
+                others: None,
+                ..
+            })
+            | Some(TypeExpression::Tuple { heading, .. }) => heading,
+            _ if ty == "Boolean" => Vec::new(),
+            _ => continue,
+        };
+        let given = tuple_type(
+            heading
+                .iter()
+                .map(|attribute| (attribute.name.text.clone(), attribute.ty.text())),
+        );
+        rows.push(vec![
+            parameter.into(),
+            ty.into(),
+            heading_of(parameter).into(),
+            given.into(),
+        ]);
+    }
+    Relation::new(
+        vec![
+            Attribute::new("parameter", Type::Text),
+            Attribute::new("type", Type::Text),
+            Attribute::new("variable", Type::Text),
+            Attribute::new("given", Type::Text),
+        ],
+        rows,
+    )
+}
+
 /// `{type, variable}`: the type variables that each of the `type`s of `types` is written with,
 /// at any depth.
 fn variables_of_types(types: &Relation) -> Result<Relation, Error> {
@@ -713,8 +802,8 @@ fn variables_of_types(types: &Relation) -> Result<Relation, Error> {
         match ty {
             TypeExpression::Named(_) => {}
             TypeExpression::Variable { name, .. } => found.push(name.text.clone()),
-            TypeExpression::Headed { variable, .. } => {
-                found.push(heading_variable(&variable.text));
+            TypeExpression::HeadingOf { parameter, .. } => {
+                found.push(heading_of(&parameter.text));
             }
             TypeExpression::Relation { heading, .. }
             | TypeExpression::Procedure { heading, .. }
@@ -752,13 +841,17 @@ fn variables_of_types(types: &Relation) -> Result<Relation, Error> {
 
 /// Unknown types in headings, and types declared more than once.
 fn types(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    // A name is a type's or an alias's.
     /*
+        const named: Relation {type: Text, declaration: Integer} = f.types union f.aliases;
+
         const unknown: Relation {use: Integer, type: Text, start: Integer, end: Integer} =
-            f.type_uses not matching f.types join f.use_spans;
+            f.type_uses not matching named join f.use_spans;
     */
+    let named = f.types.or(&f.aliases)?;
     let unknown = f
         .type_uses
-        .and_not(&f.types.project(&["type"])?)?
+        .and_not(&named.project(&["type"])?)?
         .and(&f.use_spans)?;
     report(found, &unknown, |row| {
         format!("there is no type named `{}`", row.text("type"))
@@ -768,14 +861,13 @@ fn types(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     /*
         const duplicates: Relation {
             type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
-        } = f.types
-            where count{f.types{type}} > 1
+        } = named
+            where count{named{type}} > 1
             join f.declarations
             where file = f.checked;
     */
-    let duplicates = f
-        .types
-        .and(&f.types.rename("declaration", "other")?)?
+    let duplicates = named
+        .and(&named.rename("declaration", "other")?)?
         .and_relconst(&Relconst::not_equal("declaration", "other"))?
         .project(&["type", "declaration"])?;
     let duplicates = in_checked(&duplicates, f)?;
@@ -802,6 +894,36 @@ fn types(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     report(found, &own_supertypes, |row| {
         format!(
             "`{}` is its own supertype, by way of the types it is declared under",
+            row.text("type")
+        )
+    });
+
+    // An alias can't stand for a type written with itself, directly or through other aliases,
+    // since types aren't recursive.
+    /*
+        const own_aliases: Relation {
+            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+        } = f.alias_uses
+            matching (f.aliases project {type})
+            tclose
+            where alias = type
+            project {type}
+            join f.aliases
+            join f.declarations
+            where file = f.checked;
+    */
+    let own_aliases = f
+        .alias_uses
+        .and(&f.aliases.project(&["type"])?)?
+        .tclose()?
+        .and_relconst(&Relconst::equal("alias", "type"))?
+        .project(&["type"])?
+        .and(&f.aliases)?;
+    let own_aliases = in_checked(&own_aliases, f)?;
+    report(found, &own_aliases, |row| {
+        format!(
+            "`{}` stands for a type written with `{}` itself",
+            row.text("type"),
             row.text("type")
         )
     });
@@ -5991,7 +6113,9 @@ impl Bindings {
 
     /// `{call, candidate, variable, given}`: the type that each argument of each call gives each
     /// type variable in its parameter's type, in each candidate whose parameter's type it
-    /// matches. Two arguments can give one variable different types.
+    /// matches, and the heading, as the tuple type of it, that each argument of a relation type or
+    /// a tuple type gives its parameter's (`heading of p`). Two arguments can give one variable
+    /// different types, as one whose parameter's type is written with another's heading can.
     fn given(&self, f: &Facts, types: &Relation) -> Result<Relation, Error> {
         /*
             const typed: Relation {
@@ -6000,15 +6124,22 @@ impl Bindings {
             } = typed{self, f, types};
 
             const given: Relation {call: Integer, candidate: Integer, variable: Text, given: Text} =
-                typed
-                join matched_types{typed project {parameter_type, type}}.given
+                union{
+                    typed join matched_types{typed project {parameter_type, type}}.given,
+                    typed join headings_of_arguments{typed project {parameter, type}},
+                }
                 project {call, candidate, variable, given};
         */
         let typed = self.typed(f, types)?;
         let matched = matched_types(&typed.project(&["parameter_type", "type"])?)?;
         typed
             .and(&matched.given)?
-            .project(&["call", "candidate", "variable", "given"])
+            .project(&["call", "candidate", "variable", "given"])?
+            .or(&typed
+                .and(&headings_of_arguments(
+                    &typed.project(&["parameter", "type"])?,
+                )?)?
+                .project(&["call", "candidate", "variable", "given"])?)
     }
 
     /// `{call, candidate, variable}`: the calls whose arguments give a type variable of a
@@ -7541,6 +7672,7 @@ mod tests {
 
     use super::*;
     use crate::PRELUDE;
+    use crate::facts::Aliases;
 
     /// Each operator's signatures, by the operator and its number of operands: the type of each
     /// operand role, in the order of the roles' names, and the type of the result.
@@ -7549,7 +7681,8 @@ mod tests {
     /// The catalog of the real prelude.
     fn catalog() -> Catalog {
         let prelude = parse(PRELUDE).file;
-        Catalog::new(&Facts::gather(&prelude, None).unwrap()).unwrap()
+        let aliases = Aliases::new(&[&prelude]);
+        Catalog::new(&Facts::gather(&prelude, None, &aliases).unwrap()).unwrap()
     }
 
     /// The signatures in `catalog`.

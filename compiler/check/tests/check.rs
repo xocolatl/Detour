@@ -3154,6 +3154,77 @@ fn the_runtime_supplies_a_value_of_a_subtype_as_a_constant() {
 }
 
 #[test]
+fn an_alias_is_the_type_it_stands_for() {
+    // Anywhere a type is written, even in another alias, and in the program's heading.
+    let src = r#"type alias Pets = Relation {name: Text, legs: Integer};
+        type alias Animals = Pets;
+        type alias Owners = Relation {owner: Text, pets: Pets};
+        type alias Flag = Boolean;
+        type alias Code = Integer;
+        function both{f: Flag, g: Boolean} -> Flag [ f and g ];
+        program {var exit_code: Code} [
+            var pets: Pets := Relation{ {name: "Rex", legs: 4} };
+            var animals: Animals := pets;
+            var owners: Owners := Relation{ {owner: "Ann", pets: animals} };
+            var flag := both{f: true, g: false};
+            exit_code := count{owners};
+        ];"#;
+    let checked = check(src);
+    for (local, ty) in [
+        ("animals:", "Relation {legs: Integer, name: Text}"),
+        (
+            "owners:",
+            "Relation {owner: Text, pets: Relation {legs: Integer, name: Text}}",
+        ),
+        ("flag :=", "Boolean"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+    assert_eq!(found(checked, src), []);
+
+    // Its name leads to its declaration.
+    let checked = check(src);
+    assert_eq!(
+        checked.type_declaration(position(src, "Pets;", 0)),
+        Some(Declaration {
+            source: Source::Program,
+            position: position(src, "Pets =", 0)
+        })
+    );
+
+    // It can't stand for a type written with itself, nor share a name, nor name what isn't.
+    assert_eq!(
+        problems(
+            "type alias Loop = Relation {next: Loop};
+             type alias A = B;
+             type alias B = A;
+             type alias Integer = Text;
+             type alias Lost = Relation {x: Nowhere};
+             type alias Open = Relation {a: Integer, ...};
+             program {} [ ];"
+        ),
+        [
+            problem(
+                "`Loop` stands for a type written with `Loop` itself",
+                "Loop"
+            ),
+            problem("`A` stands for a type written with `A` itself", "A"),
+            problem("`B` stands for a type written with `B` itself", "B"),
+            problem("there is more than one type named `Integer`", "Integer"),
+            problem("there is no type named `Nowhere`", "Nowhere"),
+            problem(
+                "`...` is only for the parameters of the prelude's functions, for now",
+                "..."
+            ),
+        ]
+    );
+}
+
+#[test]
 fn supertypes_are_types_and_never_lead_back() {
     assert_eq!(
         prelude_problems("type A is B; type B is {A, Text}; type C is C; type D is Nothing;"),
@@ -3278,11 +3349,11 @@ fn tuple_from_gives_the_only_tuple() {
         problems(&src),
         [
             problem(
-                "`relation` takes `Relation heading H`, but this argument is `Integer`",
+                "`relation` takes `Relation {...}`, but this argument is `Integer`",
                 "3"
             ),
             problem(
-                "`relation` takes `Relation heading H`, but this argument is `Tuple {a: Integer}`",
+                "`relation` takes `Relation {...}`, but this argument is `Tuple {a: Integer}`",
                 "{a: 1}"
             ),
             problem(
@@ -3294,9 +3365,10 @@ fn tuple_from_gives_the_only_tuple() {
 }
 
 #[test]
-fn a_heading_variable_has_one_heading_in_each_call() {
+fn a_parameters_heading_is_its_arguments() {
+    // `t` must have the heading of `r`'s argument, and so must the result.
     let prelude = format!(
-        "{PRELUDE}function both{{r: Relation heading H, t: Tuple heading H}} -> Relation heading H;\n"
+        "{PRELUDE}function both{{r: Relation {{...}}, t: Tuple heading of r}} -> Relation heading of r;\n"
     );
     let src = in_program(
         "const same = both{r: Relation{ {x: 1} }, t: {x: 2}};
@@ -3310,7 +3382,7 @@ fn a_heading_variable_has_one_heading_in_each_call() {
     assert_eq!(
         found(checked, &src),
         [problem(
-            "the arguments of `both` give `heading H` more than one heading",
+            "the arguments of `both` give `heading of r` more than one heading",
             "both"
         )]
     );
@@ -3356,28 +3428,20 @@ fn type_variables_and_any_name_are_for_the_preludes_functions() {
     );
     assert_eq!(
         problems(&format!(
-            "{PROGRAM}procedure p{{r: Relation heading H, t: Tuple heading H}} [ ];"
+            "{PROGRAM}procedure p{{r: Integer, t: Tuple heading of r}} [ ];"
         )),
-        [
-            problem(
-                "heading variables are only for the signatures of the prelude's functions, for \
-                 now",
-                "Relation heading H"
-            ),
-            problem(
-                "heading variables are only for the signatures of the prelude's functions, for \
-                 now",
-                "Tuple heading H"
-            ),
-        ]
+        [problem(
+            "`heading of` is only for the signatures of the prelude's functions, for now",
+            "Tuple heading of r"
+        )]
     );
 
-    // In the prelude, a variable in a function's result must be in a parameter's type too, and
-    // `_` is only for parameters.
+    // In the prelude, a variable in a function's result must be in a parameter's type too, a
+    // heading must be a parameter's, and `_` is only for parameters.
     assert_eq!(
         prelude_problems(
             "type Integer; function f{x: Integer} -> type T; procedure p{r: Relation {_: Integer}};
-             function g{x: Integer} -> Tuple heading H;"
+             function g{x: Integer} -> Tuple heading of y;"
         ),
         [
             problem(
@@ -3388,10 +3452,7 @@ fn type_variables_and_any_name_are_for_the_preludes_functions() {
                 "`_` is only for the parameters of the prelude's functions, for now",
                 "_"
             ),
-            problem(
-                "`heading H` must be in a parameter's type too, which gives it its heading",
-                "g"
-            ),
+            problem("there is no parameter `y` to take a heading from", "g"),
         ]
     );
 }

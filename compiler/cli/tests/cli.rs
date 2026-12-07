@@ -727,6 +727,35 @@ program {var exit_code} [
 }
 
 #[test]
+fn an_alias_is_the_type_it_stands_for() {
+    let file = program(
+        "aliases.detour",
+        r#"type alias Pets = Relation {name: Text, legs: Integer};
+type alias Legs = Integer;
+type alias Owners = Relation {owner: Text, pets: Pets};
+type alias Flag = Boolean;
+type alias Animals = Pets;
+
+function four{pets: Pets} -> Legs [ count{pets where legs = 4} ];
+function both{f: Flag, g: Boolean} -> Flag [ f and g ];
+
+program {var exit_code} [
+    var pets: Pets := Relation{ {name: "Rex", legs: 4}, {name: "Tweety", legs: 2} };
+    var same: Animals := pets;
+    var owners: Owners := Relation{ {owner: "Ann", pets: pets} };
+    var bits := 0;
+    if four{pets: same} = 1 then [ bits := bits + 1; ];
+    if count{owners ungroup pets} = 2 then [ bits := bits + 2; ];
+    if both{f: true, g: true} then [ bits := bits + 4; ];
+    exit_code := bits;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+}
+
+#[test]
 fn a_programs_heading_can_leave_types_to_the_prelude() {
     let file = program(
         "short_heading.detour",

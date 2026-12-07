@@ -41,6 +41,7 @@ impl File {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
     Type(TypeDeclaration),
+    Alias(Alias),
     Operator(Operator),
     Program(Program),
     /// `var name: Type;`, `var name: Type := value;`, or `var name := value;`: a global
@@ -54,6 +55,15 @@ pub enum Item {
 pub struct TypeDeclaration {
     pub name: Name,
     pub supertypes: Vec<Name>,
+    pub span: Span,
+}
+
+/// `type alias Name = Type;`: another name for a type, not a new type. Wherever the name is
+/// written, it means exactly the type it stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Alias {
+    pub name: Name,
+    pub target: TypeExpression,
     pub span: Span,
 }
 
@@ -163,12 +173,12 @@ pub enum TypeExpression {
         heading: Vec<AttributeType>,
         span: Span,
     },
-    /// `Relation heading H` or `Tuple heading H`, a type whose heading is a heading variable:
-    /// in a built-in's heading, whatever heading its argument gives it, the same heading wherever
-    /// `heading H` appears there, for relations and tuples alike.
-    Headed {
+    /// `Relation heading of p` or `Tuple heading of p`, a type whose heading is that of the
+    /// argument for the parameter `p`, in a built-in's heading: of its type, a relation type or a
+    /// tuple type, whichever it is.
+    HeadingOf {
         generator: Generator,
-        variable: Name,
+        parameter: Name,
         span: Span,
     },
 }
@@ -223,7 +233,7 @@ impl TypeExpression {
             | TypeExpression::Variable { span, .. }
             | TypeExpression::Procedure { span, .. }
             | TypeExpression::Tuple { span, .. }
-            | TypeExpression::Headed { span, .. } => span.clone(),
+            | TypeExpression::HeadingOf { span, .. } => span.clone(),
         }
     }
 
@@ -231,36 +241,38 @@ impl TypeExpression {
     /// name, `Relation {a: A, b: B}`, with the attributes in the order of their names and any
     /// `...` last, or for the relations with no attributes, `Boolean`, which they are,
     /// `Tuple {a: A, b: B}` and `Procedure {a: A, b: B}` likewise, a type variable's `type T`,
-    /// or `Relation heading H` or `Tuple heading H`.
+    /// or `Relation heading of p` or `Tuple heading of p`.
     pub fn text(&self) -> String {
+        self.text_with(&|_| None)
+    }
+
+    /// The type's canonical text, as [`TypeExpression::text`] gives it, but with each name that
+    /// `named` gives a text for, at any depth, replaced by that text: an alias's name by the
+    /// text of the type it stands for.
+    pub fn text_with(&self, named: &dyn Fn(&str) -> Option<String>) -> String {
+        let heading = |heading: &[AttributeType]| -> Vec<(String, String)> {
+            heading
+                .iter()
+                .map(|attribute| (attribute.name.text.clone(), attribute.ty.text_with(named)))
+                .collect()
+        };
         match self {
-            TypeExpression::Named(name) => name.text.clone(),
+            TypeExpression::Named(name) => named(&name.text).unwrap_or_else(|| name.text.clone()),
             TypeExpression::Variable { name, .. } => format!("type {}", name.text),
-            TypeExpression::Headed {
+            TypeExpression::HeadingOf {
                 generator,
-                variable,
+                parameter,
                 ..
-            } => format!("{} heading {}", generator.keyword(), variable.text),
-            TypeExpression::Procedure { heading, .. } => procedure_type(
-                heading
-                    .iter()
-                    .map(|parameter| (parameter.name.text.clone(), parameter.ty.text())),
-            ),
-            TypeExpression::Tuple { heading, .. } => tuple_type(
-                heading
-                    .iter()
-                    .map(|attribute| (attribute.name.text.clone(), attribute.ty.text())),
-            ),
+            } => format!("{} heading of {}", generator.keyword(), parameter.text),
+            TypeExpression::Procedure { heading: h, .. } => procedure_type(heading(h)),
+            TypeExpression::Tuple { heading: h, .. } => tuple_type(heading(h)),
             TypeExpression::Relation {
-                heading, others, ..
+                heading: h, others, ..
             } => {
-                let attributes = heading
-                    .iter()
-                    .map(|attribute| (attribute.name.text.clone(), attribute.ty.text()));
                 if others.is_some() {
-                    open_relation_type(attributes)
+                    open_relation_type(heading(h))
                 } else {
-                    relation_type(attributes)
+                    relation_type(heading(h))
                 }
             }
         }
@@ -268,11 +280,11 @@ impl TypeExpression {
 
     /// The names of the declared types it is written with, those of the attributes of a
     /// relation type or a tuple type, and of the parameters of a procedure type, included. A type
-    /// variable's name isn't one, nor is a heading variable's.
+    /// variable's name isn't one, nor is the parameter a heading is taken from.
     pub fn names(&self) -> Vec<&Name> {
         match self {
             TypeExpression::Named(name) => vec![name],
-            TypeExpression::Variable { .. } | TypeExpression::Headed { .. } => Vec::new(),
+            TypeExpression::Variable { .. } | TypeExpression::HeadingOf { .. } => Vec::new(),
             TypeExpression::Relation { heading, .. }
             | TypeExpression::Procedure { heading, .. }
             | TypeExpression::Tuple { heading, .. } => heading

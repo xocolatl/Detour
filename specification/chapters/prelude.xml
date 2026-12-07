@@ -64,7 +64,7 @@ function exists{relation: Relation {...}} -> Boolean [
 
 function value_from{relation: Relation {_: type T}} -> type T;
 
-function tuple_from{relation: Relation heading H} -> Tuple heading H;
+function tuple_from{relation: Relation {...}} -> Tuple heading of relation;
 
 function sum{relation: Relation {sum: Integer, ...}} -> Integer;
 function sum{relation: Relation {sum: Approximate, ...}} -> Approximate;

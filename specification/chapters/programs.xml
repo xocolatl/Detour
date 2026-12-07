@@ -7,7 +7,7 @@
 
   <grammar>
     <production name="program-text"><nt>declaration</nt>*</production>
-    <production name="declaration"><nt>type-declaration</nt> | <nt>procedure-declaration</nt> | <nt>function-declaration</nt> | <nt>global-variable</nt> | <nt>program-declaration</nt></production>
+    <production name="declaration"><nt>type-declaration</nt> | <nt>alias-declaration</nt> | <nt>procedure-declaration</nt> | <nt>function-declaration</nt> | <nt>global-variable</nt> | <nt>program-declaration</nt></production>
   </grammar>
 
   <p>The order of the declarations has no meaning: a declaration can use what any other
@@ -73,6 +73,40 @@ type Name is Text;
 
     <p>A program can't declare <code>Name</code>, a subtype of Text, until types can have
     definitions.</p>
+  </section>
+
+  <section id="aliases">
+    <title>Aliases</title>
+
+    <grammar>
+      <production name="alias-declaration"><t>type</t> <t>alias</t> <nt>name</nt> <t>=</t> <nt>type</nt> <t>;</t></production>
+    </grammar>
+
+    <p>An <term>alias</term> is another name for a type, not a new type: wherever the alias's
+    name is written, it means exactly the type it stands for, so a value of the type is a value
+    of the alias, and two aliases of the same type are that same type. A declaration that starts
+    with <code>type</code> declares a type unless <code>alias</code> follows. A program can
+    declare aliases, since it declares no type by doing so. Types and aliases share their
+    names: no name can be both, or two of either. The type an alias stands for can't be written
+    with the alias itself, directly or through other aliases, since types aren't recursive.</p>
+
+    <example kind="program" exit="2">
+type alias Pets = Relation {name: Text, legs: Integer};
+type alias Animals = Pets;
+
+function four{pets: Pets} -> Integer [ count{pets where legs = 4} ];
+
+program {var exit_code} [
+    var animals: Animals := Relation{ {name: "Rex", legs: 4}, {name: "Ann", legs: 4} };
+    exit_code := four{pets: animals};
+];
+    </example>
+
+    <example kind="declarations" valid="no">
+type alias Loop = Relation {next: Loop};
+    </example>
+
+    <p><code>Loop</code> can't stand for a relation type with an attribute of its own type.</p>
   </section>
 
   <section id="headings">

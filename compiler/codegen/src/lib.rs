@@ -141,7 +141,7 @@ const BUILTINS: &[(&str, Builtin)] = {
             Generic("::detour_runtime::value_from"),
         ),
         (
-            "tuple_from{relation: Relation heading H}",
+            "tuple_from{relation: Relation {...}}",
             Function("::detour_runtime::tuple_from"),
         ),
         (
@@ -451,7 +451,7 @@ pub fn generate(
         .collect::<Result<Vec<Parameter>, InternalError>>()?;
     out.push_str(&format!(
         "fn main() -> ::std::process::ExitCode {{\n    ::detour_runtime::run({})\n}}\n\n",
-        start(&program_parameters, !generator.globals.is_empty())?
+        start(checked, &program_parameters, !generator.globals.is_empty())?
     ));
 
     out.push_str("/// The program's routines.\nmod program {\n");
@@ -472,7 +472,7 @@ pub fn generate(
                 None => return internal(format!("`{}` has no Rust name", operator.name.text)),
             },
             Item::Program(program) => (PROGRAM, &program_parameters, None, &program.body),
-            Item::Type(_) | Item::Global(_) => continue,
+            Item::Type(_) | Item::Alias(_) | Item::Global(_) => continue,
         };
         let Some(body) = body else {
             return internal(format!("`{name}` has no body"));
@@ -547,13 +547,17 @@ pub fn generate(
 /// asks for, its `parameters`, from the fields of what the runtime supplies, in the way the
 /// heading says. A program with a database, as it has where it has global variables, makes it
 /// first.
-fn start(parameters: &[Parameter], database: bool) -> Result<String, InternalError> {
+fn start(
+    checked: &Checked,
+    parameters: &[Parameter],
+    database: bool,
+) -> Result<String, InternalError> {
     let mut inputs = Vec::new();
     let mut targets = Vec::new();
     for parameter in parameters {
         let field = format!("supplied.{}", supplied(&parameter.name.text)?);
         match parameter.mode {
-            Mode::Const if is_copy(&parameter.ty.text()) => inputs.push(field),
+            Mode::Const if is_copy(&checked.type_text(&parameter.ty)) => inputs.push(field),
             Mode::Const => inputs.push(format!("&{field}")),
             Mode::Var => inputs.push(format!("&mut {field}")),
             Mode::Out => targets.push(field),
@@ -623,7 +627,7 @@ impl<'c> Generator<'c> {
         let operators = |file: &'c detour_syntax::ast::File| {
             file.items.iter().filter_map(|item| match item {
                 Item::Operator(operator) => Some(operator),
-                Item::Type(_) | Item::Program(_) | Item::Global(_) => None,
+                Item::Type(_) | Item::Alias(_) | Item::Program(_) | Item::Global(_) => None,
             })
         };
 
@@ -714,7 +718,7 @@ impl<'c> Generator<'c> {
             let (function, written) = self.callee(declaration)?;
             let mut passed = Vec::new();
             for parameter in &function.parameters {
-                let ty = parameter.ty.text();
+                let ty = self.checked().type_text(&parameter.ty);
                 let read = format!(
                     "<{} as ::detour_runtime::FromValue>::from_value(&argument({:?}))",
                     rust_type(&ty)?,
@@ -760,7 +764,7 @@ impl<'c> Generator<'c> {
             };
             bound.push(format!(
                 "({parameter:?}, ::detour_runtime::Value::from({}))",
-                self.value(scope, value, &declared.ty.text())?
+                self.value(scope, value, &self.checked().type_text(&declared.ty))?
             ));
         }
         Ok(format!(
@@ -877,18 +881,17 @@ impl<'c> Generator<'c> {
         let mut outs = Vec::new();
         for parameter in heading {
             let variable = identifier(&parameter.name.text);
-            let ty = rust_type(&parameter.ty.text())?;
+            let text = self.checked().type_text(&parameter.ty);
+            let ty = rust_type(&text)?;
             match parameter.mode {
-                Mode::Const if is_copy(&parameter.ty.text()) => {
-                    parameters.push(format!("{variable}: {ty}"))
-                }
+                Mode::Const if is_copy(&text) => parameters.push(format!("{variable}: {ty}")),
                 Mode::Const => parameters.push(format!("{variable}: &{ty}")),
                 Mode::Var => parameters.push(format!("{variable}: &mut {ty}")),
                 Mode::Out => outs.push((variable, ty)),
             }
         }
         let returns = match (result, &outs[..]) {
-            (Some(ty), _) => format!(" -> {}", rust_type(&ty.text())?),
+            (Some(ty), _) => format!(" -> {}", rust_type(&self.checked().type_text(ty))?),
             (None, []) => String::new(),
             (None, [(_, ty)]) => format!(" -> {ty}"),
             (None, _) => {
@@ -923,13 +926,16 @@ impl<'c> Generator<'c> {
                 Mode::Var => Held::Borrowed,
                 Mode::Out => Held::Owned,
             };
-            scope.insert(parameter.name.text.as_str(), (held, parameter.ty.text()));
+            scope.insert(
+                parameter.name.text.as_str(),
+                (held, self.checked().type_text(&parameter.ty)),
+            );
         }
         self.temporaries.set(0);
         self.labels.set(0);
         self.statements(&mut scope, &body.statements, 2, out)?;
         if let (Some(ty), Some(value)) = (result, &body.value) {
-            let rust = self.value(&scope, value, &ty.text())?;
+            let rust = self.value(&scope, value, &self.checked().type_text(ty))?;
             for temporary in self.pending.borrow_mut().drain(..) {
                 out.push_str(&format!("        let mut {temporary};\n"));
             }
@@ -1192,7 +1198,7 @@ impl<'c> Generator<'c> {
                 return internal(format!("no argument for `{}`", parameter.name.text));
             };
             let value = &argument.value;
-            let ty = &parameter.ty.text();
+            let ty = &self.checked().type_text(&parameter.ty);
             let input = match parameter.mode {
                 Mode::Const if !is_copy(ty) && lends(value, &changed) => {
                     format!("&{}", self.value(scope, value, ty)?)
@@ -2131,7 +2137,12 @@ impl<'c> Generator<'c> {
         let reads: Vec<(String, String)> = function
             .parameters
             .iter()
-            .map(|parameter| (parameter.name.text.clone(), parameter.ty.text()))
+            .map(|parameter| {
+                (
+                    parameter.name.text.clone(),
+                    self.checked().type_text(&parameter.ty),
+                )
+            })
             .collect();
         let mut plan = self.completed(plan, reads.iter().cloned().collect())?;
         let joined = plan
@@ -2142,7 +2153,7 @@ impl<'c> Generator<'c> {
         // takes them.
         let passed: Vec<String> = reads.iter().map(|(name, _)| identifier(name)).collect();
         let names: Vec<String> = reads.iter().map(|(name, _)| format!("{name:?}")).collect();
-        let result_type = result.text();
+        let result_type = self.checked().type_text(result);
         plan.joined = Some(Joined::Owned(format!(
             "::detour_runtime::apply({}, &[{}], ({:?}, {}), |__tuple, __at| {{ {} \
              ::detour_runtime::Value::from({}) }})",
@@ -2700,14 +2711,11 @@ impl<'c> Generator<'c> {
             };
             // A Boolean passed where a relation of any of several types is taken is passed as
             // the relation it is.
-            let ty = parameter.ty.text();
+            let ty = self.checked().type_text(&parameter.ty);
             let open = matches!(
                 parameter.ty,
                 TypeExpression::Relation {
                     others: Some(_),
-                    ..
-                } | TypeExpression::Headed {
-                    generator: detour_syntax::ast::Generator::Relation,
                     ..
                 }
             );
@@ -3464,6 +3472,21 @@ mod program {
     }
 
     #[test]
+    fn an_alias_is_written_as_the_type_it_stands_for() {
+        let rust = generated(
+            "type alias Flag = Boolean;
+             type alias Pets = Relation {name: Text};
+             function both{f: Flag, pets: Pets} -> Flag [ f ];
+             program {} [ var x := both{f: true, pets: Relation{ {name: \"Rex\"} }}; ];",
+        );
+        contains(
+            &rust,
+            "fn both(f: ::core::primitive::bool, pets: &::detour_runtime::Relation) -> \
+             ::core::primitive::bool",
+        );
+    }
+
+    #[test]
     fn a_parameter_without_a_type_is_given_the_preludes() {
         let rust = generated("program {var exit_code, output} [ ];");
         contains(
@@ -3504,6 +3527,8 @@ mod program {
                 }
                 Item::Type(ty) => assert!(rust_type(&ty.name.text).is_ok(), "{}", ty.name.text),
                 Item::Global(global) => panic!("the prelude declares `{}`", global.name.text),
+                // An alias needs nothing of its own: it is the type it stands for.
+                Item::Alias(_) => {}
             }
         }
         for (heading, _) in LISTS {

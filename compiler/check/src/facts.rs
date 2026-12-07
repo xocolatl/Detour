@@ -35,7 +35,8 @@
 //!
 //! A type is recorded as its canonical text (see `detour_syntax::ast::TypeExpression::text`):
 //! a declared type's name, or a relation type with its attributes in the order of their names,
-//! so that types compare as text however they were written. A relation literal's tuples and
+//! so that types compare as text however they were written. An alias's name is recorded as the
+//! text of the type it stands for (see [`Aliases`]), since it is that type. A relation literal's tuples and
 //! their attributes are in relations of their own; a literal written with a heading is a literal
 //! of that type, and one without gets its type from its values (see `rules::literal_types`).
 //!
@@ -46,6 +47,9 @@
 //! variable, an operation, a call of a function, or an operation of the relational chain, such as
 //! `project`, `join`, or `minus`, is in relations of its own. An operation's
 //! operands and a call's arguments are expressions too, evaluated by the same statement.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use detour_algebra::{Approximate, Attribute, Error, Heading, Relation, Type, Value};
 use detour_syntax::ast::{
@@ -99,6 +103,10 @@ pub(crate) struct Facts {
     pub checked: &'static str,
     /// `{type, declaration}`: every declared type.
     pub types: Relation,
+    /// `{type, declaration}`: every alias, which is another name for a type, not a type.
+    pub aliases: Relation,
+    /// `{alias, type}`: the names of declared types and aliases that each alias is written with.
+    pub alias_uses: Relation,
     /// `{type, supertype}`: each declared type and each type it is declared an immediate
     /// subtype of.
     pub supertypes: Relation,
@@ -165,9 +173,9 @@ pub(crate) struct Facts {
     /// `"function parameter"`, `"other parameter"`, `"result"`, or `"local"`. The span of its
     /// `...` is in `use_spans`.
     pub open_headings: Relation,
-    /// `{use, variable, place}`: each use of a type variable, `type T`, or a heading variable,
-    /// `heading H`, in the checked file, where `place` is as for `open_headings`. A type variable
-    /// is known by its name, and a heading variable as [`heading_variable`] writes it.
+    /// `{use, variable, place}`: each use of a type variable, `type T`, or of a parameter's
+    /// heading, `heading of p`, in the checked file, where `place` is as for `open_headings`. A
+    /// type variable is known by its name, and a parameter's heading as [`heading_of`] writes it.
     pub type_variables: Relation,
     /// `{use, place}`: each attribute named `_`, for an attribute of any name, in a heading of
     /// the checked file, where `place` is as for `open_headings`.
@@ -336,8 +344,15 @@ pub(crate) struct Facts {
 impl Facts {
     /// Gathers the facts about `prelude` and `program`, checking the program. Without a program,
     /// the prelude is checked on its own.
-    pub(crate) fn gather(prelude: &File, program: Option<&File>) -> Result<Facts, Error> {
-        let mut rows = Rows::default();
+    pub(crate) fn gather(
+        prelude: &File,
+        program: Option<&File>,
+        aliases: &Aliases,
+    ) -> Result<Facts, Error> {
+        let mut rows = Rows {
+            alias_types: aliases.clone(),
+            ..Rows::default()
+        };
         rows.file(prelude, PRELUDE, program.is_none(), None);
         if let Some(program) = program {
             rows.file(program, PROGRAM, true, Some(prelude));
@@ -348,6 +363,8 @@ impl Facts {
         Ok(Facts {
             checked: if program.is_some() { PROGRAM } else { PRELUDE },
             types: relation(&[("type", Text), ("declaration", Integer)], rows.types)?,
+            aliases: relation(&[("type", Text), ("declaration", Integer)], rows.aliases)?,
+            alias_uses: relation(&[("alias", Text), ("type", Text)], rows.alias_uses)?,
             supertypes: relation(&[("type", Text), ("supertype", Text)], rows.supertypes)?,
             transactions: relation(
                 &[
@@ -715,10 +732,72 @@ fn lists() -> (Vec<Vec<Value>>, Vec<Vec<Value>>) {
     (folded, exact)
 }
 
-/// How the heading variable `heading name` is known among the variables of types: by
-/// `heading name`, which no type variable's name can be, since a name has no spaces.
-pub(crate) fn heading_variable(name: &str) -> String {
-    format!("heading {name}")
+/// The aliases that the prelude and the program declare, each as the canonical text of the type
+/// it stands for, so that wherever an alias's name is written, the type is recorded as that type.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Aliases(HashMap<String, String>);
+
+impl Aliases {
+    /// The aliases that `files` declare. An alias named like a declared type stands for nothing:
+    /// the type keeps its name, and the clash is reported. Where an alias would stand for itself,
+    /// being defined in terms of itself, its name stays, and that is reported too.
+    pub(crate) fn new(files: &[&File]) -> Aliases {
+        let items = || files.iter().flat_map(|file| &file.items);
+        let types: HashSet<&str> = items()
+            .filter_map(|item| match item {
+                Item::Type(declaration) => Some(declaration.name.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let targets: HashMap<&str, &TypeExpression> = items()
+            .filter_map(|item| match item {
+                Item::Alias(alias) if !types.contains(alias.name.text.as_str()) => {
+                    Some((alias.name.text.as_str(), &alias.target))
+                }
+                _ => None,
+            })
+            .collect();
+
+        /// `ty`'s text, with each alias in it expanded, but those already being expanded.
+        fn expanded(
+            targets: &HashMap<&str, &TypeExpression>,
+            ty: &TypeExpression,
+            expanding: &RefCell<Vec<String>>,
+        ) -> String {
+            ty.text_with(&|name| {
+                let target = targets.get(name)?;
+                if expanding.borrow().iter().any(|other| other == name) {
+                    return None;
+                }
+                expanding.borrow_mut().push(name.to_owned());
+                let text = expanded(targets, target, expanding);
+                expanding.borrow_mut().pop();
+                Some(text)
+            })
+        }
+
+        Aliases(
+            targets
+                .iter()
+                .map(|(name, target)| {
+                    let expanding = RefCell::new(vec![(*name).to_owned()]);
+                    ((*name).to_owned(), expanded(&targets, target, &expanding))
+                })
+                .collect(),
+        )
+    }
+
+    /// The canonical text of `ty`, with each alias's name in it replaced by the text of the type
+    /// it stands for.
+    pub(crate) fn text(&self, ty: &TypeExpression) -> String {
+        ty.text_with(&|name| self.0.get(name).cloned())
+    }
+}
+
+/// How the heading of the parameter `parameter` is known among the variables of types: by
+/// `heading of parameter`, which no type variable's name can be, since a name has no spaces.
+pub(crate) fn heading_of(parameter: &str) -> String {
+    format!("heading of {parameter}")
 }
 
 /// The rows of [`Facts::finite_types`], as the engine knows them: the scalar types, and the tuple
@@ -761,7 +840,11 @@ fn relation(attributes: &[(&str, Type)], rows: Vec<Vec<Value>>) -> Result<Relati
 #[derive(Default)]
 struct Rows {
     last_number: i64,
+    /// What each alias stands for, so that a type's text is that of the type it names.
+    alias_types: Aliases,
     types: Vec<Vec<Value>>,
+    aliases: Vec<Vec<Value>>,
+    alias_uses: Vec<Vec<Value>>,
     supertypes: Vec<Vec<Value>>,
     transactions: Vec<Vec<Value>>,
     globals: Vec<Vec<Value>>,
@@ -866,6 +949,17 @@ impl Rows {
     fn file(&mut self, file: &File, which: &str, checked: bool, prelude: Option<&File>) {
         for item in &file.items {
             match item {
+                Item::Alias(alias) => {
+                    let number = self.declare(&alias.name.span, which);
+                    self.aliases.push(vec![text(&alias.name), number.into()]);
+                    for name in alias.target.names() {
+                        self.alias_uses.push(vec![text(&alias.name), text(name)]);
+                    }
+                    if checked {
+                        self.type_uses_in(&alias.target, "alias");
+                    }
+                }
+
                 Item::Type(declaration) => {
                     let number = self.declare(&declaration.name.span, which);
                     self.types
@@ -923,11 +1017,11 @@ impl Rows {
         for parameter in &program.parameters {
             let declaration = self.declare(&parameter.name.span, which);
             let ty = match (&parameter.ty, prelude) {
-                (Some(ty), _) => Some(ty.text()),
+                (Some(ty), _) => Some(self.alias_types.text(ty)),
                 (None, Some(prelude)) => prelude
                     .supplied(&parameter.name.text)
                     .and_then(|supplied| supplied.ty.as_ref())
-                    .map(TypeExpression::text),
+                    .map(|ty| self.alias_types.text(ty)),
                 (None, None) => None,
             };
             match ty {
@@ -955,7 +1049,7 @@ impl Rows {
         self.globals.push(vec![number.into(), text(&global.name)]);
         if let Some(ty) = &global.ty {
             self.global_types
-                .push(vec![number.into(), ty.text().into()]);
+                .push(vec![number.into(), self.alias_types.text(ty).into()]);
         }
         if !checked {
             return;
@@ -995,13 +1089,14 @@ impl Rows {
             self.parameters.push(vec![
                 number.into(),
                 text(&parameter.name),
-                parameter.ty.text().into(),
+                self.alias_types.text(&parameter.ty).into(),
                 mode(parameter.mode).into(),
                 declaration.into(),
             ]);
         }
         if let Some(ty) = result {
-            self.results.push(vec![number.into(), ty.text().into()]);
+            self.results
+                .push(vec![number.into(), self.alias_types.text(ty).into()]);
         }
 
         if !checked {
@@ -1262,13 +1357,15 @@ impl Rows {
                 let [start, end] = span(at);
                 self.use_spans.push(vec![number.into(), start, end]);
             }
-            TypeExpression::Headed {
-                variable, span: at, ..
+            TypeExpression::HeadingOf {
+                parameter,
+                span: at,
+                ..
             } => {
                 let number = self.number();
                 self.type_variables.push(vec![
                     number.into(),
-                    heading_variable(&variable.text).into(),
+                    heading_of(&parameter.text).into(),
                     place.into(),
                 ]);
                 let [start, end] = span(at);
@@ -1297,7 +1394,8 @@ impl Rows {
     fn local(&mut self, place: &Place, statement: i64, local: &Local) {
         let number = self.declare_local(place, statement, &local.name);
         if let Some(ty) = &local.ty {
-            self.local_types.push(vec![number.into(), ty.text().into()]);
+            self.local_types
+                .push(vec![number.into(), self.alias_types.text(ty).into()]);
             self.type_uses_in(ty, "local");
         }
         if let Some(value) = &local.value {
@@ -1351,15 +1449,16 @@ impl Rows {
                 self.literal_headings.push(vec![
                     id.into(),
                     text(&attribute.name),
-                    attribute.ty.text().into(),
+                    self.alias_types.text(&attribute.ty).into(),
                 ]);
                 self.type_uses_in(&attribute.ty, "literal");
             }
-            let ty = relation_type(
-                heading
-                    .iter()
-                    .map(|attribute| (attribute.name.text.clone(), attribute.ty.text())),
-            );
+            let ty = relation_type(heading.iter().map(|attribute| {
+                (
+                    attribute.name.text.clone(),
+                    self.alias_types.text(&attribute.ty),
+                )
+            }));
             self.literals.push(vec![id.into(), ty.into()]);
         }
 

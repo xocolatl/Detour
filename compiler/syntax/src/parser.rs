@@ -33,10 +33,10 @@
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
-    Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed, Constant,
-    Expression, File, Generator, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator,
-    OperatorKind, Parameter, Program, ProgramParameter, Renaming, Restrictor, Span, Statement,
-    Test, Transaction, TupleAttribute, TupleLiteral, TypeDeclaration, TypeExpression,
+    Alias, Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed,
+    Constant, Expression, File, Generator, IfStatement, Item, Jump, Local, Loop, Mode, Name,
+    Operator, OperatorKind, Parameter, Program, ProgramParameter, Renaming, Restrictor, Span,
+    Statement, Test, Transaction, TupleAttribute, TupleLiteral, TypeDeclaration, TypeExpression,
     UnaryOperator,
 };
 
@@ -351,9 +351,27 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `type Name;`, `type Name is Supertype;`, or `type Name is {Supertype, ...};`
+    /// `type Name;`, `type Name is Supertype;`, or `type Name is {Supertype, ...};`, or an alias,
+    /// `type alias Name = Type;`, where `alias` is a keyword only before a name.
     fn type_declaration(&mut self) -> Option<Item> {
         let start = self.keyword().start;
+
+        // `type alias Name = Type;` is another name for the type.
+        if self.word_at(0) == Some("alias")
+            && self.tokens.get(self.pos + 1).map(|t| t.kind) == Some(TokenKind::Word)
+        {
+            self.keyword();
+            let name = self.name("a type name", Highlight::Type)?;
+            self.expect_symbol("=")?;
+            let target = self.type_expression()?;
+            let end = self.expect_symbol(";")?.end;
+            return Some(Item::Alias(Alias {
+                name,
+                target,
+                span: start..end,
+            }));
+        }
+
         let name = self.name("a type name", Highlight::Type)?;
 
         // The types it is an immediate subtype of: one, or a set of them in braces, which has
@@ -567,7 +585,8 @@ impl<'s> Parser<'s> {
         }
         let heading_follows = |parser: &Self| {
             parser.word_at(1) == Some("heading")
-                && parser.tokens.get(parser.pos + 2).map(|t| t.kind) == Some(TokenKind::Word)
+                && parser.word_at(2) == Some("of")
+                && parser.tokens.get(parser.pos + 3).map(|t| t.kind) == Some(TokenKind::Word)
         };
         if self.word_at(0) == Some("Tuple") && heading_follows(self) {
             return self.headed(Generator::Tuple);
@@ -612,15 +631,17 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `Relation heading H` or `Tuple heading H`, as `generator` says.
+    /// `Relation heading of p` or `Tuple heading of p`, as `generator` says, where `heading` and
+    /// `of` are keywords only before `of` and a name.
     fn headed(&mut self, generator: Generator) -> Option<TypeExpression> {
         let start = self.keyword().start;
         self.keyword();
-        let variable = self.name("a heading variable", Highlight::Type)?;
-        Some(TypeExpression::Headed {
+        self.keyword();
+        let parameter = self.name("a parameter name", Highlight::Parameter)?;
+        Some(TypeExpression::HeadingOf {
             generator,
-            span: start..variable.span.end,
-            variable,
+            span: start..parameter.span.end,
+            parameter,
         })
     }
 
@@ -2290,7 +2311,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 Item::Operator(operator) => Some(operator),
-                Item::Type(_) | Item::Program(_) | Item::Global(_) => None,
+                Item::Type(_) | Item::Alias(_) | Item::Program(_) | Item::Global(_) => None,
             })
             .collect()
     }
@@ -2894,19 +2915,19 @@ mod tests {
     }
 
     #[test]
-    fn a_heading_variable_follows_relation_or_tuple() {
-        let src = "function f{r: Relation heading H} -> Tuple heading H;";
+    fn a_heading_is_taken_from_a_parameter() {
+        let src = "function f{r: Relation {...}, t: Tuple heading of r} -> Tuple heading of r;";
         assert_eq!(problems(src), []);
         let file = parse(src).file;
         let operator = &operators(&file)[0];
-        assert_eq!(operator.parameters[0].ty.text(), "Relation heading H");
+        assert_eq!(operator.parameters[1].ty.text(), "Tuple heading of r");
         assert_eq!(
             operator
                 .result
                 .as_ref()
                 .map(TypeExpression::text)
                 .as_deref(),
-            Some("Tuple heading H")
+            Some("Tuple heading of r")
         );
 
         // `heading` is the word only before a name: here it is a type's name.
@@ -3984,6 +4005,7 @@ mod tests {
             .iter()
             .map(|item| match item {
                 Item::Type(t) => t.name.text.clone(),
+                Item::Alias(a) => a.name.text.clone(),
                 Item::Operator(o) => o.name.text.clone(),
                 Item::Program(_) => "program".to_owned(),
                 Item::Global(g) => g.name.text.clone(),
@@ -4040,6 +4062,41 @@ mod tests {
                 "_"
             )]
         );
+    }
+
+    #[test]
+    fn an_alias_names_a_type() {
+        let src = "type alias Environment = Relation {value: Text, name: Text}; type alias Flag = Boolean;";
+        assert_eq!(problems(src), []);
+        let file = parse(src).file;
+        let aliases: Vec<(&str, String)> = file
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Alias(alias) => (alias.name.text.as_str(), alias.target.text()),
+                other => panic!("{other:?} isn't an alias"),
+            })
+            .collect();
+        assert_eq!(
+            aliases,
+            [
+                (
+                    "Environment",
+                    "Relation {name: Text, value: Text}".to_owned()
+                ),
+                ("Flag", "Boolean".to_owned())
+            ]
+        );
+        assert_eq!(
+            problems("type alias Flag = ;"),
+            [problem("expected a type, found `;`", ";")]
+        );
+
+        // `alias` is the word only before a name: here it is a type's name.
+        assert!(matches!(
+            parse("type alias;").file.items.as_slice(),
+            [Item::Type(declaration)] if declaration.name.text == "alias"
+        ));
     }
 
     #[test]

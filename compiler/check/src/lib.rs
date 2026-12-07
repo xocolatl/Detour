@@ -24,10 +24,10 @@ mod facts;
 mod rules;
 
 use detour_algebra::{Attribute, Relation, Type, Value};
-use detour_syntax::ast::{File, Span};
+use detour_syntax::ast::{File, Span, TypeExpression};
 use detour_syntax::parser::{Diagnostic, parse};
 
-use crate::facts::Facts;
+use crate::facts::{Aliases, Facts};
 use crate::rules::Outcome;
 
 /// Where the prelude's source is, so that tools can recognize it: the editor checks it as a
@@ -83,6 +83,8 @@ pub struct Checked {
     /// The program's syntax tree, as far as it parsed. It is empty when the prelude is checked
     /// on its own.
     pub program: File,
+    /// What each alias of the prelude and the program stands for.
+    aliases: Aliases,
 }
 
 /// The file a declaration is in.
@@ -106,9 +108,15 @@ impl Checked {
         declaration(&self.calls.and(&at("call", position)).ok()?, "operator")
     }
 
-    /// The type whose name is used at `position`.
+    /// The type whose name is used at `position`, or the alias.
     pub fn type_declaration(&self, position: usize) -> Option<Declaration> {
         declaration(&self.type_uses.and(&at("use", position)).ok()?, "type")
+    }
+
+    /// The canonical text of the type `ty` written in the prelude or the program: the text the
+    /// checker knows it by, with each alias's name replaced by the type it stands for.
+    pub fn type_text(&self, ty: &TypeExpression) -> String {
+        self.aliases.text(ty)
     }
 
     /// The function that the operation whose text is the byte range `span` of the program
@@ -254,7 +262,13 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
     // A relational operation can only fail here if the checker itself is wrong, since every
     // relation it works on is one it built. Such a failure is reported rather than allowed to
     // bring down the editor, and nothing is taken to have resolved.
-    let gathered = Facts::gather(&prelude, program.as_ref()).and_then(|f| rules::apply(&f));
+    let files: Vec<&File> = [Some(&prelude), program.as_ref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let aliases = Aliases::new(&files);
+    let gathered =
+        Facts::gather(&prelude, program.as_ref(), &aliases).and_then(|f| rules::apply(&f));
     let outcome = gathered.unwrap_or_else(|error| Outcome {
         diagnostics: vec![Diagnostic {
             span: 0..0,
@@ -309,6 +323,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
         type_uses: outcome.type_uses,
         prelude,
         program: program.unwrap_or_default(),
+        aliases,
     }
 }
 

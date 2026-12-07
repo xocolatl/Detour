@@ -4,7 +4,8 @@
 
   <p>A <term>type</term> is a set of values: a type declared by name, or a tuple type, a relation
   type, or a procedure type, which is written out (see <ref to="tuple-types"/>, <ref
-  to="relation-types"/>, and <ref to="procedure-types"/>). Every variable, constant, parameter, and
+  to="relation-types"/>, and <ref to="procedure-types"/>), or else named by an alias (see
+  <ref to="aliases"/>). Every variable, constant, parameter, and
   expression has a type, which the program's text determines before it runs: a variable only
   ever holds values of its type, and an expression only ever denotes values of its type. Two
   types have values in common only when one is a subtype of the other, or they have a subtype
@@ -160,7 +161,7 @@ if some = value_from{streams} then [ ];
     <title>Tuple types</title>
 
     <grammar>
-      <production name="tuple-type"><t>Tuple</t> ( <t>{</t> ( <nt>name</nt> <t>:</t> <nt>type</nt> ( <t>,</t> <nt>name</nt> <t>:</t> <nt>type</nt> )* <t>,</t>? )? <t>}</t> | <nt>heading-variable</nt> )</production>
+      <production name="tuple-type"><t>Tuple</t> ( <t>{</t> ( <nt>name</nt> <t>:</t> <nt>type</nt> ( <t>,</t> <nt>name</nt> <t>:</t> <nt>type</nt> )* <t>,</t>? )? <t>}</t> | <nt>heading-of</nt> )</production>
     </grammar>
 
     <p>A tuple is a value of its own, as well as part of a relation (see
@@ -188,12 +189,12 @@ if here = {y: 0, x: 0} and count{moves} = 1 then [ ];
     <title>Relation types</title>
 
     <grammar>
-      <production name="relation-type"><t>Relation</t> ( <nt>relation-heading</nt> | <nt>heading-variable</nt> )</production>
+      <production name="relation-type"><t>Relation</t> ( <nt>relation-heading</nt> | <nt>heading-of</nt> )</production>
       <production name="relation-heading"><t>{</t> ( <nt>heading-item</nt> ( <t>,</t> <nt>heading-item</nt> )* <t>,</t>? )? <t>}</t></production>
       <production name="heading-item"><nt>attribute-type</nt> | <t>...</t></production>
       <production name="attribute-type">( <nt>name</nt> | <nt>any-name</nt> ) <t>:</t> <nt>type</nt></production>
       <production name="type-variable"><t>type</t> <nt>name</nt></production>
-      <production name="heading-variable"><t>heading</t> <nt>name</nt></production>
+      <production name="heading-of"><t>heading</t> <t>of</t> <nt>name</nt></production>
     </grammar>
 
     <p>A <term>relation</term> is a set of tuples, and a <term>tuple</term> is a set of
@@ -242,15 +243,14 @@ if here = {y: 0, x: 0} and count{moves} = 1 then [ ];
     a function can't stand for a relation (see <ref to="function-values"/>). Neither can be in
     an attribute's relation type, nor in a relation literal's heading.</p>
 
-    <p>Likewise, a heading can be a <term>heading variable</term>, <code>heading H</code>, which
-    stands for whatever heading the arguments of a call give it, the same heading wherever
-    <code>heading H</code> appears in the same heading or result, after <code>Relation</code>
-    or after <code>Tuple</code>: <code>Relation heading H</code> stands for every relation
-    type, and gives <code>H</code> its heading, and <code>Tuple heading H</code> for every
-    tuple type, so <code>tuple_from</code>'s result is a tuple of its argument's heading (see
-    <ref to="prelude"/>). For now, only the prelude can write them, in the types of its
-    functions' parameters and results, where each must be in a parameter's type too, and a
-    call whose arguments give one heading variable different headings is an error.</p>
+    <p>A heading can also be a parameter's: after <code>Relation</code> or <code>Tuple</code>,
+    <code>heading of p</code> is the heading of whatever relation or tuple a call gives the
+    parameter <code>p</code>, so <code>tuple_from</code>'s result, <code>Tuple heading of
+    relation</code>, is a tuple of its argument's heading (see <ref to="prelude"/>). Another
+    parameter's type written with it takes only arguments of that heading. For now, only the
+    prelude can write it, in the types of its functions' parameters and results, where
+    <code>p</code> must be one of the function's parameters, and a call whose arguments give
+    one parameter's heading two headings is an error.</p>
 
     <example kind="declarations">
 -- The number of people in `people`, twice.
