@@ -104,7 +104,7 @@ procedure double{n: Integer, out twice: Integer} [
     twice := n * 2;
 ];
 
-program {var exit_code: Integer} [
+program {var exit_code} [
     var x := 1;
     var y := 2;
     call swap{var a: x, var b: y};

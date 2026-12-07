@@ -35,8 +35,9 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 use crate::ast::{
     Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed, Constant,
     Expression, File, Generator, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator,
-    OperatorKind, Parameter, Program, Renaming, Restrictor, Span, Statement, Test, Transaction,
-    TupleAttribute, TupleLiteral, TypeDeclaration, TypeExpression, UnaryOperator,
+    OperatorKind, Parameter, Program, ProgramParameter, Renaming, Restrictor, Span, Statement,
+    Test, Transaction, TupleAttribute, TupleLiteral, TypeDeclaration, TypeExpression,
+    UnaryOperator,
 };
 
 /// What a block holds: a statement, or the value it ends with.
@@ -451,7 +452,7 @@ impl<'s> Parser<'s> {
     /// `program {heading} [ ... ];`, or in the prelude, `program {heading};`.
     fn program(&mut self) -> Option<Item> {
         let keyword = self.keyword();
-        let parameters = self.heading()?;
+        let parameters = self.program_heading()?;
         let body = self.body(false)?;
         let end = self.expect_symbol(";")?.end;
 
@@ -495,6 +496,38 @@ impl<'s> Parser<'s> {
                 name,
                 ty,
                 span,
+            });
+            if !self.eat_symbol(",") {
+                break;
+            }
+        }
+        self.expect_symbol("}")?;
+
+        Some(parameters)
+    }
+
+    /// `{mode name: Type, ...}`, a `program` declaration's heading, where a parameter's type can
+    /// be left out, as in `{var exit_code, environment}`, and a trailing comma is allowed.
+    fn program_heading(&mut self) -> Option<Vec<ProgramParameter>> {
+        self.expect_symbol("{")?;
+
+        let mut parameters = Vec::new();
+        while !self.at_symbol("}") {
+            let start = self.here().start;
+            let mode = self.mode(false);
+            let name = self.name("a parameter name", Highlight::Parameter)?;
+            let ty = if self.eat_symbol(":") {
+                Some(self.type_expression()?)
+            } else {
+                None
+            };
+
+            let end = ty.as_ref().map_or(name.span.end, |ty| ty.span().end);
+            parameters.push(ProgramParameter {
+                mode,
+                name,
+                ty,
+                span: start..end,
             });
             if !self.eat_symbol(",") {
                 break;
@@ -2279,7 +2312,7 @@ mod tests {
             panic!("expected one parameter, got {:?}", program.parameters);
         };
         assert_eq!(parameter.name.text, "output");
-        assert_eq!(parameter.ty.text(), "WriteStream");
+        assert_eq!(parameter.ty, None, "the prelude gives it its type");
 
         let statements = &program.body.as_ref().unwrap().statements;
         let [Statement::Call(call)] = statements.as_slice() else {
@@ -2318,12 +2351,36 @@ mod tests {
             };
             assert_eq!(parameter.mode, Mode::Var);
             assert_eq!(
-                (parameter.name.text.as_str(), parameter.ty.text().as_str()),
-                ("exit_code", "Integer")
+                (
+                    parameter.name.text.as_str(),
+                    parameter.ty.as_ref().map(TypeExpression::text).as_deref()
+                ),
+                ("exit_code", Some("Integer"))
             );
             assert_eq!(program.body.is_some(), src.contains('['));
             assert_eq!(program.span, 0..src.len());
         }
+
+        // A program's parameter can leave out its type, and its mode, which is then `const`.
+        let src = "program {var exit_code, output, out} [ ];";
+        assert_eq!(problems(src), []);
+        let file = parse(src).file;
+        let [Item::Program(program)] = file.items.as_slice() else {
+            panic!("expected only the program, got {file:?}");
+        };
+        let parameters: Vec<(Mode, &str, bool)> = program
+            .parameters
+            .iter()
+            .map(|p| (p.mode, p.name.text.as_str(), p.ty.is_some()))
+            .collect();
+        assert_eq!(
+            parameters,
+            [
+                (Mode::Var, "exit_code", false),
+                (Mode::Const, "output", false),
+                (Mode::Const, "out", false)
+            ]
+        );
 
         // The program has no name and returns nothing.
         assert_eq!(

@@ -24,6 +24,20 @@ pub struct File {
     pub items: Vec<Item>,
 }
 
+impl File {
+    /// The parameter named `name` of the file's `program` declaration, if it has one.
+    pub fn supplied(&self, name: &str) -> Option<&ProgramParameter> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Program(program) => Some(program),
+                _ => None,
+            })
+            .flat_map(|program| &program.parameters)
+            .find(|parameter| parameter.name.text == name)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
     Type(TypeDeclaration),
@@ -70,9 +84,37 @@ pub struct Operator {
 pub struct Program {
     /// The `program` keyword, which stands in for a name when the declaration is pointed at.
     pub keyword: Span,
-    pub parameters: Vec<Parameter>,
+    pub parameters: Vec<ProgramParameter>,
     pub body: Option<Block>,
     pub span: Span,
+}
+
+/// One parameter of a `program` declaration's heading: something the runtime supplies. A
+/// program's own `program` can leave out a parameter's type, which is then the type the
+/// prelude's `program` gives the parameter of the same name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgramParameter {
+    pub mode: Mode,
+    pub name: Name,
+    pub ty: Option<TypeExpression>,
+    pub span: Span,
+}
+
+impl ProgramParameter {
+    /// The parameter, with its type: the one written, or else the one the `program` of
+    /// `prelude` gives the parameter of the same name, if there is one.
+    pub fn resolved(&self, prelude: &File) -> Option<Parameter> {
+        let ty = match &self.ty {
+            Some(ty) => ty,
+            None => prelude.supplied(&self.name.text)?.ty.as_ref()?,
+        };
+        Some(Parameter {
+            mode: self.mode,
+            name: self.name.clone(),
+            ty: ty.clone(),
+            span: self.span.clone(),
+        })
+    }
 }
 
 /// How a parameter passes its value. `const` is the default when no mode is written.

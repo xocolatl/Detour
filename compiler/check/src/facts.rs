@@ -50,8 +50,8 @@
 use detour_algebra::{Approximate, Attribute, Error, Heading, Relation, Type, Value};
 use detour_syntax::ast::{
     Assignment, AttributeType, BinaryOperator, Block, Call, Computed, Constant, Expression, File,
-    Item, Jump, ListForm, Local, Loop, Mode, Name, OperatorKind, Parameter, Span, Statement, Test,
-    TypeExpression, UnaryOperator, relation_type,
+    Item, Jump, ListForm, Local, Loop, Mode, Name, OperatorKind, Parameter, Program, Span,
+    Statement, Test, TypeExpression, UnaryOperator, relation_type,
 };
 
 /// Where the statements being gathered are: their routine, the file it's in, the statements that
@@ -116,6 +116,10 @@ pub(crate) struct Facts {
     pub operators: Relation,
     /// `{routine}`: every `program` declaration.
     pub programs: Relation,
+    /// `{declaration, parameter}`: the parameters of `program` declarations written without a
+    /// type, which the prelude's `program` gives none, so they have none. The others are in
+    /// [`Facts::parameters`], with the type written, or else the prelude's.
+    pub untyped: Relation,
     /// `{routine, parameter, type, mode, declaration}`: every parameter of every heading.
     /// `mode` is `"const"`, `"var"`, or `"out"`.
     pub parameters: Relation,
@@ -334,9 +338,9 @@ impl Facts {
     /// the prelude is checked on its own.
     pub(crate) fn gather(prelude: &File, program: Option<&File>) -> Result<Facts, Error> {
         let mut rows = Rows::default();
-        rows.file(prelude, PRELUDE, program.is_none());
+        rows.file(prelude, PRELUDE, program.is_none(), None);
         if let Some(program) = program {
-            rows.file(program, PROGRAM, true);
+            rows.file(program, PROGRAM, true, Some(prelude));
         }
 
         let (folded_lists, exact_lists) = lists();
@@ -371,6 +375,10 @@ impl Facts {
                 rows.operators,
             )?,
             programs: relation(&[("routine", Integer)], rows.programs)?,
+            untyped: relation(
+                &[("declaration", Integer), ("parameter", Text)],
+                rows.untyped,
+            )?,
             parameters: relation(
                 &[
                     ("routine", Integer),
@@ -761,6 +769,7 @@ struct Rows {
     global_initializers: Vec<Vec<Value>>,
     operators: Vec<Vec<Value>>,
     programs: Vec<Vec<Value>>,
+    untyped: Vec<Vec<Value>>,
     parameters: Vec<Vec<Value>>,
     results: Vec<Vec<Value>>,
     returned: Vec<Vec<Value>>,
@@ -852,8 +861,9 @@ impl Rows {
     }
 
     /// The declarations of `file`, which is the prelude or the program as `which` says, and if
-    /// it is `checked`, what the rules check about them too.
-    fn file(&mut self, file: &File, which: &str, checked: bool) {
+    /// it is `checked`, what the rules check about them too. A program's `program` takes the type
+    /// of a parameter written without one from the `program` of `prelude`.
+    fn file(&mut self, file: &File, which: &str, checked: bool, prelude: Option<&File>) {
         for item in &file.items {
             match item {
                 Item::Type(declaration) => {
@@ -890,17 +900,50 @@ impl Rows {
                 Item::Program(program) => {
                     let number = self.declare(&program.keyword, which);
                     self.programs.push(vec![number.into()]);
-                    self.routine(
-                        number,
-                        which,
-                        checked,
-                        &program.parameters,
-                        None,
-                        program.body.as_ref(),
-                    );
+                    self.supplied(number, which, checked, program, prelude);
+                    self.routine(number, which, checked, &[], None, program.body.as_ref());
                 }
 
                 Item::Global(global) => self.global(which, checked, global),
+            }
+        }
+    }
+
+    /// The parameters of the `program` declaration numbered `number`, each with its type: the one
+    /// written, or else the one the `program` of `prelude` gives the parameter of its name, as a
+    /// program's `program` can leave it to.
+    fn supplied(
+        &mut self,
+        number: i64,
+        which: &str,
+        checked: bool,
+        program: &Program,
+        prelude: Option<&File>,
+    ) {
+        for parameter in &program.parameters {
+            let declaration = self.declare(&parameter.name.span, which);
+            let ty = match (&parameter.ty, prelude) {
+                (Some(ty), _) => Some(ty.text()),
+                (None, Some(prelude)) => prelude
+                    .supplied(&parameter.name.text)
+                    .and_then(|supplied| supplied.ty.as_ref())
+                    .map(TypeExpression::text),
+                (None, None) => None,
+            };
+            match ty {
+                Some(ty) => self.parameters.push(vec![
+                    number.into(),
+                    text(&parameter.name),
+                    ty.into(),
+                    mode(parameter.mode).into(),
+                    declaration.into(),
+                ]),
+                None => self
+                    .untyped
+                    .push(vec![declaration.into(), text(&parameter.name)]),
+            }
+            if checked && let Some(ty) = &parameter.ty {
+                self.type_uses_in(ty, "other parameter");
             }
         }
     }

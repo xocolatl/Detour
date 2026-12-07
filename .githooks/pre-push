@@ -3,8 +3,9 @@
 # Formatting, lints, and tests for every commit being pushed, and a build of the specification.
 #
 # The tests include comparing the specification with the implementation
-# (compiler/cli/tests/specification.rs), and building the specification checks it against its
-# schema and stops at a broken cross-reference, so neither can drift without the push failing.
+# (compiler/cli/tests/specification.rs) and building every program in examples/
+# (compiler/cli/tests/cli.rs), and building the specification checks it against its schema and
+# stops at a broken cross-reference, so none of them can drift without the push failing.
 #
 # Git passes one line per ref being pushed on stdin:
 #

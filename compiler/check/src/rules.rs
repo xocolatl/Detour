@@ -902,6 +902,19 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             "the prelude's `program` has no body; its heading says what the runtime supplies"
                 .to_owned()
         });
+
+        // The prelude's `program` says how the runtime supplies each parameter.
+        /*
+            const untyped: Relation {
+                declaration: Integer, parameter: Text, file: Text, start: Integer, end: Integer,
+            } = f.untyped join f.declarations where file = f.checked;
+        */
+        report(found, &in_checked(&f.untyped, f)?, |row| {
+            format!(
+                "`{}` needs a type here, since this says what the runtime supplies",
+                row.text("parameter")
+            )
+        });
         return Ok(());
     }
 
@@ -946,16 +959,21 @@ fn program(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             .and(&theirs)?
             .project(&["parameter", "type", "mode", "declaration"])?;
 
+    // A parameter written without a type that the prelude's `program` gives none isn't one the
+    // runtime supplies either.
     /*
-        const unknown: Relation {
-            parameter: Text, type: Text, mode: Text, declaration: Integer, file: Text,
-            start: Integer, end: Integer,
-        } = asked
-            not matching supplied
-            join f.declarations
-            where file = f.checked;
+        const unknown: Relation {parameter: Text, start: Integer, end: Integer} = union{
+            asked
+                not matching supplied
+                join f.declarations
+                where file = f.checked
+                project {parameter, start, end},
+            f.untyped join f.declarations where file = f.checked project {parameter, start, end},
+        };
     */
-    let unknown = in_checked(&asked.and_not(&supplied.project(&["parameter"])?)?, f)?;
+    let unknown = in_checked(&asked.and_not(&supplied.project(&["parameter"])?)?, f)?
+        .project(&["parameter", "start", "end"])?
+        .or(&in_checked(&f.untyped, f)?.project(&["parameter", "start", "end"])?)?;
     report(found, &unknown, |row| {
         format!("the runtime doesn't supply `{}`", row.text("parameter"))
     });

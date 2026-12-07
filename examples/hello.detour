@@ -1,10 +1,10 @@
 -- The smallest complete Detour program: it writes one line and finishes.
 --
 -- A program starts at its `program` declaration. Its heading asks the runtime for what the
--- program uses: here only standard output, a stream it can write to. Writing is a change to
--- the world outside the program, so it is done by a procedure, which is told which stream to
--- write to.
+-- program uses: here only standard output, a stream it can write to, whose type the prelude
+-- gives it. Writing is a change to the world outside the program, so it is done by a
+-- procedure, which is told which stream to write to.
 
-program {const output: WriteStream} [
+program {output} [
     call write_line{stream: output, line: "Hello, world!"};
 ];

@@ -109,9 +109,8 @@ use std::fmt;
 use detour_check::{Checked, Declaration, Source};
 use detour_syntax::ast::{
     Argument, Assignment, BinaryOperator, Block, Call, Combiner, Computed, Constant, Expression,
-    IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter, Program,
-    Renaming, Restrictor, Span, Statement, Test, Transaction, TupleLiteral, TypeExpression,
-    UnaryOperator,
+    IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter, Renaming,
+    Restrictor, Span, Statement, Test, Transaction, TupleLiteral, TypeExpression, UnaryOperator,
 };
 use detour_syntax::ast::{relation_type, tuple_type};
 use detour_syntax::parser::parse_type;
@@ -441,9 +440,18 @@ pub fn generate(
     let Some(program) = program else {
         return internal("the program has no `program` declaration");
     };
+    // A parameter written without a type has the one the prelude's `program` gives it.
+    let program_parameters = program
+        .parameters
+        .iter()
+        .map(|parameter| match parameter.resolved(&checked.prelude) {
+            Some(parameter) => Ok(parameter),
+            None => internal(format!("`{}` has no type", parameter.name.text)),
+        })
+        .collect::<Result<Vec<Parameter>, InternalError>>()?;
     out.push_str(&format!(
         "fn main() -> ::std::process::ExitCode {{\n    ::detour_runtime::run({})\n}}\n\n",
-        start(program, !generator.globals.is_empty())?
+        start(&program_parameters, !generator.globals.is_empty())?
     ));
 
     out.push_str("/// The program's routines.\nmod program {\n");
@@ -463,7 +471,7 @@ pub fn generate(
                 ),
                 None => return internal(format!("`{}` has no Rust name", operator.name.text)),
             },
-            Item::Program(program) => (PROGRAM, &program.parameters, None, &program.body),
+            Item::Program(program) => (PROGRAM, &program_parameters, None, &program.body),
             Item::Type(_) | Item::Global(_) => continue,
         };
         let Some(body) = body else {
@@ -536,13 +544,14 @@ pub fn generate(
 }
 
 /// The closure that `main` hands the runtime: it passes the `program` function what its heading
-/// asks for, from the fields of what the runtime supplies, in the way the heading says. A
-/// program with a database, as it has where it has global variables, makes it first.
-fn start(program: &Program, database: bool) -> Result<String, InternalError> {
+/// asks for, its `parameters`, from the fields of what the runtime supplies, in the way the
+/// heading says. A program with a database, as it has where it has global variables, makes it
+/// first.
+fn start(parameters: &[Parameter], database: bool) -> Result<String, InternalError> {
     let mut inputs = Vec::new();
     let mut targets = Vec::new();
-    for parameter in &program.parameters {
-        let field = format!("supplied.{}", supplied(parameter)?);
+    for parameter in parameters {
+        let field = format!("supplied.{}", supplied(&parameter.name.text)?);
         match parameter.mode {
             Mode::Const if is_copy(&parameter.ty.text()) => inputs.push(field),
             Mode::Const => inputs.push(format!("&{field}")),
@@ -552,7 +561,7 @@ fn start(program: &Program, database: bool) -> Result<String, InternalError> {
     }
 
     let invocation = format!("program::{PROGRAM}({})", inputs.join(", "));
-    let supplied = if program.parameters.is_empty() {
+    let supplied = if parameters.is_empty() {
         "_"
     } else {
         "supplied"
@@ -3171,9 +3180,8 @@ fn attribute(parameter: &Parameter) -> String {
     format!("{mode}{}: {}", parameter.name.text, parameter.ty.text())
 }
 
-/// The field of what the runtime supplies behind an attribute of the `program` heading.
-fn supplied(parameter: &Parameter) -> Result<&'static str, InternalError> {
-    let name = parameter.name.text.as_str();
+/// The field of what the runtime supplies behind the attribute `name` of the `program` heading.
+fn supplied(name: &str) -> Result<&'static str, InternalError> {
     match SUPPLIED.iter().find(|(supplied, _)| *supplied == name) {
         Some((_, field)) => Ok(field),
         None => internal(format!("the runtime doesn't supply `{name}`")),
@@ -3441,7 +3449,7 @@ mod program {
     #[test]
     fn the_program_gets_what_it_asks_for() {
         let rust = generated(
-            "program {var exit_code: Integer} [ call keep{var exit_code}; ];
+            "program {var exit_code} [ call keep{var exit_code}; ];
              procedure keep{var code: Integer} [ ];",
         );
         contains(
@@ -3452,6 +3460,21 @@ mod program {
             &rust,
             "fn __program(exit_code: &mut ::detour_runtime::Integer) {\n        \
              self::keep(&mut *exit_code);",
+        );
+    }
+
+    #[test]
+    fn a_parameter_without_a_type_is_given_the_preludes() {
+        let rust = generated("program {var exit_code, output} [ ];");
+        contains(
+            &rust,
+            "::detour_runtime::run(|supplied| program::__program(&mut supplied.exit_code, \
+             supplied.output))",
+        );
+        contains(
+            &rust,
+            "fn __program(exit_code: &mut ::detour_runtime::Integer, \
+             output: ::detour_runtime::Ephemeral)",
         );
     }
 
@@ -3471,7 +3494,12 @@ mod program {
                 }
                 Item::Program(program) => {
                     for parameter in &program.parameters {
-                        assert!(supplied(parameter).is_ok(), "{}", attribute(parameter));
+                        assert!(parameter.ty.is_some(), "{}", parameter.name.text);
+                        assert!(
+                            supplied(&parameter.name.text).is_ok(),
+                            "{}",
+                            parameter.name.text
+                        );
                     }
                 }
                 Item::Type(ty) => assert!(rust_type(&ty.name.text).is_ok(), "{}", ty.name.text),
@@ -3486,7 +3514,7 @@ mod program {
     #[test]
     fn assignments() {
         let rust = generated(
-            r#"program {var exit_code: Integer} [ exit_code := 3; ];
+            r#"program {var exit_code} [ exit_code := 3; ];
                procedure p{n: Integer, var m: Integer, line: Text, var v: Text, out t: Text} [
                    m := n;
                    m := m;
@@ -3544,7 +3572,7 @@ mod program {
     #[test]
     fn operations() {
         let rust = generated(
-            r#"program {var exit_code: Integer} [
+            r#"program {var exit_code} [
                    var a := 1 + 2 * 3;
                    var b := -a div +2 mod (a - -9223372036854775808);
                    var t := "x" || "y";
@@ -3582,7 +3610,7 @@ mod program {
     #[test]
     fn lists_of_operands() {
         let rust = generated(
-            r#"program {var exit_code: Integer} [
+            r#"program {var exit_code} [
                    const a = 4;
                    const x = 1e16;
                    exit_code := +{a, 2, a} - *{a, 2};
@@ -3638,7 +3666,7 @@ mod program {
     #[test]
     fn if_expressions() {
         let rust = generated(
-            r#"program {var exit_code: Integer} [
+            r#"program {var exit_code} [
                    var t := "a";
                    exit_code := if t = "a" then 1 else 2;
                    var u := if exit_code > 1 then t else "b";
@@ -3671,7 +3699,7 @@ mod program {
     #[test]
     fn if_statements() {
         let rust = generated(
-            r#"program {var exit_code: Integer} [
+            r#"program {var exit_code} [
                    var t: Text;
                    if exit_code = 0 then [
                        t := "zero";
@@ -3703,7 +3731,7 @@ mod program {
     #[test]
     fn loops() {
         let rust = generated(
-            r#"program {var exit_code: Integer} [
+            r#"program {var exit_code} [
                    while exit_code < 3 loop [
                        exit_code := exit_code + 1;
                        if exit_code = 2 then [ continue; ];
@@ -3740,7 +3768,7 @@ mod program {
     #[test]
     fn a_procedure_value_is_its_procedure_and_its_bound_arguments() {
         let rust = generated(
-            r#"program {const output: WriteStream} [
+            r#"program {output} [
                    const greet = say{stream: output, greeting: "Hi"};
                    call greet{name: "Bo"};
                ];
@@ -3850,7 +3878,7 @@ mod program {
     #[test]
     fn a_prelude_routine_with_a_body_is_generated_where_it_is_used() {
         let rust = generated(
-            r#"program {const output: WriteStream} [
+            r#"program {output} [
                    if exists{Relation{ {a: 1} }} then [
                        call write_line{stream: output, line: "yes"};
                    ];
@@ -3872,7 +3900,7 @@ mod program {
         // `twice` calls, which it calls through the program's `__call`.
         let rust = generated_with(
             &format!("{PRELUDE}{ROUTINES}"),
-            r#"program {const output: WriteStream} [
+            r#"program {output} [
                    if has_any{Relation{ {a: 1} }} then [
                        call twice{action: greet{stream: output, name: "Bo"}};
                    ];
@@ -3947,7 +3975,7 @@ mod program {
     #[test]
     fn a_transaction_is_a_block_that_commit_leaves() {
         let rust = generated(
-            r#"program {var exit_code: Integer} [
+            r#"program {var exit_code} [
                    transaction [
                        exit_code := 1;
                        transaction [ commit; ];
@@ -3974,7 +4002,7 @@ mod program {
     #[test]
     fn a_loop_with_no_condition_is_a_plain_loop() {
         let rust = generated(
-            r#"program {var exit_code: Integer} [
+            r#"program {var exit_code} [
                    loop [
                        exit_code := exit_code + 1;
                        if exit_code = 2 then [ continue; ];
@@ -4048,7 +4076,7 @@ mod program {
     #[test]
     fn named_loops() {
         let rust = generated(
-            r#"program {var exit_code: Integer} [
+            r#"program {var exit_code} [
                    loop as outer [
                        while true loop as inner [
                            if exit_code = 1 then [ continue outer; ];
@@ -4214,7 +4242,7 @@ mod program {
     fn streams_are_supplied_and_passed_by_value() {
         // A stream is ephemeral, a number, which is cheap to copy.
         let rust = generated(
-            "program {const input: ReadStream, const output: WriteStream} [
+            "program {input, output} [
                  var line: Relation {line: Text};
                  call read_line{stream: input, out line};
                  call write_line{stream: output, line: \"hi\"};

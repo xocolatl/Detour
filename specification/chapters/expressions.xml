@@ -248,7 +248,7 @@ function square{n: Integer} -> Integer [
     n * n
 ];
 
-program {var exit_code: Integer} [
+program {var exit_code} [
     exit_code := square{n: 4} + square{3};
 ];
     </example>
@@ -283,7 +283,7 @@ program {var exit_code: Integer} [
 function area{width: Integer, height: Integer} -> Integer [ width * height ];
 function xor{a: Boolean, b: Boolean} -> Boolean [ a &lt;> b ];
 
-program {var exit_code: Integer} [
+program {var exit_code} [
     const sizes = Relation{ {width: 2, height: 3}, {width: 4, height: 5} };
     const areas = sizes and area;             -- each size, with its area
     const sixes = sizes compose area and Relation{ {area: 6} };
@@ -320,7 +320,7 @@ procedure each{action: Procedure {name: Text}, first: Text, second: Text} [
     call action{name: second};
 ];
 
-program {const output: WriteStream} [
+program {output} [
     call each{action: say{stream: output, greeting: "Hello"}, first: "Ann", second: "Bo"};
 ];
     </example>
@@ -1168,7 +1168,7 @@ n &lt;> 0 implies 10 div n > 1 -- nor does this
 function area{width: Integer, height: Integer} -> Integer [ width * height ];
 function xor{a: Boolean, b: Boolean} -> Boolean [ a &lt;> b ];
 
-program {var exit_code: Integer} [
+program {var exit_code} [
     const nums = Relation{ {a: 1}, {a: 2}, {a: 3} };
     const one = Relation{ {a: 1} };
     const flags = Relation{ {f: true} };

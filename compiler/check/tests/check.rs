@@ -276,9 +276,44 @@ fn a_program_asks_only_for_what_the_runtime_supplies() {
 }
 
 #[test]
+fn a_programs_parameter_can_leave_its_type_to_the_prelude() {
+    // It then has the type the prelude's `program` gives it, though a constant can still be
+    // asked for as a supertype.
+    let src = r#"program {var exit_code, output, error: Stream} [
+        call write_line{stream: output, line: "hi"};
+        exit_code := count{Relation{ {s: error} }};
+    ];"#;
+    assert_eq!(problems(src), []);
+    assert_eq!(
+        problems(r#"program {output} [ var n: Integer := output; ];"#),
+        [problem(
+            "`n` takes `Integer`, but this value is `WriteStream`",
+            "output"
+        )]
+    );
+
+    // One the runtime doesn't supply has no type to leave out.
+    assert_eq!(
+        problems("program {arguments} [ ];"),
+        [problem(
+            "the runtime doesn't supply `arguments`",
+            "arguments"
+        )]
+    );
+
+    // The prelude's `program` is what says how each is supplied.
+    assert_eq!(
+        prelude_problems("type Integer; program {var exit_code};"),
+        [problem(
+            "`exit_code` needs a type here, since this says what the runtime supplies",
+            "exit_code"
+        )]
+    );
+}
+
+#[test]
 fn what_the_program_asks_for_is_in_scope_in_its_body() {
-    let src =
-        "program {var exit_code: Integer} [ call show{exit_code}; call keep{var exit_code}; ];
+    let src = "program {var exit_code} [ call show{exit_code}; call keep{var exit_code}; ];
                procedure keep{var code: Integer} [ ];";
     assert_eq!(problems_with_builtins(src), []);
 
@@ -2160,10 +2195,7 @@ fn assignment_changes_only_what_may_change() {
         "{PROGRAM}procedure p{{var n: Integer, out t: Text, line: Text}} [ n := 3; t := line; n := n; ];"
     );
     assert_eq!(problems(&src), []);
-    assert_eq!(
-        problems("program {var exit_code: Integer} [ exit_code := 3; ];"),
-        []
-    );
+    assert_eq!(problems("program {var exit_code} [ exit_code := 3; ];"), []);
 
     let src = format!(r#"{PROGRAM}procedure p{{line: Text}} [ line := "x"; ];"#);
     assert_eq!(
@@ -2273,7 +2305,7 @@ fn no_two_variables_in_a_routine_share_a_name() {
         [problem("`a` is already declared here", "a")]
     );
     assert_eq!(
-        problems("program {var exit_code: Integer} [ var exit_code: Integer := 1; ];"),
+        problems("program {var exit_code} [ var exit_code: Integer := 1; ];"),
         [problem("`exit_code` is already declared here", "exit_code")]
     );
 }
@@ -2301,7 +2333,7 @@ fn a_local_variable_has_its_declared_type_or_that_of_its_value() {
         Some("Text")
     );
 
-    let src = "program {var exit_code: Integer} [ var code := exit_code; exit_code := code; ];";
+    let src = "program {var exit_code} [ var code := exit_code; exit_code := code; ];";
     let checked = check(src);
     assert_eq!(checked.diagnostics, []);
     assert_eq!(
@@ -3369,13 +3401,13 @@ fn only_a_break_leaves_a_loop_with_no_condition() {
     // So a variable that every `break` follows an assignment to has a value after the loop,
     // which it wouldn't after a loop that tests a condition before its body, since the test
     // could end it before the body runs.
-    let src = "program {var exit_code: Integer} [
+    let src = "program {var exit_code} [
         var n: Integer;
         loop [ n := 3; break; ];
         exit_code := n;
     ];";
     assert_eq!(problems(src), []);
-    let src = "program {var exit_code: Integer} [
+    let src = "program {var exit_code} [
         var n: Integer;
         while true loop [ n := 3; break; ];
         exit_code := n;
@@ -3385,8 +3417,7 @@ fn only_a_break_leaves_a_loop_with_no_condition() {
 
 #[test]
 fn streams_are_read_from_and_written_to_as_their_types_allow() {
-    let src =
-        "program {const input: ReadStream, const output: WriteStream, const error: WriteStream} [
+    let src = "program {input, output, error} [
         var line: Relation {line: Text};
         call read_line{stream: input, out line};
         call write_line{stream: output, line: \"hi\"};
@@ -3420,7 +3451,7 @@ fn streams_are_ephemeral_values() {
     // A stream is a value of Ephemeral, which has equality, so any two ephemeral values compare,
     // and a relation holds them like any other values: streams of either kind in one whose
     // heading says Stream.
-    let src = "program {const input: ReadStream, const output: WriteStream} [
+    let src = "program {input, output} [
         var some: Ephemeral := input;
         var same := some = output;
         const streams = Relation {stream: Stream} { {stream: input}, {stream: output} };
@@ -3797,7 +3828,7 @@ fn a_procedure_named_with_some_arguments_is_a_procedure_value() {
         "{}\nprocedure say{{stream: WriteStream, greeting: Text, name: Text}} [ ];
          procedure keep{{var v: Integer}} [ ];
          function f{{p: Procedure {{}}}} -> Integer [ call p{{}}; 1 ];",
-        r#"program {const output: WriteStream} [
+        r#"program {output} [
                const greet = say{stream: output, greeting: "Hi"};
                const all = say{stream: output, greeting: "Hi", name: "Ann"};
                call greet{name: "Bo"};

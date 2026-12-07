@@ -237,7 +237,7 @@ function area{width: Integer, height: Integer} -> Integer;
 var left: Integer := 3;
 var names: Relation {name: Text};
 
-program {var exit_code: Integer} [
+program {var exit_code} [
     transaction [
         names := names union Relation{ {name: "Ann"}, {name: "Bo"} };
         call take{n: 1};
@@ -262,7 +262,9 @@ procedure take{n: Integer} [
     <title>The program declaration</title>
 
     <grammar>
-      <production name="program-declaration"><t>program</t> <nt>heading</nt> <nt>block</nt> <t>;</t></production>
+      <production name="program-declaration"><t>program</t> <nt>program-heading</nt> <nt>block</nt> <t>;</t></production>
+      <production name="program-heading"><t>{</t> ( <nt>program-parameter</nt> ( <t>,</t> <nt>program-parameter</nt> )* <t>,</t>? )? <t>}</t></production>
+      <production name="program-parameter"><nt>mode</nt>? <nt>name</nt> ( <t>:</t> <nt>type</nt> )?</production>
     </grammar>
 
     <p>Every program has exactly one program declaration, whose block is where the program
@@ -272,12 +274,18 @@ procedure take{n: Integer} [
     the same name, type, and mode. A program asks only for what it uses, so its heading may
     leave out any of them, or all.</p>
 
+    <p>Since the prelude says what type each parameter is, a program's heading can leave the
+    type out, and the parameter then has the prelude's. Its mode is written as for any
+    parameter, so one written without a mode is <code>const</code>. The prelude's own program
+    declaration gives every parameter its type.</p>
+
     <example kind="program" exit="3">
-program {var exit_code: Integer} [
+program {var exit_code} [
     exit_code := 3;
 ];
     </example>
 
-    <p>This program ends with exit status 3.</p>
+    <p>This program ends with exit status 3. Its heading could also be written
+    <code>program {var exit_code: Integer}</code>.</p>
   </section>
 </chapter>
