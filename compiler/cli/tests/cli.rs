@@ -41,19 +41,28 @@ fn procedures_parameters_and_overloads() {
     // still build: they pass `var` and `out` parameters on.
     let file = program(
         "procedures.detour",
-        r#"program {} [
-    call twice{"hi"};
-    call type{"t"};
-    call show{"s"};
+        r#"program {const output: WriteStream} [
+    call twice{stream: output, line: "hi"};
+    call type{stream: output, t: "t"};
+    call show{stream: output, t: "s"};
     call show{1};
 ];
-procedure say{line: Text} [ call writeln{line}; ];
-procedure twice{line: Text} [ call say{line}; call say{line: line}; ];
-procedure type{t: Text} [ call writeln{t}; ];
+procedure say{stream: WriteStream, line: Text} [ call write_line{stream, line}; ];
+procedure twice{stream: WriteStream, line: Text} [
+    call say{stream, line};
+    call say{stream: stream, line: line};
+];
+procedure type{stream: WriteStream, t: Text} [ call write_line{stream, line: t}; ];
 procedure show{n: Integer} [ ];
-procedure show{t: Text} [ call writeln{t}; ];
-procedure keep{var v: Text} [ call writeln{v}; call keep{var v}; ];
-procedure give{out y: Text} [ call give{out y}; call writeln{y}; ];
+procedure show{stream: WriteStream, t: Text} [ call write_line{stream, line: t}; ];
+procedure keep{stream: WriteStream, var v: Text} [
+    call write_line{stream, line: v};
+    call keep{stream, var v};
+];
+procedure give{stream: WriteStream, out y: Text} [
+    call give{stream, out y};
+    call write_line{stream, line: y};
+];
 "#,
     );
 
@@ -68,8 +77,8 @@ fn assignment_sets_the_exit_code() {
     // still build: it assigns values that aren't cheap to copy.
     let file = program(
         "assignment.detour",
-        r#"program {var exit_code: Integer} [
-    call writeln{"set"};
+        r#"program {var exit_code: Integer, const output: WriteStream} [
+    call write_line{stream: output, line: "set"};
     exit_code := 3;
 ];
 procedure copy{line: Text, var v: Text, out t: Text} [
@@ -91,13 +100,13 @@ fn local_variables_hold_values_moved_or_copied() {
     // every move the checker allows is right.
     let file = program(
         "locals.detour",
-        r#"program {var exit_code: Integer} [
+        r#"program {var exit_code: Integer, const output: WriteStream} [
     var greeting: Text;
     call make{out greeting};
     var copy := greeting;
-    call writeln{greeting};
+    call write_line{stream: output, line: greeting};
     var last := copy;
-    call writeln{last};
+    call write_line{stream: output, line: last};
     var code: Integer := 7;
     exit_code := code;
 ];
@@ -201,21 +210,21 @@ fn a_const_argument_is_the_value_when_the_call_is_made() {
     // `if` expression that gives `t`.
     let file = program(
         "const-and-var.detour",
-        r#"procedure p{a: Text, var b: Text} [
+        r#"procedure p{stream: WriteStream, a: Text, var b: Text} [
     b := "changed";
-    call writeln{a};
+    call write_line{stream, line: a};
 ];
-procedure q{a: Integer, var b: Integer} [
+procedure q{stream: WriteStream, a: Integer, var b: Integer} [
     b := 2;
-    if a = 1 then [ call writeln{"one"}; ];
+    if a = 1 then [ call write_line{stream, line: "one"}; ];
 ];
-program {} [
+program {const output: WriteStream} [
     var t := "original";
-    call p{a: t, var b: t};
-    call writeln{t};
-    call p{a: if true then t else "other", var b: t};
+    call p{stream: output, a: t, var b: t};
+    call write_line{stream: output, line: t};
+    call p{stream: output, a: if true then t else "other", var b: t};
     var n := 1;
-    call q{a: n, var b: n};
+    call q{stream: output, a: n, var b: n};
 ];
 "#,
     );
@@ -233,11 +242,11 @@ fn arguments_are_evaluated_in_the_order_they_are_written() {
         r#"procedure show{first: Text, second: Text, out joined: Text} [
     joined := first || second;
 ];
-program {} [
+program {const output: WriteStream} [
     var t := "!";
     var joined: Text;
     call show{second: "b" || t, first: t, out joined};
-    call writeln{joined};
+    call write_line{stream: output, line: joined};
 ];
 "#,
     );
@@ -290,11 +299,14 @@ fn if_expressions_evaluate_one_branch() {
     // and the division in the branch not taken must not happen.
     let file = program(
         "if-expression.detour",
-        r#"program {var exit_code: Integer} [
+        r#"program {var exit_code: Integer, const output: WriteStream} [
     var name := "world";
-    call writeln{if name = "world" then "Hello, " || name else name};
+    call write_line{stream: output, line: if name = "world" then "Hello, " || name else name};
     var other := if name < "a" then name else "someone";
-    call writeln{if other = name then "same" else if true then other else "never"};
+    call write_line{
+        stream: output,
+        line: if other = name then "same" else if true then other else "never",
+    };
     exit_code := if 1 < 2 then 6 else 1 div 0;
 ];
 "#,
@@ -310,7 +322,7 @@ fn if_statements_choose_a_branch() {
     // given a value by every branch, and `odd` is moved within one.
     let file = program(
         "if-statement.detour",
-        r#"program {var exit_code: Integer} [
+        r#"program {var exit_code: Integer, const output: WriteStream} [
     var word: Text;
     const n = 7;
     if n mod 2 = 0 then [
@@ -321,9 +333,9 @@ fn if_statements_choose_a_branch() {
         var odd := "odd";
         word := odd;
     ];
-    call writeln{word};
+    call write_line{stream: output, line: word};
     call classify{n, out label: word};
-    call writeln{word};
+    call write_line{stream: output, line: word};
     if word = "big" then [
         exit_code := 3;
     ];
@@ -344,7 +356,7 @@ fn loops_run_until_their_test_fails_or_they_break() {
     // `continue` still runs the test, which ends the loop at 3 rather than going on to 5.
     let file = program(
         "loops.detour",
-        r#"program {var exit_code: Integer} [
+        r#"program {var exit_code: Integer, const output: WriteStream} [
     var i := 0;
     var total := 0;
     while i < 10 loop [
@@ -364,7 +376,7 @@ fn loops_run_until_their_test_fails_or_they_break() {
     ] while k < 3;
     var line := "";
     loop [ line := line || "ab"; ] while false;
-    call writeln{line};
+    call write_line{stream: output, line: line};
     exit_code := total + n + k;
 ];
 "#,
@@ -414,14 +426,17 @@ fn named_loops_break_and_continue_from_inner_loops() {
 
 #[test]
 fn problems_are_reported_with_their_positions() {
-    let file = program("mistake.detour", "program {} [ call writelm{\"x\"}; ];\n");
+    let file = program(
+        "mistake.detour",
+        "program {const output: WriteStream} [ call write_lime{stream: output, line: \"x\"}; ];\n",
+    );
 
     for command in ["check", "build", "run"] {
         let output = detour(&[command, &file]);
         assert_eq!(output.status.code(), Some(1), "{command}");
         assert_eq!(
             stderr(&output),
-            format!("{file}:1:19: error: there is no procedure named `writelm`\n"),
+            format!("{file}:1:44: error: there is no procedure named `write_lime`\n"),
             "{command}"
         );
         assert_eq!(stdout(&output), "", "{command}");
@@ -470,9 +485,9 @@ function shout{line: Text, times: Integer} -> Text [
     if times > 1 then shout{line: loud, times: times - 1} else loud
 ];
 function minus{big: Integer, small: Integer} -> Integer [ big - small ];
-program {var exit_code: Integer} [
-    call writeln{twice{"ab"}};
-    call writeln{shout{times: 3, line: "hey"}};
+program {var exit_code: Integer, const output: WriteStream} [
+    call write_line{stream: output, line: twice{"ab"}};
+    call write_line{stream: output, line: shout{times: 3, line: "hey"}};
     exit_code := factorial{5} - twice{n: 10} + add{left: 1, right: 2} + minus{small: 1, big: 4};
 ];
 "#,
@@ -487,10 +502,10 @@ fn a_runtime_error_in_a_function_ends_the_program() {
     let file = program(
         "function-error.detour",
         r#"function share{total: Integer, people: Integer} -> Integer [ total div people ];
-program {} [
-    call writeln{"before"};
+program {const output: WriteStream} [
+    call write_line{stream: output, line: "before"};
     var each := share{total: 10, people: 0};
-    call writeln{"after"};
+    call write_line{stream: output, line: "after"};
 ];
 "#,
     );
@@ -891,11 +906,11 @@ fn a_routine_can_share_its_name_with_a_variable() {
     let file = program(
         "shared-names.detour",
         r#"function size{size: Integer} -> Integer [ size + 1 ];
-procedure show{show: Text} [ call writeln{show}; ];
-program {var exit_code: Integer} [
+procedure show{stream: WriteStream, show: Text} [ call write_line{stream, line: show}; ];
+program {var exit_code: Integer, const output: WriteStream} [
     var show := "x";
     var size := 2;
-    call show{show};
+    call show{stream: output, show};
     exit_code := size{size};
 ];
 "#,

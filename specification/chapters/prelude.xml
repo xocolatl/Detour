@@ -74,8 +74,6 @@ function min{relation: Relation {min: Text, ...}} -> Text;
 function all{relation: Relation {all: Boolean, ...}} -> Boolean;
 function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 
-procedure writeln{line: Text};
-
 procedure write{stream: WriteStream, text: Text};
 procedure write_line{stream: WriteStream, line: Text};
 procedure read_line{stream: ReadStream, out line: Relation {line: Text}};
@@ -111,19 +109,16 @@ const n = value_from{Relation{ {n: 41} }} + 1;
 if line = "hi" and n = 42 then [ ];
   </example>
 
-  <p><code>writeln</code> writes the characters of <code>line</code> to standard output,
-  followed by a line feed, U+000A. A failure to write is a runtime error (see
-  <ref to="errors"/>).</p>
-
   <p><code>write</code> writes the characters of <code>text</code> to a stream, and
-  <code>write_line</code> those of <code>line</code> followed by a line feed. <code>read_line</code>
+  <code>write_line</code> those of <code>line</code> followed by a line feed, U+000A.
+  <code>read_line</code>
   reads the next line of a stream, the characters up to a line feed or the end of the stream,
   without the line feed, or a carriage return, U+000D, before it. It gives the line as the
   one tuple of <code>line</code>, or <code>line</code> with no tuples at the end of the
   stream. Before reading, whatever has been written to standard output is written out, so that
   a prompt without a line feed shows before the program waits for the answer. What is written
   to a stream and what is read from one can't be taken back. A failure to read or write is a
-  runtime error.</p>
+  runtime error (see <ref to="errors"/>).</p>
 
   <p>The prelude's program declaration has no block, since the program doesn't start there.
   Its heading lists what a program can ask for in its own program declaration (see

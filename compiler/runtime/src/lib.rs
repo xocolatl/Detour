@@ -73,11 +73,6 @@ pub fn run(program: impl FnOnce(&mut Supplied)) -> ExitCode {
     }
 }
 
-/// `procedure writeln{line: Text}`: writes `line` to standard output, followed by a line break.
-pub fn writeln(line: &Text) {
-    write_line(OUTPUT, line);
-}
-
 /// `procedure write{stream: WriteStream, text: Text}`: writes `text` to `stream`.
 pub fn write(stream: Stream, text: &Text) {
     written(stream, |out| out.write_all(text.as_bytes()));

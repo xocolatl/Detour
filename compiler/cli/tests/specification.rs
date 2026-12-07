@@ -158,14 +158,14 @@ fn whole(example: &Example) -> Program {
             source.push_str("\nprogram {} [];\n");
         }
         "statements" => {
-            source.push_str("program {var exit_code: Integer} [\n");
+            source.push_str("program {var exit_code: Integer, const output: WriteStream} [\n");
             source.push_str(&example.given);
             source.push('\n');
             push_own(&mut source, &example.text);
             source.push_str("];\n");
         }
         "expressions" => {
-            source.push_str("program {var exit_code: Integer} [\n");
+            source.push_str("program {var exit_code: Integer, const output: WriteStream} [\n");
             source.push_str(&example.given);
             source.push('\n');
             let lines = example.text.lines().filter(|line| !line.trim().is_empty());
@@ -177,7 +177,8 @@ fn whole(example: &Example) -> Program {
                 if let Some(literal) = expected(line) {
                     checks.push(format!(
                         "if not (example_{number} = {literal}) then [ \
-                         call writeln{{\"line {} isn't {}\"}}; exit_code := 1; ];\n",
+                         call write_line{{stream: output, line: \"line {} isn't {}\"}}; \
+                         exit_code := 1; ];\n",
                         number + 1,
                         literal.replace('"', "'")
                     ));

@@ -9,7 +9,7 @@ use std::env;
 use std::process::{self, Command, ExitCode, Output};
 
 use detour_runtime::{
-    Integer, Supplied, Text, add, divide, fail, modulo, negate, run, subtract, writeln,
+    Integer, Supplied, Text, add, divide, fail, modulo, negate, run, subtract, write_line,
 };
 
 const CHILD: &str = "DETOUR_RUNTIME_TEST_PROGRAM";
@@ -43,8 +43,8 @@ fn stderr(output: &Output) -> String {
 
 #[test]
 fn hello_world() {
-    let output = as_program("hello_world", |_| {
-        writeln(&Text::literal("Hello, world!"));
+    let output = as_program("hello_world", |supplied| {
+        write_line(supplied.output, &Text::literal("Hello, world!"));
     });
 
     assert!(output.status.success());
@@ -53,8 +53,8 @@ fn hello_world() {
 
 #[test]
 fn an_error_halts_the_program() {
-    let output = as_program("an_error_halts_the_program", |_| {
-        writeln(&Text::literal("before"));
+    let output = as_program("an_error_halts_the_program", |supplied| {
+        write_line(supplied.output, &Text::literal("before"));
         fail("something went wrong");
     });
 

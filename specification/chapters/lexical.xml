@@ -70,7 +70,7 @@
 
     <example kind="statements">
 -- A line comment runs to the end of its line.
-call writeln{"hi"};  -- It can follow code.
+call write_line{stream: output, line: "hi"};  -- It can follow code.
 
 /* A block comment can span lines,
    /* and hold other block comments, */
@@ -151,12 +151,12 @@ call writeln{"hi"};  -- It can follow code.
     given another meaning.</p>
 
     <example kind="declarations">
-procedure type{out: Text} [
-    call writeln{out};
+procedure type{out: Text, stream: WriteStream} [
+    call write_line{stream, line: out};
 ];
     </example>
 
-    <p>This declares a procedure named <code>type</code>, whose parameter is named
+    <p>This declares a procedure named <code>type</code>, with a parameter named
     <code>out</code>.</p>
   </section>
 

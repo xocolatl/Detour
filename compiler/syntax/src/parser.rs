@@ -2128,20 +2128,30 @@ mod tests {
             panic!("expected only the program, got {file:?}");
         };
         assert_eq!(&HELLO[program.keyword.clone()], "program");
-        assert!(program.parameters.is_empty());
+        let [parameter] = program.parameters.as_slice() else {
+            panic!("expected one parameter, got {:?}", program.parameters);
+        };
+        assert_eq!(parameter.name.text, "output");
+        assert_eq!(parameter.ty.text(), "WriteStream");
 
         let statements = &program.body.as_ref().unwrap().statements;
         let [Statement::Call(call)] = statements.as_slice() else {
             panic!("expected one call, got {statements:?}");
         };
-        assert_eq!(call.name.text, "writeln");
-        let [argument] = call.arguments.as_slice() else {
-            panic!("expected one argument, got {:?}", call.arguments);
+        assert_eq!(call.name.text, "write_line");
+        let [stream, line] = call.arguments.as_slice() else {
+            panic!("expected two arguments, got {:?}", call.arguments);
         };
-        assert_eq!((argument.mode, &argument.name), (Mode::Const, &None));
-        assert!(
-            matches!(&argument.value, Expression::Text { value, .. } if value == "Hello, world!")
+        assert_eq!(
+            stream.name.as_ref().map(|name| name.text.as_str()),
+            Some("stream")
         );
+        assert!(matches!(&stream.value, Expression::Name(name) if name.text == "output"));
+        assert_eq!(
+            (line.mode, line.name.as_ref().map(|name| name.text.as_str())),
+            (Mode::Const, Some("line"))
+        );
+        assert!(matches!(&line.value, Expression::Text { value, .. } if value == "Hello, world!"));
     }
 
     #[test]

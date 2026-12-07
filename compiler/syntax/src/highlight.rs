@@ -61,12 +61,21 @@ mod tests {
     #[test]
     fn hello_world() {
         assert_eq!(
-            classes("-- greet\nprogram {} [ call writeln{\"Hi\"}; ];"),
+            classes(
+                "-- greet\nprogram {const output: WriteStream} [ \
+                 call write_line{stream: output, line: \"Hi\"}; ];"
+            ),
             [
                 ("-- greet", Comment),
                 ("program", Keyword),
+                ("const", Keyword),
+                ("output", Parameter),
+                ("WriteStream", Type),
                 ("call", Keyword),
-                ("writeln", Function),
+                ("write_line", Function),
+                ("stream", Parameter),
+                ("output", Variable),
+                ("line", Parameter),
                 ("\"Hi\"", String),
             ]
         );

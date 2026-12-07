@@ -106,9 +106,6 @@ function min{relation: Relation {min: Text, ...}} -> Text;
 function all{relation: Relation {all: Boolean, ...}} -> Boolean;
 function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 
--- Writes `line` to standard output, followed by a line break.
-procedure writeln{line: Text};
-
 -- Writing to streams and reading from them. `write` writes `text` as it is, and `write_line`
 -- writes `line` followed by a line break. `read_line` reads the next line, without its line
 -- break, and gives it as the one tuple of `line`, or gives `line` no tuples at the end of the

@@ -128,7 +128,8 @@ type Name is Text;
     <p>A <term>procedure</term> is run by a call statement (see <ref to="calls"/>), which
     runs its block. A procedure has no value. What it does is change things: the variables
     passed to it as <code>var</code> or <code>out</code>, and the world outside the program,
-    as <code>writeln</code> does by writing a line. A procedure can call itself.</p>
+    as <code>write_line</code> does by writing a line to a stream. A procedure can call
+    itself.</p>
 
     <p>Several procedures can have the same name. A call chooses among them by its arguments,
     and it is an error if its arguments fit more than one (see <ref to="call-resolution"/>).
@@ -136,10 +137,10 @@ type Name is Text;
     prelude can do.</p>
 
     <example kind="declarations">
--- Writes `line` twice.
-procedure echo{line: Text} [
-    call writeln{line};
-    call writeln{line};
+-- Writes `line` to `stream` twice.
+procedure echo{stream: WriteStream, line: Text} [
+    call write_line{stream, line};
+    call write_line{stream, line};
 ];
 
 -- Gives `count` one more than it had.

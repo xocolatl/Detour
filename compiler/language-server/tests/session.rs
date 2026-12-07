@@ -60,15 +60,17 @@ fn highlights_and_diagnoses_a_document() {
 
     // Opening a correct program publishes an empty list of diagnostics.
     let uri = "file:///hello.detour";
-    let hello = "program {} [\n    call writeln{\"Hello, world!\"};\n];";
+    let hello = "program {const output: WriteStream} [\n    \
+                 call write_line{stream: output, line: \"Hello, world!\"};\n];";
     client.notify(
         "textDocument/didOpen",
         json!({ "textDocument": { "uri": uri, "languageId": "detour", "version": 1, "text": hello } }),
     );
     assert_eq!(client.diagnostics(uri), json!([]));
 
-    // program and call are keywords (0), writeln is a function (2), and the text is a
-    // string (6).
+    // program, const, and call are keywords (0), WriteStream is a type (1), write_line is a
+    // function (2), the parameters are parameters (3), output where it is passed is a variable
+    // (4), and the text is a string (6).
     let tokens = client.request(
         2,
         "textDocument/semanticTokens/full",
@@ -76,7 +78,10 @@ fn highlights_and_diagnoses_a_document() {
     );
     assert_eq!(
         tokens["data"],
-        json!([0, 0, 7, 0, 0, 1, 4, 4, 0, 0, 0, 5, 7, 2, 0, 0, 8, 15, 6, 0])
+        json!([
+            0, 0, 7, 0, 0, 0, 9, 5, 0, 0, 0, 6, 6, 3, 0, 0, 8, 11, 1, 0, 1, 4, 4, 0, 0, 0, 5, 10,
+            2, 0, 0, 11, 6, 3, 0, 0, 8, 6, 4, 0, 0, 8, 4, 3, 0, 0, 6, 15, 6, 0
+        ])
     );
 
     // A change that breaks the program publishes the checker's error.
@@ -84,7 +89,7 @@ fn highlights_and_diagnoses_a_document() {
         "textDocument/didChange",
         json!({
             "textDocument": { "uri": uri, "version": 2 },
-            "contentChanges": [{ "text": "program {} [ call writeln{1}; ];" }]
+            "contentChanges": [{ "text": "program {const output: WriteStream} [ call write_line{stream: output, line: 1}; ];" }]
         }),
     );
     let diagnostics = client.diagnostics(uri);
@@ -94,7 +99,7 @@ fn highlights_and_diagnoses_a_document() {
     );
     assert_eq!(
         diagnostics[0]["range"],
-        json!({ "start": { "line": 0, "character": 26 }, "end": { "line": 0, "character": 27 } })
+        json!({ "start": { "line": 0, "character": 70 }, "end": { "line": 0, "character": 77 } })
     );
 
     // Closing the document clears its diagnostics.

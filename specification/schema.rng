@@ -107,7 +107,8 @@
 
       program       a whole program
       declarations  declarations, which become a program with an empty program declaration
-      statements    statements, which become the block of a program asking for exit_code
+      statements    statements, which become the block of a program asking for exit_code and
+                    output
       expressions   one expression on each line, each perhaps followed by a comment; where the
                     comment starts with a literal, the expression's value must equal it
       prelude       the prelude's declarations, which must be the implementation's

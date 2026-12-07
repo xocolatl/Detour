@@ -91,7 +91,6 @@ use detour_syntax::parser::parse_type;
 const BUILTINS: &[(&str, Builtin)] = {
     use Builtin::{Function, Generic, Infix, Operand};
     &[
-        ("writeln{line: Text}", Function("::detour_runtime::writeln")),
         (
             "write{stream: WriteStream, text: Text}",
             Function("::detour_runtime::write"),
@@ -2792,8 +2791,16 @@ mod tests {
         );
     }
 
+    /// The Rust generated from `src`, which must have no problems. A program that calls `print`
+    /// is given its declaration, a procedure with one Text parameter that does nothing, which
+    /// tests pass Texts to.
     fn generated(src: &str) -> String {
-        let checked = check(src);
+        let src = if src.contains("call print{") {
+            format!("{src}\nprocedure print{{line: Text}} [ ];")
+        } else {
+            src.to_owned()
+        };
+        let checked = check(&src);
         assert_eq!(checked.diagnostics, [], "{src}");
         generate(&checked, "test.detour").unwrap()
     }
@@ -2811,13 +2818,13 @@ mod tests {
 #![allow(unused_variables)]
 
 fn main() -> ::std::process::ExitCode {
-    ::detour_runtime::run(|_| program::__program())
+    ::detour_runtime::run(|supplied| program::__program(supplied.output))
 }
 
 /// The program's routines.
 mod program {
-    pub(super) fn __program() {
-        ::detour_runtime::writeln(&::detour_runtime::Text::literal("Hello, world!"));
+    pub(super) fn __program(output: ::detour_runtime::Stream) {
+        ::detour_runtime::write_line(output, &::detour_runtime::Text::literal("Hello, world!"));
     }
 }
 "#
@@ -2898,11 +2905,11 @@ mod program {
                    var a: Text;
                    var b: Text := "x";
                    var c := b;
-                   call writeln{c};
+                   call print{c};
                    a := c;
                    var n := 1;
                    var m := n;
-                   call writeln{a};
+                   call print{a};
                ];"#,
         );
         contains(
@@ -2911,12 +2918,12 @@ mod program {
              let mut a: ::detour_runtime::Text;\n        \
              let mut b: ::detour_runtime::Text = ::detour_runtime::Text::literal(\"x\");\n        \
              let mut c: ::detour_runtime::Text = b;\n        \
-             ::detour_runtime::writeln(&c);\n        \
+             self::print(&c);\n        \
              a = c;\n        \
              let mut n: ::detour_runtime::Integer = \
              ::detour_runtime::Integer::from(1_i64);\n        \
              let mut m: ::detour_runtime::Integer = n;\n        \
-             ::detour_runtime::writeln(&a);\n    }",
+             self::print(&a);\n    }",
         );
     }
 
@@ -2927,7 +2934,7 @@ mod program {
                    var a := 1 + 2 * 3;
                    var b := -a div +2 mod (a - -9223372036854775808);
                    var t := "x" || "y";
-                   call writeln{t || "z"};
+                   call print{t || "z"};
                    exit_code := -b;
                ];"#,
         );
@@ -2952,7 +2959,7 @@ mod program {
         );
         contains(
             &rust,
-            "::detour_runtime::writeln(&::detour_runtime::concatenate(&t, \
+            "self::print(&::detour_runtime::concatenate(&t, \
              &::detour_runtime::Text::literal(\"z\")));",
         );
         contains(&rust, "*exit_code = ::detour_runtime::negate(&b);");
@@ -3021,7 +3028,7 @@ mod program {
                    var t := "a";
                    exit_code := if t = "a" then 1 else 2;
                    var u := if exit_code > 1 then t else "b";
-                   call writeln{if exit_code = 1 then u else if true then u || "!" else "c"};
+                   call print{if exit_code = 1 then u else if true then u || "!" else "c"};
                ];"#,
         );
         contains(
@@ -3039,7 +3046,7 @@ mod program {
         );
         contains(
             &rust,
-            "        let mut __t0;\n        let mut __t1;\n        ::detour_runtime::writeln(\
+            "        let mut __t0;\n        let mut __t1;\n        self::print(\
              (if (&*exit_code == &::detour_runtime::Integer::from(1_i64)) { &u } else { \
              (if true { __t0 = \
              ::detour_runtime::concatenate(&u, &::detour_runtime::Text::literal(\"!\")); &__t0 } \
@@ -3061,7 +3068,7 @@ mod program {
                        t := "positive";
                        if true then [ ];
                    ];
-                   call writeln{t};
+                   call print{t};
                ];"#,
         );
         contains(&rust,
@@ -3075,7 +3082,7 @@ mod program {
             if true {
             }
         }
-        ::detour_runtime::writeln(&t);"
+        self::print(&t);"
         );
     }
 
@@ -3222,7 +3229,7 @@ mod program {
                    const a = "x";
                    const n = 1;
                    var b := a;
-                   call writeln{b};
+                   call print{b};
                ];"#,
         );
         contains(
@@ -3239,8 +3246,8 @@ mod program {
             r#"program {} [
                    var b: Text := "x";
                    var c := b;
-                   call writeln{b};
-                   call writeln{c};
+                   call print{b};
+                   call print{c};
                ];"#,
         );
         contains(&rust, "let mut c: ::detour_runtime::Text = b.clone();");
@@ -3266,7 +3273,7 @@ mod program {
         // A function returns the value its body ends with, and a call of it is an expression,
         // whose arguments are passed as `const` arguments are, in the order written.
         let rust = generated(
-            "program {} [ call writeln{shout{line: \"hi\", times: 2}}; ];
+            "program {} [ call print{shout{line: \"hi\", times: 2}}; ];
              function shout{line: Text, times: Integer} -> Text [
                  var loud := line || \"!\";
                  if times > 1 then shout{line: loud, times: times - 1} else loud
@@ -3286,7 +3293,7 @@ mod program {
         );
         contains(
             &rust,
-            "::detour_runtime::writeln(&self::shout(&::detour_runtime::Text::literal(\"hi\"), \
+            "self::print(&self::shout(&::detour_runtime::Text::literal(\"hi\"), \
              &::detour_runtime::Integer::from(2_i64)));",
         );
         contains(
@@ -3677,26 +3684,26 @@ mod program {
     fn parameters_by_mode() {
         let rust = generated(
             "program {} [ ];
-             procedure say{line: Text, times: Integer} [ call writeln{line}; ];
-             procedure keep{var v: Text} [ call writeln{v}; call keep{var v}; ];
-             procedure give{out y: Text} [ call give{out y}; call writeln{y}; ];",
+             procedure say{line: Text, times: Integer} [ call print{line}; ];
+             procedure keep{var v: Text} [ call print{v}; call keep{var v}; ];
+             procedure give{out y: Text} [ call give{out y}; call print{y}; ];",
         );
         contains(
             &rust,
             "fn say(line: &::detour_runtime::Text, times: &::detour_runtime::Integer) {\n        \
-             ::detour_runtime::writeln(line);",
+             self::print(line);",
         );
         contains(
             &rust,
             "fn keep(v: &mut ::detour_runtime::Text) {\n        \
-             ::detour_runtime::writeln(&*v);\n        self::keep(&mut *v);",
+             self::print(&*v);\n        self::keep(&mut *v);",
         );
         contains(
             &rust,
             "fn give() -> ::detour_runtime::Text {\n        \
              let mut y: ::detour_runtime::Text;\n        \
              y = self::give();\n        \
-             ::detour_runtime::writeln(&y);\n        \
+             self::print(&y);\n        \
              y\n    }",
         );
     }

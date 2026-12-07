@@ -12,8 +12,8 @@
   standard output is written by the time it ends.</p>
 
   <example kind="program" exit="0" output="Hello, world!&#10;">
-program {} [
-    call writeln{"Hello, world!"};
+program {const output: WriteStream} [
+    call write_line{stream: output, line: "Hello, world!"};
 ];
   </example>
 
@@ -31,10 +31,10 @@ program {} [
     ends is a runtime error too.</p>
 
     <example kind="program" exit="1" output="before&#10;">
-program {var exit_code: Integer} [
-    call writeln{"before"};
+program {var exit_code: Integer, const output: WriteStream} [
+    call write_line{stream: output, line: "before"};
     exit_code := 10 div exit_code;
-    call writeln{"after"};
+    call write_line{stream: output, line: "after"};
 ];
     </example>
 

@@ -129,17 +129,17 @@ program {var exit_code: Integer} [
       function call chooses among functions in the same way.</p>
 
       <example kind="declarations">
-procedure show{line: Text} [
-    call writeln{line};
+procedure show{stream: WriteStream, line: Text} [
+    call write_line{stream, line};
 ];
 
-procedure show{number: Integer} [
-    call writeln{"a number"};
+procedure show{stream: WriteStream, number: Integer} [
+    call write_line{stream, line: "a number"};
 ];
 
-procedure greet{name: Text} [
-    call show{name};          -- the only argument, of type Text
-    call show{number: 42};    -- named, and an Integer
+procedure greet{stream: WriteStream, name: Text} [
+    call show{stream, line: name};    -- `stream` by its name, and a Text
+    call show{stream, number: 42};    -- an Integer, so the other `show`
 ];
       </example>
     </section>
@@ -237,11 +237,11 @@ if n mod 2 = 0 then [
 ] else [
     word := "odd";
 ];
-call writeln{word};
+call write_line{stream: output, line: word};
     </example>
 
     <p>Here <code>word</code> has a value after the statement, since every branch gives it one.
-    Without the <code>else</code>, the read in <code>writeln</code> would be an error.</p>
+    Without the <code>else</code>, reading it in the call would be an error.</p>
 
     <note>
       <p>An <code>if</code> statement has no value. The <code>if</code> expression (see

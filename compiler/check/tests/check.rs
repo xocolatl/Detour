@@ -1,15 +1,17 @@
 //! Each rule of the checker, on small programs. Every expected problem is given as its message
 //! and the text it points at.
 //!
-//! Only a prelude can declare built-ins, so the built-ins these tests need besides `writeln` are
-//! declared in a test prelude, the real prelude followed by [`TEST_BUILTINS`].
+//! Only a prelude can declare built-ins, so the built-ins these tests need are declared in a test
+//! prelude, the real prelude followed by [`TEST_BUILTINS`]. Many tests need a procedure to pass
+//! a Text to, and use the program's own `print` (see [`PROGRAM`]).
 
 use detour_check::{Checked, Declaration, PRELUDE, Source, check, check_prelude, check_with};
 
 const HELLO: &str = include_str!("../../../examples/hello.detour");
 
-/// A program needs a `program` declaration; tests about other rules add this one.
-const PROGRAM: &str = "program {} [ ];\n";
+/// A program needs a `program` declaration; tests about other rules add this one, and `print`,
+/// a procedure with one Text parameter, which they pass Texts to.
+const PROGRAM: &str = "program {} [ ];\nprocedure print{line: Text} [ ];\n";
 
 /// Stand-in built-ins: overloads to resolve, `out` parameters to give values with, a function
 /// to call by mistake, and one that takes relations of any heading with a `qty`.
@@ -56,7 +58,7 @@ fn problem(message: &str, at: &'static str) -> (String, &'static str) {
 
 /// `body` as the body of the program's `program` declaration.
 fn in_program(body: &str) -> String {
-    format!("program {{}} [ {body} ];")
+    format!("program {{}} [ {body} ];\nprocedure print{{line: Text}} [ ];")
 }
 
 /// Where `needle` first appears in `haystack`, plus `skip` bytes: the position of a name in a
@@ -368,12 +370,12 @@ fn functions_are_called_in_expressions() {
     assert_eq!(problems(&src), []);
 
     // A call expression calls a function, and a `call` statement a procedure.
-    let src = format!("{area}{}", in_program(r#"var x := writeln{line: "x"};"#));
+    let src = format!("{area}{}", in_program(r#"var x := print{line: "x"};"#));
     assert_eq!(
         problems(&src),
         [problem(
-            "`writeln` is a procedure, which only a `call` statement can run",
-            "writeln"
+            "`print` is a procedure, which only a `call` statement can run",
+            "print"
         )]
     );
     assert_eq!(
@@ -440,12 +442,12 @@ fn a_functions_body_ends_with_its_result() {
     assert!(checked.moves(position(&src, "t ]", 0)));
 
     // A function changes nothing, so it calls no procedures.
-    let src = format!("{PROGRAM}function f{{}} -> Integer [ call writeln{{\"x\"}}; 1 ];");
+    let src = format!("{PROGRAM}function f{{}} -> Integer [ call print{{\"x\"}}; 1 ];");
     assert_eq!(
         problems(&src),
         [problem(
             "a function changes nothing, so it can't call a procedure",
-            "writeln"
+            "print"
         )]
     );
 
@@ -1813,7 +1815,7 @@ fn only_the_preludes_functions_take_relations_of_any_heading() {
 #[test]
 fn variables_must_be_in_scope() {
     assert_eq!(
-        problems(&in_program("call writeln{x};")),
+        problems(&in_program("call print{x};")),
         [problem("there is no `x` here", "x")]
     );
 }
@@ -1821,10 +1823,10 @@ fn variables_must_be_in_scope() {
 #[test]
 fn arguments_go_by_name_by_shorthand_or_to_the_only_parameter() {
     for src in [
-        in_program(r#"call writeln{line: "x"};"#),
-        in_program(r#"call writeln{"x"};"#),
-        format!("{PROGRAM}procedure say{{line: Text}} [ call writeln{{line}}; ];"),
-        format!("{PROGRAM}procedure say{{words: Text}} [ call writeln{{words}}; ];"),
+        in_program(r#"call print{line: "x"};"#),
+        in_program(r#"call print{"x"};"#),
+        format!("{PROGRAM}procedure say{{line: Text}} [ call print{{line}}; ];"),
+        format!("{PROGRAM}procedure say{{words: Text}} [ call print{{words}}; ];"),
     ] {
         assert_eq!(problems(&src), [], "{src}");
     }
@@ -1833,23 +1835,23 @@ fn arguments_go_by_name_by_shorthand_or_to_the_only_parameter() {
 #[test]
 fn arguments_that_dont_fit() {
     assert_eq!(
-        problems(&in_program("call writeln{1};")),
+        problems(&in_program("call print{1};")),
         [problem(
             "`line` takes `Text`, but this argument is `Integer`",
             "1"
         )]
     );
     assert_eq!(
-        problems(&in_program(r#"call writeln{text: "x"};"#)),
+        problems(&in_program(r#"call print{text: "x"};"#)),
         [
-            problem("`writeln` needs an argument for `line`", "writeln"),
-            problem("`writeln` has no parameter named `text`", r#"text: "x""#),
+            problem("`print` needs an argument for `line`", "print"),
+            problem("`print` has no parameter named `text`", r#"text: "x""#),
         ]
     );
     assert_eq!(
-        problems(&in_program(r#"call writeln{"a", "b"};"#)),
+        problems(&in_program(r#"call print{"a", "b"};"#)),
         [
-            problem("`writeln` needs an argument for `line`", "writeln"),
+            problem("`print` needs an argument for `line`", "print"),
             problem(
                 "say which parameter this argument is for, as in `name: value`",
                 r#""a""#
@@ -1861,7 +1863,7 @@ fn arguments_that_dont_fit() {
         ]
     );
     assert_eq!(
-        problems(&in_program(r#"call writeln{line: "a", line: "b"};"#)),
+        problems(&in_program(r#"call print{line: "a", line: "b"};"#)),
         [
             problem("`line` is given more than once", r#"line: "a""#),
             problem("`line` is given more than once", r#"line: "b""#),
@@ -1876,10 +1878,10 @@ fn modes_must_agree() {
         [problem("`x` must be passed as `out`", r#"x: "a""#)]
     );
     assert_eq!(
-        problems(&in_program(r#"call writeln{out "a"};"#)),
+        problems(&in_program(r#"call print{out "a"};"#)),
         [
             problem(
-                "`writeln` doesn't change `line`, so pass it without `out`",
+                "`print` doesn't change `line`, so pass it without `out`",
                 r#"out "a""#
             ),
             problem("only a variable can be passed as `out`", r#"out "a""#),
@@ -1951,12 +1953,12 @@ fn syntax_errors_come_back_with_the_checkers_problems() {
 #[test]
 fn calls_resolve_to_the_operator_they_call() {
     let checked = check(HELLO);
-    let call = position(HELLO, "call writeln", "call ".len());
+    let call = position(HELLO, "call write_line", "call ".len());
     assert_eq!(
         checked.resolution(call),
         Some(Declaration {
             source: Source::Prelude,
-            position: position(PRELUDE, "procedure writeln", "procedure ".len()),
+            position: position(PRELUDE, "procedure write_line", "procedure ".len()),
         })
     );
 
@@ -2014,8 +2016,7 @@ fn calls_that_dont_resolve_have_no_resolution() {
 fn names_that_look_alike_are_alike() {
     // The parameter is written with `é` as one character, the argument with `e` and a combining
     // accent; both are the same name.
-    let src =
-        format!("{PROGRAM}procedure say{{caf\u{e9}: Text}} [ call writeln{{cafe\u{301}}}; ];");
+    let src = format!("{PROGRAM}procedure say{{caf\u{e9}: Text}} [ call print{{cafe\u{301}}}; ];");
     assert_eq!(problems(&src), []);
 }
 
@@ -2047,7 +2048,7 @@ fn out_parameters_must_be_given_a_value() {
 #[test]
 fn out_parameters_have_no_value_until_given_one() {
     let read_first = format!(
-        "{PROGRAM}procedure give{{out y: Text}} [ call writeln{{y}}; call set{{out x: y}}; ];"
+        "{PROGRAM}procedure give{{out y: Text}} [ call print{{y}}; call set{{out x: y}}; ];"
     );
     assert_eq!(
         problems_with_builtins(&read_first),
@@ -2055,7 +2056,7 @@ fn out_parameters_have_no_value_until_given_one() {
     );
 
     let read_after = format!(
-        "{PROGRAM}procedure give{{out y: Text}} [ call set{{out x: y}}; call writeln{{y}}; ];"
+        "{PROGRAM}procedure give{{out y: Text}} [ call set{{out x: y}}; call print{{y}}; ];"
     );
     assert_eq!(problems_with_builtins(&read_after), []);
 
@@ -2114,13 +2115,11 @@ fn assignment_uses_variables_in_scope() {
 
 #[test]
 fn assigning_an_out_parameter_gives_it_a_value() {
-    let src =
-        format!(r#"{PROGRAM}procedure give{{out y: Text}} [ y := "x"; call writeln{{y}}; ];"#);
+    let src = format!(r#"{PROGRAM}procedure give{{out y: Text}} [ y := "x"; call print{{y}}; ];"#);
     assert_eq!(problems(&src), []);
 
     // Not before the assignment, and not in the value it assigns.
-    let src =
-        format!(r#"{PROGRAM}procedure give{{out y: Text}} [ call writeln{{y}}; y := "x"; ];"#);
+    let src = format!(r#"{PROGRAM}procedure give{{out y: Text}} [ call print{{y}}; y := "x"; ];"#);
     assert_eq!(problems(&src), [problem("`y` has no value yet here", "y")]);
     let src = format!("{PROGRAM}procedure give{{out y: Text}} [ y := y; ];");
     assert_eq!(problems(&src), [problem("`y` has no value yet here", "y")]);
@@ -2130,7 +2129,7 @@ fn assigning_an_out_parameter_gives_it_a_value() {
 fn each_argument_of_a_resolved_call_knows_its_parameter() {
     let src = format!(
         "{PROGRAM}procedure two{{a: Text, b: Text}} [ ];\n\
-         procedure p{{a: Text}} [ call two{{a, b: \"x\"}}; call writeln{{\"y\"}}; ];"
+         procedure p{{a: Text}} [ call two{{a, b: \"x\"}}; call print{{\"y\"}}; ];"
     );
     let checked = check(&src);
     assert_eq!(checked.diagnostics, []);
@@ -2158,11 +2157,11 @@ fn each_argument_of_a_resolved_call_knows_its_parameter() {
 #[test]
 fn a_local_variable_is_in_scope_after_its_declaration() {
     assert_eq!(
-        problems(&in_program(r#"var a: Text := "x"; call writeln{a};"#)),
+        problems(&in_program(r#"var a: Text := "x"; call print{a};"#)),
         []
     );
     assert_eq!(
-        problems(&in_program(r#"call writeln{a}; var a: Text := "x";"#)),
+        problems(&in_program(r#"call print{a}; var a: Text := "x";"#)),
         [problem("there is no `a` here", "a")]
     );
     assert_eq!(
@@ -2209,7 +2208,7 @@ fn a_local_variable_has_its_declared_type_or_that_of_its_value() {
     );
 
     // A copy of a copy has the type of the original.
-    let src = in_program(r#"var a := "x"; var b := a; var c := b; call writeln{c};"#);
+    let src = in_program(r#"var a := "x"; var b := a; var c := b; call print{c};"#);
     let checked = check(&src);
     assert_eq!(checked.diagnostics, []);
     assert_eq!(
@@ -2227,7 +2226,7 @@ fn a_local_variable_has_its_declared_type_or_that_of_its_value() {
 
     // An inferred type is held to like a declared one.
     assert_eq!(
-        problems(&in_program("var a := 1; call writeln{a};")),
+        problems(&in_program("var a := 1; call print{a};")),
         [problem(
             "`line` takes `Text`, but this argument is `Integer`",
             "a"
@@ -2238,17 +2237,17 @@ fn a_local_variable_has_its_declared_type_or_that_of_its_value() {
 #[test]
 fn a_local_variable_has_no_value_until_given_one() {
     assert_eq!(
-        problems(&in_program("var a: Text; call writeln{a};")),
+        problems(&in_program("var a: Text; call print{a};")),
         [problem("`a` has no value yet here", "a")]
     );
     assert_eq!(
         problems_with_builtins(&in_program(
-            "var a: Text; call set{out x: a}; call writeln{a};"
+            "var a: Text; call set{out x: a}; call print{a};"
         )),
         []
     );
     assert_eq!(
-        problems(&in_program(r#"var a: Text; a := "x"; call writeln{a};"#)),
+        problems(&in_program(r#"var a: Text; a := "x"; call print{a};"#)),
         []
     );
 
@@ -2266,7 +2265,7 @@ fn values_are_moved_when_nothing_needs_them_afterwards() {
         r#"{PROGRAM}procedure p{{line: Text, var v: Text, out t: Text}} [
     var a: Text := line;
     var b := a;
-    call writeln{{a}};
+    call print{{a}};
     var c := b;
     t := c;
     var d := t;
@@ -2298,7 +2297,7 @@ fn values_are_moved_when_nothing_needs_them_afterwards() {
 
 #[test]
 fn a_local_constant_has_its_values_type_and_is_declared_once() {
-    let src = in_program(r#"const a = "x"; const b = a; call writeln{b};"#);
+    let src = in_program(r#"const a = "x"; const b = a; call print{b};"#);
     let checked = check(&src);
     assert_eq!(checked.diagnostics, []);
     assert_eq!(
@@ -2307,7 +2306,7 @@ fn a_local_constant_has_its_values_type_and_is_declared_once() {
     );
 
     assert_eq!(
-        problems(&in_program(r#"call writeln{a}; const a = "x";"#)),
+        problems(&in_program(r#"call print{a}; const a = "x";"#)),
         [problem("there is no `a` here", "a")]
     );
     assert_eq!(
@@ -2338,7 +2337,7 @@ fn a_local_constant_never_changes() {
     );
 
     // It belongs to the routine, so its value can be moved where nothing needs it afterwards.
-    let src = in_program(r#"const a = "x"; var b := a; call writeln{b};"#);
+    let src = in_program(r#"const a = "x"; var b := a; call print{b};"#);
     let checked = check(&src);
     assert_eq!(checked.diagnostics, []);
     assert!(checked.moves(position(&src, ":= a", ":= ".len())));
@@ -2661,18 +2660,16 @@ fn an_if_expression_needs_a_boolean_condition_and_branches_of_one_type() {
 
 #[test]
 fn a_branch_is_moved_from_when_nothing_needs_it_afterwards() {
-    let src = in_program(
-        r#"var a := "x"; var b := "y"; var c := if true then a else b; call writeln{c};"#,
-    );
+    let src =
+        in_program(r#"var a := "x"; var b := "y"; var c := if true then a else b; call print{c};"#);
     let checked = check(&src);
     assert_eq!(checked.diagnostics, []);
     assert!(checked.moves(position(&src, "then a", "then ".len())));
     assert!(checked.moves(position(&src, "else b", "else ".len())));
 
     // Here `a` is read again afterwards, so its branch can't move it.
-    let src = in_program(
-        r#"var a := "x"; var b := "y"; var c := if true then a else b; call writeln{a};"#,
-    );
+    let src =
+        in_program(r#"var a := "x"; var b := "y"; var c := if true then a else b; call print{a};"#);
     let checked = check(&src);
     assert!(!checked.moves(position(&src, "then a", "then ".len())));
     assert!(checked.moves(position(&src, "else b", "else ".len())));
@@ -2698,7 +2695,7 @@ fn an_if_statement_needs_boolean_conditions() {
 
 #[test]
 fn a_local_in_a_branch_is_in_scope_only_there() {
-    let src = in_program(r#"if true then [ var a := "x"; call writeln{a}; ]; call writeln{a};"#);
+    let src = in_program(r#"if true then [ var a := "x"; call print{a}; ]; call print{a};"#);
     let checked = check(&src);
     assert_eq!(found(checked, &src), [problem("there is no `a` here", "a")]);
 
@@ -2719,7 +2716,7 @@ fn a_local_in_a_branch_is_in_scope_only_there() {
     // A local declared before the `if` is in scope in its branches, however deep.
     assert_eq!(
         problems(&in_program(
-            r#"var a := "x"; if true then [ if false then [ call writeln{a}; ]; ];"#
+            r#"var a := "x"; if true then [ if false then [ call print{a}; ]; ];"#
         )),
         []
     );
@@ -2729,13 +2726,13 @@ fn a_local_in_a_branch_is_in_scope_only_there() {
 fn a_variable_has_a_value_after_an_if_only_if_every_branch_gives_it_one() {
     assert_eq!(
         problems(&in_program(
-            r#"var a: Text; if true then [ a := "x"; ] else [ a := "y"; ]; call writeln{a};"#
+            r#"var a: Text; if true then [ a := "x"; ] else [ a := "y"; ]; call print{a};"#
         )),
         []
     );
     for partly in [
-        r#"var a: Text; if true then [ a := "x"; ]; call writeln{a};"#,
-        r#"var a: Text; if true then [ a := "x"; ] else if false then [ a := "y"; ]; call writeln{a};"#,
+        r#"var a: Text; if true then [ a := "x"; ]; call print{a};"#,
+        r#"var a: Text; if true then [ a := "x"; ] else if false then [ a := "y"; ]; call print{a};"#,
     ] {
         let src = in_program(partly);
         let problems = found(check(&src), &src);
@@ -2763,14 +2760,13 @@ fn a_variable_has_a_value_after_an_if_only_if_every_branch_gives_it_one() {
 #[test]
 fn a_value_is_moved_only_where_no_path_needs_it_afterwards() {
     // `a` is read in a branch after the copy, so the copy can't move it.
-    let src = in_program(r#"var a := "x"; var b := a; if true then [ call writeln{a}; ];"#);
+    let src = in_program(r#"var a := "x"; var b := a; if true then [ call print{a}; ];"#);
     let checked = check(&src);
     assert_eq!(checked.diagnostics, []);
     assert!(!checked.moves(position(&src, "b := a", "b := ".len())));
 
     // The other branch's read isn't after the copy, so here it can.
-    let src =
-        in_program(r#"var a := "x"; if true then [ var b := a; ] else [ call writeln{a}; ];"#);
+    let src = in_program(r#"var a := "x"; if true then [ var b := a; ] else [ call print{a}; ];"#);
     let checked = check(&src);
     assert_eq!(checked.diagnostics, []);
     assert!(checked.moves(position(&src, "b := a", "b := ".len())));
@@ -2799,26 +2795,26 @@ fn what_has_a_value_after_a_loop() {
     };
 
     // A `while` loop's body may not run at all.
-    lacks(r#"var a: Text; while true loop [ a := "x"; ]; call writeln{a};"#);
+    lacks(r#"var a: Text; while true loop [ a := "x"; ]; call print{a};"#);
 
     // A `loop ... while` loop's body always runs once, unless something skips the rest of it.
     assert_eq!(
         problems(&in_program(
-            r#"var a: Text; loop [ a := "x"; ] while false; call writeln{a};"#
+            r#"var a: Text; loop [ a := "x"; ] while false; call print{a};"#
         )),
         []
     );
     lacks(
-        r#"var a: Text; loop [ if true then [ break; ]; a := "x"; ] while false; call writeln{a};"#,
+        r#"var a: Text; loop [ if true then [ break; ]; a := "x"; ] while false; call print{a};"#,
     );
     lacks(
-        r#"var a: Text; loop [ if true then [ continue; ]; a := "x"; ] while false; call writeln{a};"#,
+        r#"var a: Text; loop [ if true then [ continue; ]; a := "x"; ] while false; call print{a};"#,
     );
 }
 
 #[test]
 fn a_loops_body_is_fresh_each_pass() {
-    let src = in_program(r#"while true loop [ var x: Text; call writeln{x}; x := "a"; ];"#);
+    let src = in_program(r#"while true loop [ var x: Text; call print{x}; x := "a"; ];"#);
     assert_eq!(
         found(check(&src), &src),
         [problem("`x` has no value yet here", "x")]
@@ -2834,7 +2830,7 @@ fn a_loops_body_is_fresh_each_pass() {
 
 #[test]
 fn a_value_the_next_pass_needs_isnt_moved() {
-    let src = in_program(r#"var a := "x"; while true loop [ var b := a; call writeln{b}; ];"#);
+    let src = in_program(r#"var a := "x"; while true loop [ var b := a; call print{b}; ];"#);
     let checked = check(&src);
     assert_eq!(checked.diagnostics, []);
     assert!(!checked.moves(position(&src, "b := a", "b := ".len())));
@@ -2851,14 +2847,14 @@ fn a_named_break_leaves_the_loop_it_names() {
     // A plain `break` leaves only the inner loop, so the assignment after it still runs.
     assert_eq!(
         problems(&in_program(
-            r#"var a: Text; loop as outer [ loop [ break; ] while true; a := "x"; ] while false; call writeln{a};"#
+            r#"var a: Text; loop as outer [ loop [ break; ] while true; a := "x"; ] while false; call print{a};"#
         )),
         []
     );
 
     // `break outer` leaves both, skipping the assignment.
     let src = in_program(
-        r#"var a: Text; loop as outer [ loop [ break outer; ] while true; a := "x"; ] while false; call writeln{a};"#,
+        r#"var a: Text; loop as outer [ loop [ break outer; ] while true; a := "x"; ] while false; call print{a};"#,
     );
     assert_eq!(
         found(check(&src), &src),
