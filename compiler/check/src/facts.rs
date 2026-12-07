@@ -253,12 +253,13 @@ pub(crate) struct Facts {
     pub attribute_spans: Relation,
     /// `{expression, operand, operator}`: the operations of the relational chain, the
     /// expression each applies to, and its operator as written: `"group"`, `"ungroup"`,
-    /// `"tclose"`, `"where"`, `"project"`, `"remove"`, `"rename"`, `"extend"`, or `"replace"`.
+    /// `"wrap"`, `"unwrap"`, `"tclose"`, `"where"`, `"project"`, `"remove"`, `"rename"`,
+    /// `"extend"`, or `"replace"`.
     pub chained: Relation,
     /// `{expression, attribute, becomes}`: the attributes of its operand that each operation of
     /// the relational chain names, and the name each has in the result: its own, unless `as`
-    /// gives it another. `ungroup` names one, the attribute it spreads out. `extend` names none,
-    /// since the attributes it names are new ones.
+    /// gives it another. `ungroup` and `unwrap` name one, the attribute they spread out.
+    /// `extend` names none, since the attributes it names are new ones.
     pub listed: Relation,
     /// `{expression, attribute, start, end}`: where each operation names each attribute.
     pub listed_spans: Relation,
@@ -313,10 +314,10 @@ pub(crate) struct Facts {
     pub nary_operands: Relation,
     /// `{expression, start, end}`: where each one's operator is written.
     pub nary_spans: Relation,
-    /// `{expression, name}`: the `group` expressions, and the name of the relation-valued
-    /// attribute each gathers its attributes into.
+    /// `{expression, name}`: the `group` and `wrap` expressions, and the name of the
+    /// relation-valued or tuple-valued attribute each gathers its attributes into.
     pub groupings: Relation,
-    /// `{expression, start, end}`: where each `group` writes that name.
+    /// `{expression, start, end}`: where each `group` and `wrap` writes that name.
     pub grouping_spans: Relation,
 }
 
@@ -1279,6 +1280,17 @@ impl Rows {
         }
     }
 
+    /// The `group` or `wrap` numbered `id`, which gathers the attributes `attributes` of its
+    /// operand into one, `name`.
+    fn grouping(&mut self, id: i64, attributes: &[Name], name: &Name) {
+        for attribute in attributes {
+            self.listed(id, attribute, attribute);
+        }
+        self.groupings.push(vec![id.into(), text(name)]);
+        let [start, end] = span(&name.span);
+        self.grouping_spans.push(vec![id.into(), start, end]);
+    }
+
     /// The call statement or call expression `call` in the routine `caller`, evaluated by
     /// `statement`, with its arguments. Returns its number.
     fn call(&mut self, caller: i64, statement: i64, call: &Call) -> i64 {
@@ -1390,17 +1402,27 @@ impl Rows {
                 ..
             } => {
                 self.chained(id, routine, statement, operand, "group");
-                for attribute in attributes {
-                    self.listed(id, attribute, attribute);
-                }
-                self.groupings.push(vec![id.into(), text(name)]);
-                let [start, end] = span(&name.span);
-                self.grouping_spans.push(vec![id.into(), start, end]);
+                self.grouping(id, attributes, name);
+            }
+            Expression::Wrap {
+                operand,
+                attributes,
+                name,
+                ..
+            } => {
+                self.chained(id, routine, statement, operand, "wrap");
+                self.grouping(id, attributes, name);
             }
             Expression::Ungroup {
                 operand, attribute, ..
             } => {
                 self.chained(id, routine, statement, operand, "ungroup");
+                self.listed(id, attribute, attribute);
+            }
+            Expression::Unwrap {
+                operand, attribute, ..
+            } => {
+                self.chained(id, routine, statement, operand, "unwrap");
                 self.listed(id, attribute, attribute);
             }
             Expression::Tclose { operand, .. } => {

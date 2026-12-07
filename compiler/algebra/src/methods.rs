@@ -132,6 +132,18 @@ impl Relation {
         crate::ops::ungroup(self, name)
     }
 
+    /// WRAP: see [`crate::wrap`].
+    #[inline]
+    pub fn wrap<S: AsRef<str>>(&self, names: &[S], name: &str) -> Result<Relation, Error> {
+        crate::ops::wrap(self, names, name)
+    }
+
+    /// UNWRAP: see [`crate::unwrap`].
+    #[inline]
+    pub fn unwrap(&self, name: &str) -> Result<Relation, Error> {
+        crate::ops::unwrap(self, name)
+    }
+
     /// ◄TCLOSE►: see [`crate::tclose`].
     #[inline]
     pub fn tclose(&self) -> Result<Relation, Error> {

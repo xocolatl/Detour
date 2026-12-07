@@ -693,6 +693,92 @@ fn group_and_ungroup_regroup_relations() {
 }
 
 #[test]
+fn wrap_and_unwrap_rewrap_relations() {
+    let src = in_program(
+        r#"const pets = Relation{ {name: "Rex", legs: 4, owner: "Ann"} };
+           const wrapped = pets wrap {name, owner} as who;
+           const flat = wrapped unwrap who;
+           const named = pets wrap {name} as name;"#,
+    );
+    let checked = check(&src);
+    assert_eq!(found(check(&src), &src), []);
+    for (local, ty) in [
+        (
+            "wrapped =",
+            "Relation {legs: Integer, who: Tuple {name: Text, owner: Text}}",
+        ),
+        (
+            "flat =",
+            "Relation {legs: Integer, name: Text, owner: Text}",
+        ),
+        // The new attribute can take the name of one it wraps.
+        (
+            "named =",
+            "Relation {legs: Integer, name: Tuple {name: Text}, owner: Text}",
+        ),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    // What each one takes.
+    let pets = r#"const pets = Relation{ {name: "Rex", legs: 4} };"#;
+    let in_pets = |line: &str| in_program(&format!("{pets} {line}"));
+    assert_eq!(
+        problems(&in_program("const r = 1 wrap {a} as b;")),
+        [problem(
+            "`wrap` takes a relation, but this is `Integer`",
+            "1"
+        )]
+    );
+    assert_eq!(
+        problems(&in_pets("const r = pets wrap {nose} as w;")),
+        [problem("there is no `nose` to wrap", "nose")]
+    );
+    assert_eq!(
+        problems(&in_pets("const r = pets wrap {name} as legs;")),
+        [problem(
+            "the result already has an attribute `legs`",
+            "legs"
+        )]
+    );
+    assert_eq!(
+        problems(&in_pets("const r = pets unwrap name;")),
+        [problem(
+            "`name` is `Text`, not a tuple with attributes",
+            "name"
+        )]
+    );
+    assert_eq!(
+        problems(&in_program("const r = Relation{ {t: {}} } unwrap t;")),
+        [problem(
+            "`t` is `Tuple {}`, not a tuple with attributes",
+            "t"
+        )]
+    );
+    assert_eq!(
+        problems(&in_program(
+            "const r = Relation{{a: 1, b: {a: 2}}} unwrap b;"
+        )),
+        [problem(
+            "unwrapping `b` would give two attributes named `a`",
+            "b"
+        )]
+    );
+    // `ungroup` takes relations, and `unwrap` tuples.
+    assert_eq!(
+        problems(&in_pets("const r = pets wrap {name} as w ungroup w;")),
+        [problem(
+            "`w` is `Tuple {name: Text}`, not a relation with attributes",
+            "w"
+        )]
+    );
+}
+
+#[test]
 fn project_remove_and_rename_keep_attributes() {
     let src = in_program(
         r#"const owned = Relation{ {name: "Ann", pet: "cat", legs: 4} };

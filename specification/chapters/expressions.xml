@@ -13,7 +13,7 @@
     <production name="conjunction"><nt>negation</nt> ( <t>and</t> <nt>negation</nt> )*</production>
     <production name="negation"><t>not</t> <nt>negation</nt> | <nt>comparison</nt></production>
     <production name="comparison"><nt>relational</nt> ( <nt>comparison-operator</nt> <nt>relational</nt> )?</production>
-    <production name="relational"><nt>concatenation</nt> ( <nt>projection</nt> | <nt>removal</nt> | <nt>renaming</nt> | <nt>extension</nt> | <nt>replacement</nt> | <nt>combination</nt> | <nt>restriction</nt> | <nt>selection</nt> | <nt>grouping</nt> | <nt>ungrouping</nt> | <nt>closure</nt> )*</production>
+    <production name="relational"><nt>concatenation</nt> ( <nt>projection</nt> | <nt>removal</nt> | <nt>renaming</nt> | <nt>extension</nt> | <nt>replacement</nt> | <nt>combination</nt> | <nt>restriction</nt> | <nt>selection</nt> | <nt>grouping</nt> | <nt>ungrouping</nt> | <nt>wrapping</nt> | <nt>unwrapping</nt> | <nt>closure</nt> )*</production>
     <production name="comparison-operator"><t>=</t> | <t>&lt;></t> | <t>&lt;</t> | <t>&lt;=</t> | <t>></t> | <t>>=</t></production>
     <production name="concatenation"><nt>sum</nt> ( <t>||</t> <nt>sum</nt> )*</production>
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
@@ -419,9 +419,10 @@ Relation{t} &lt;= Relation{ {a: 1, b: 2}, {a: 3, b: 4} }  -- true
     <code>intersect</code>, and <code>compose</code>, which combine it with the relation after
     them (see <ref to="joins"/>); <code>matching</code>, <code>not matching</code>,
     <code>minus</code>, and <code>i_minus</code>, which keep its tuples by how they match the
-    relation after them (see <ref to="restrictions"/>); and <code>group</code> and
-    <code>ungroup</code> (see <ref to="grouping"/>). Each takes relations, and the attributes it names must be its
-    operand's, each named once.</p>
+    relation after them (see <ref to="restrictions"/>); <code>group</code> and
+    <code>ungroup</code> (see <ref to="grouping"/>); and <code>wrap</code> and
+    <code>unwrap</code> (see <ref to="wrapping"/>). Each takes relations, and the attributes it
+    names must be its operand's, each named once.</p>
 
     <p><var>r</var> <code>project {</code><var>a</var>, <var>b</var> <code>as</code>
     <var>c</var><code>}</code> keeps only the attributes named, here <var>a</var> and
@@ -457,8 +458,9 @@ Relation {name: Text} {} project {}                -- false
     </example>
 
     <p><code>project</code>, <code>remove</code>, <code>rename</code>, <code>extend</code>,
-    <code>replace</code>, and <code>group</code> are keywords only where <code>{</code> follows
-    them, and <code>ungroup</code> only where a name does. For <code>join</code> and the others
+    <code>replace</code>, <code>group</code>, and <code>wrap</code> are keywords only where
+    <code>{</code> follows them, and <code>ungroup</code> and <code>unwrap</code> only where a
+    name does. For <code>join</code> and the others
     that combine relations, see <ref to="joins"/>.</p>
   </section>
 
@@ -757,6 +759,39 @@ count{owned group {pet} as pets}                   -- 2, Ann's pets, and Bo's
 count{owned group {pet} as pets ungroup pets}      -- 3, as owned
 count{owned group {name, pet} as everything}       -- 1
 count{owned group {name} as name}                  -- 2, the cat's owners, and the dog's
+    </example>
+  </section>
+
+  <section id="wrapping">
+    <title>Wrapping and unwrapping</title>
+
+    <grammar>
+      <production name="wrapping"><t>wrap</t> <t>{</t> <nt>name</nt> ( <t>,</t> <nt>name</nt> )* <t>,</t>? <t>}</t> <t>as</t> <nt>name</nt></production>
+      <production name="unwrapping"><t>unwrap</t> <nt>name</nt></production>
+    </grammar>
+
+    <p><code>wrap</code> and <code>unwrap</code> make relations whose attributes' values are
+    tuples, and spread them out again (see <ref to="tuple-types"/>), as <code>group</code> and
+    <code>ungroup</code> do with relations (see <ref to="grouping"/>).</p>
+
+    <p><var>r</var> <code>wrap {</code><var>a</var>, <var>b</var><code>} as</code>
+    <var>n</var> gathers the attributes <var>a</var> and <var>b</var> into one, <var>n</var>.
+    Its result has a tuple for each tuple of <var>r</var>, with its other attributes, and whose
+    <var>n</var> is the tuple of its values for <var>a</var> and <var>b</var>. The attributes
+    gathered must be <var>r</var>'s, each named once, and <var>n</var> can't be one of the
+    attributes it keeps, though it can be one it gathers.</p>
+
+    <p><var>r</var> <code>unwrap</code> <var>n</var> does the opposite. <var>n</var> must be an
+    attribute of <var>r</var> whose values are tuples with attributes, none of which is one of
+    <var>r</var>'s other attributes. Each tuple of <var>r</var> gives one tuple, with the
+    attributes of its <var>n</var> in place of <var>n</var>. Unwrapping what <code>wrap</code>
+    gathered gives back the relation that was wrapped.</p>
+
+    <example kind="expressions" given='const pets = Relation{ {name: "Rex", legs: 4, owner: "Ann"}, {name: "Tweety", legs: 2, owner: "Ann"} };'>
+count{pets wrap {name, owner} as who}                          -- 2
+count{pets wrap {name, owner} as who where who = {name: "Rex", owner: "Ann"}}   -- 1
+pets wrap {name, owner} as who unwrap who = pets               -- true
+count{pets wrap {legs} as legs}                                -- 2
     </example>
   </section>
 

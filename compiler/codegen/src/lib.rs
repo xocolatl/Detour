@@ -1307,6 +1307,8 @@ impl<'c> Generator<'c> {
             Expression::Tuple(tuple) => return self.tuple_literal(scope, tuple),
             Expression::Group { .. }
             | Expression::Ungroup { .. }
+            | Expression::Wrap { .. }
+            | Expression::Unwrap { .. }
             | Expression::Tclose { .. }
             | Expression::Where { .. }
             | Expression::Project { .. }
@@ -1404,6 +1406,8 @@ impl<'c> Generator<'c> {
             Expression::Tuple(tuple) => Ok(format!("&{}", self.tuple_literal(scope, tuple)?)),
             Expression::Group { .. }
             | Expression::Ungroup { .. }
+            | Expression::Wrap { .. }
+            | Expression::Unwrap { .. }
             | Expression::Tclose { .. }
             | Expression::Where { .. }
             | Expression::Project { .. }
@@ -1417,6 +1421,8 @@ impl<'c> Generator<'c> {
             }
             Expression::Group { .. }
             | Expression::Ungroup { .. }
+            | Expression::Wrap { .. }
+            | Expression::Unwrap { .. }
             | Expression::Tclose { .. }
             | Expression::Where { .. }
             | Expression::Project { .. }
@@ -1473,6 +1479,8 @@ impl<'c> Generator<'c> {
     fn chained(&self, scope: &Scope, operation: &Expression) -> Result<String, InternalError> {
         let (Expression::Group { operand, .. }
         | Expression::Ungroup { operand, .. }
+        | Expression::Wrap { operand, .. }
+        | Expression::Unwrap { operand, .. }
         | Expression::Tclose { operand, .. }
         | Expression::Where { operand, .. }
         | Expression::Project { operand, .. }
@@ -1541,6 +1549,16 @@ impl<'c> Generator<'c> {
                 "::detour_runtime::ungroup({relation}, {:?})",
                 attribute.text
             ),
+            Expression::Wrap {
+                attributes, name, ..
+            } => format!(
+                "::detour_runtime::wrap({relation}, &[{}], {:?})",
+                names(attributes),
+                name.text
+            ),
+            Expression::Unwrap { attribute, .. } => {
+                format!("::detour_runtime::unwrap({relation}, {:?})", attribute.text)
+            }
             Expression::Tclose { .. } => format!("::detour_runtime::tclose({relation})"),
             Expression::Where { condition, .. } => {
                 self.restricted(scope, &relation, &operand_type, condition)?
@@ -3689,6 +3707,16 @@ mod program {
         );
         contains(&rust, "(&p == &::detour_runtime::tuple(");
         contains(&rust, "fn take(t: &::detour_runtime::TupleValue)");
+
+        // `wrap` and `unwrap` are the runtime's.
+        let rust = generated(
+            "program {} [ const r = Relation{ {a: 1, b: 2} } wrap {a, b} as t unwrap t; ];",
+        );
+        contains(
+            &rust,
+            "::detour_runtime::unwrap(&::detour_runtime::wrap(&::detour_runtime::relation(",
+        );
+        contains(&rust, "&[\"a\", \"b\"], \"t\"), \"t\")");
 
         // A relation literal's tuple that isn't a literal gives the relation its values.
         let rust = generated("program {} [ const p = {a: 1}; const r = Relation{p, {a: 2}}; ];");

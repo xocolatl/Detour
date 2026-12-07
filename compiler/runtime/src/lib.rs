@@ -262,6 +262,25 @@ pub fn ungroup(relation: &Relation, name: &str) -> Relation {
         .expect("an ungrouping that the checker accepted")
 }
 
+/// `relation wrap {names} as name`: `relation` with its attributes `names` gathered into one,
+/// `name`, whose values are tuples.
+pub fn wrap(relation: &Relation, names: &[&str], name: &str) -> Relation {
+    // The checker makes sure `relation` has every attribute in `names`, and keeps none called
+    // `name`, which is all the engine requires.
+    relation
+        .wrap(names, name)
+        .expect("a wrapping that the checker accepted")
+}
+
+/// `relation unwrap name`: `relation` with its tuple-valued attribute `name` spread out.
+pub fn unwrap(relation: &Relation, name: &str) -> Relation {
+    // The checker makes sure `name` is an attribute of `relation` whose values are tuples, none
+    // of whose attributes `relation` keeps, which is all the engine requires.
+    relation
+        .unwrap(name)
+        .expect("an unwrapping that the checker accepted")
+}
+
 /// `image relation`: the tuples of `relation` that agree with the tuple in scope, whose values
 /// of the attributes they share are `tuple`, without those attributes.
 pub fn image(relation: &Relation, tuple: &[(&str, Value)]) -> Relation {

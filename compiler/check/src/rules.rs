@@ -2139,65 +2139,84 @@ fn relational_chain(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Re
         )
     });
 
-    // `ungroup`'s attribute must hold relations with attributes, and none that it keeps.
+    // `ungroup`'s attribute must hold relations with attributes, and `unwrap`'s tuples with
+    // attributes, and none that it keeps.
     /*
-        const ungroupings: Relation {expression: Integer} =
-            f.chained where operator = "ungroup" project {expression};
+        const spreading: Relation {
+            operator: Text, type: Text, attribute: Text, attribute_type: Text,
+        } = chain.spreading{};
 
-        const ungrouped: Relation {
-            expression: Integer, attribute: Text, attribute_type: Text, start: Integer,
-            end: Integer,
+        const spread: Relation {
+            expression: Integer, operator: Text, attribute: Text, attribute_type: Text,
+            start: Integer, end: Integer,
         } = f.listed_spans
-            matching ungroupings
+            join (f.chained where operator = "ungroup" or operator = "unwrap"
+                project {expression, operator})
             join (chain.attributes rename {type as attribute_type});
 
         const flat: Relation {
-            expression: Integer, attribute: Text, attribute_type: Text, start: Integer,
-            end: Integer,
-        } = ungrouped not matching (chain.headings project {type as attribute_type});
+            expression: Integer, operator: Text, attribute: Text, attribute_type: Text,
+            start: Integer, end: Integer,
+        } = spread not matching (spreading project {operator, type as attribute_type});
 
         const doubled: Relation {
-            expression: Integer, attribute: Text, inner: Text, start: Integer, end: Integer,
-        } = ungrouped
-            join (chain.headings project {type as attribute_type, attribute as inner})
+            expression: Integer, operator: Text, attribute: Text, inner: Text, start: Integer,
+            end: Integer,
+        } = spread
+            join (spreading project {operator, type as attribute_type, attribute as inner})
             where inner <> attribute
             matching (chain.attributes project {expression, attribute as inner})
-            project {expression, attribute, inner, start, end};
+            project {expression, operator, attribute, inner, start, end};
     */
-    let ungroupings = f
-        .chained
-        .and(&constant("operator", "ungroup"))?
-        .project(&["expression"])?;
-    let ungrouped = f
+    let spreading = chain.spreading()?;
+    let spread = f
         .listed_spans
-        .and(&ungroupings)?
+        .and(
+            &f.chained
+                .and(&constant("operator", "ungroup").or(&constant("operator", "unwrap"))?)?
+                .project(&["expression", "operator"])?,
+        )?
         .and(&chain.attributes.rename("type", "attribute_type")?)?;
-    let flat = ungrouped.and_not(
-        &chain
-            .headings
-            .project(&["type"])?
+    let flat = spread.and_not(
+        &spreading
+            .project(&["operator", "type"])?
             .rename("type", "attribute_type")?,
     )?;
+    let values = |row: &Row| match row.text("operator") {
+        "ungroup" => "relation",
+        _ => "tuple",
+    };
     report(found, &flat, |row| {
         format!(
-            "`{}` is `{}`, not a relation with attributes",
+            "`{}` is `{}`, not a {} with attributes",
             row.text("attribute"),
-            row.text("attribute_type")
+            row.text("attribute_type"),
+            values(row)
         )
     });
-    let doubled = ungrouped
+    let doubled = spread
         .and(
-            &chain
-                .headings
-                .project(&["type", "attribute"])?
+            &spreading
+                .project(&["operator", "type", "attribute"])?
                 .rename_all(&[("type", "attribute_type"), ("attribute", "inner")])?,
         )?
         .and_relconst(&Relconst::not_equal("inner", "attribute"))?
         .and(&named.rename("attribute", "inner")?)?
-        .project(&["expression", "attribute", "inner", "start", "end"])?;
+        .project(&[
+            "expression",
+            "operator",
+            "attribute",
+            "inner",
+            "start",
+            "end",
+        ])?;
     report(found, &doubled, |row| {
+        let doing = match row.text("operator") {
+            "ungroup" => "ungrouping",
+            _ => "unwrapping",
+        };
         format!(
-            "ungrouping `{}` would give two attributes named `{}`",
+            "{doing} `{}` would give two attributes named `{}`",
             row.text("attribute"),
             row.text("inner")
         )
@@ -3235,6 +3254,9 @@ fn relation_types_of_tuple_types(types: &Relation) -> Result<Relation, Error> {
 struct Chain {
     /// `{type, attribute, attribute_type}`: the [`headings_of_types`] of the types.
     headings: Relation,
+    /// `{type, attribute, attribute_type}`: the [`headings_of_tuple_types`] of the types of the
+    /// operands' attributes.
+    tuple_headings: Relation,
     /// `{type}`: the types that are relation types.
     relation_types: Relation,
     /// `{expression, operator, type}`: the operations whose operands are relations, with the
@@ -3267,6 +3289,9 @@ impl Chain {
                 relations
                 join headings
                 project {expression, attribute, attribute_type as type};
+
+            const tuple_headings: Relation {type: Text, attribute: Text, attribute_type: Text} =
+                headings_of_tuple_types{attributes project {type}};
         */
         let headings = headings_of_types(types)?;
         let relation_types =
@@ -3280,19 +3305,37 @@ impl Chain {
             .and(&headings)?
             .project(&["expression", "attribute", "attribute_type"])?
             .rename("attribute_type", "type")?;
+        let tuple_headings = headings_of_tuple_types(&attributes.project(&["type"])?)?;
         Ok(Chain {
             headings,
+            tuple_headings,
             relation_types,
             relations,
             attributes,
         })
     }
+
+    /// `{operator, type, attribute, attribute_type}`: the attributes that `ungroup` spreads out of
+    /// an attribute of each relation type, and `unwrap` of one of each tuple type.
+    fn spreading(&self) -> Result<Relation, Error> {
+        /*
+            const spreading: Relation {
+                operator: Text, type: Text, attribute: Text, attribute_type: Text,
+            } = union{
+                self.headings times Relation{ {operator: "ungroup"} },
+                self.tuple_headings times Relation{ {operator: "unwrap"} },
+            };
+        */
+        self.headings
+            .and(&constant("operator", "ungroup"))?
+            .or(&self.tuple_headings.and(&constant("operator", "unwrap"))?)
+    }
 }
 
-/// `{expression, type}`: the type of each `group` whose operand is a relation that has every
-/// attribute it gathers, and doesn't keep one named like the attribute it gathers them into. The
-/// result keeps the operand's other attributes, and has that one, whose type is the relation
-/// type of the attributes gathered.
+/// `{expression, type}`: the type of each `group` and `wrap` whose operand is a relation that has
+/// every attribute it gathers, and doesn't keep one named like the attribute it gathers them
+/// into. The result keeps the operand's other attributes, and has that one, whose type is the
+/// relation type of the attributes gathered for `group`, and their tuple type for `wrap`.
 fn grouping_types(f: &Facts, chain: &Chain) -> Result<Relation, Error> {
     /*
         const attributes: Relation {expression: Integer, attribute: Text, type: Text} =
@@ -3311,12 +3354,21 @@ fn grouping_types(f: &Facts, chain: &Chain) -> Result<Relation, Error> {
             not matching (kept join f.groupings where attribute = name)
             project {expression};
 
+        const gathered_types: Relation {expression: Integer, type: Text} = union{
+            types_of_headings{
+                attributes: gathered,
+                expressions: fit matching (f.chained where operator = "group"),
+            },
+            tuple_types_of_headings{
+                attributes: gathered,
+                expressions: fit matching (f.chained where operator = "wrap"),
+            },
+        };
+
         const grouping_types: Relation {expression: Integer, type: Text} = types_of_headings{
             attributes: union{
                 kept,
-                f.groupings
-                    join types_of_headings{attributes: gathered, expressions: fit}
-                    project {expression, name as attribute, type},
+                f.groupings join gathered_types project {expression, name as attribute, type},
             },
             expressions: fit,
         };
@@ -3342,28 +3394,43 @@ fn grouping_types(f: &Facts, chain: &Chain) -> Result<Relation, Error> {
                 .project(&["expression"])?,
         )?
         .project(&["expression"])?;
+    let operator = |operator: &str| -> Result<Relation, Error> {
+        fit.and(
+            &f.chained
+                .and(&constant("operator", operator))?
+                .project(&["expression"])?,
+        )
+    };
+    let gathered_types = types_of_headings(&gathered, &operator("group")?)?
+        .or(&tuple_types_of_headings(&gathered, &operator("wrap")?)?)?;
     let gathered_types = f
         .groupings
-        .and(&types_of_headings(&gathered, &fit)?)?
+        .and(&gathered_types)?
         .project(&["expression", "name", "type"])?
         .rename("name", "attribute")?;
     types_of_headings(&kept.or(&gathered_types)?, &fit)
 }
 
-/// `{expression, type}`: the type of each `ungroup` whose operand is a relation, whose attribute
-/// it ungroups is a relation with attributes, none of which the operand's other attributes are
-/// named like. The result has those other attributes, and the attributes of the relations
-/// ungrouped.
+/// `{expression, type}`: the type of each `ungroup` and `unwrap` whose operand is a relation,
+/// whose attribute it spreads out is a relation or a tuple, as it says, with attributes, none of
+/// which the operand's other attributes are named like. The result has those other attributes,
+/// and the attributes of the relations or tuples spread out.
 fn ungrouping_types(f: &Facts, chain: &Chain) -> Result<Relation, Error> {
     /*
+        const spreadings: Relation {expression: Integer, operator: Text} =
+            f.chained
+            where operator = "ungroup" or operator = "unwrap"
+            project {expression, operator};
+
         const attributes: Relation {expression: Integer, attribute: Text, type: Text} =
-            chain.attributes matching (f.chained where operator = "ungroup");
+            chain.attributes matching spreadings;
 
         const spread: Relation {expression: Integer, attribute: Text, type: Text} =
             attributes
             matching f.listed
             project {expression, type}
-            join chain.headings
+            join spreadings
+            join chain.spreading{}
             project {expression, attribute, attribute_type as type};
 
         const kept: Relation {expression: Integer, attribute: Text, type: Text} =
@@ -3377,15 +3444,18 @@ fn ungrouping_types(f: &Facts, chain: &Chain) -> Result<Relation, Error> {
             types_of_headings{attributes: union{kept, spread}, expressions: fit};
     */
     let listed = f.listed.project(&["expression", "attribute"])?;
-    let attributes = chain.attributes.and(
-        &f.chained
-            .and(&constant("operator", "ungroup"))?
-            .project(&["expression"])?,
-    )?;
+    let spreadings = f
+        .chained
+        .and(&constant("operator", "ungroup").or(&constant("operator", "unwrap"))?)?
+        .project(&["expression", "operator"])?;
+    let attributes = chain
+        .attributes
+        .and(&spreadings.project(&["expression"])?)?;
     let spread = attributes
         .and(&listed)?
         .project(&["expression", "type"])?
-        .and(&chain.headings)?
+        .and(&spreadings)?
+        .and(&chain.spreading()?)?
         .project(&["expression", "attribute", "attribute_type"])?
         .rename("attribute_type", "type")?;
     let kept = attributes.and_not(&listed)?;
@@ -4522,19 +4592,25 @@ fn attribute_types(f: &Facts, chain: &Chain, bound: &Relation) -> Result<Relatio
 /// This and [`types_of_headings`] are the steps of working out types that aren't relational: a
 /// type is its text, which the algebra can't take apart or build from its parts.
 fn headings_of_types(types: &Relation) -> Result<Relation, Error> {
-    taken_apart(types, false)
+    taken_apart(types, true, false)
 }
 
 /// `{type, attribute, attribute_type}`: the attributes of each relation type and tuple type among
 /// the `type`s of `types`, and of the relation types and tuple types those attributes have in
 /// turn.
 fn headings_of_types_and_tuples(types: &Relation) -> Result<Relation, Error> {
-    taken_apart(types, true)
+    taken_apart(types, true, true)
 }
 
-/// The attributes of the relation types among the `type`s of `types`, and of the tuple types too
-/// if `tuples`, and of those that their attributes have in turn.
-fn taken_apart(types: &Relation, tuples: bool) -> Result<Relation, Error> {
+/// `{type, attribute, attribute_type}`: the attributes of each tuple type among the `type`s of
+/// `types`, and of the tuple types those attributes have in turn.
+fn headings_of_tuple_types(types: &Relation) -> Result<Relation, Error> {
+    taken_apart(types, false, true)
+}
+
+/// The attributes of the relation types among the `type`s of `types` if `relations`, and of the
+/// tuple types if `tuples`, and of those that their attributes have in turn.
+fn taken_apart(types: &Relation, relations: bool, tuples: bool) -> Result<Relation, Error> {
     let mut pending: Vec<String> = types
         .tuples()
         .iter()
@@ -4557,7 +4633,7 @@ fn taken_apart(types: &Relation, tuples: bool) -> Result<Relation, Error> {
                 heading,
                 others: None,
                 ..
-            }) => heading,
+            }) if relations => heading,
             Some(TypeExpression::Tuple { heading, .. }) if tuples => heading,
             _ => continue,
         };

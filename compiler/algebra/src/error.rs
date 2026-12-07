@@ -34,6 +34,8 @@ pub enum Error {
     TCloseHeading,
     /// UNGROUP named an attribute whose values aren't relations.
     NotRelationValued(Name),
+    /// UNWRAP named an attribute whose values aren't tuples.
+    NotTupleValued(Name),
     /// No signature of a relconst's operator takes the types the relation gives its attributes.
     Signature {
         operator: &'static str,
@@ -89,6 +91,7 @@ impl fmt::Display for Error {
             Error::NotRelationValued(name) => {
                 write!(f, "attribute `{name}` doesn't hold relations")
             }
+            Error::NotTupleValued(name) => write!(f, "attribute `{name}` doesn't hold tuples"),
         }
     }
 }

@@ -460,6 +460,21 @@ pub enum Expression {
         attribute: Name,
         span: Span,
     },
+    /// `operand wrap {a, b} as name`: the relation `operand` with its attributes `attributes`
+    /// gathered into a tuple-valued attribute `name`.
+    Wrap {
+        operand: Box<Expression>,
+        attributes: Vec<Name>,
+        name: Name,
+        span: Span,
+    },
+    /// `operand unwrap name`: the relation `operand` with its tuple-valued attribute `attribute`
+    /// spread out into its tuples' attributes.
+    Unwrap {
+        operand: Box<Expression>,
+        attribute: Name,
+        span: Span,
+    },
     /// `image operand`: the image of the relation `operand` in the tuple in scope, where one is:
     /// its tuples that agree with that tuple on the attributes they share, without those
     /// attributes. `keyword` is where `image` is written.
@@ -863,6 +878,8 @@ impl Expression {
             | Expression::Relation { span, .. }
             | Expression::Group { span, .. }
             | Expression::Ungroup { span, .. }
+            | Expression::Wrap { span, .. }
+            | Expression::Unwrap { span, .. }
             | Expression::Tclose { span, .. }
             | Expression::Where { span, .. }
             | Expression::Image { span, .. }

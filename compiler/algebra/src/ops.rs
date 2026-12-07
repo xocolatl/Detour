@@ -12,7 +12,8 @@
 //!
 //! GROUP and UNGROUP aren't part of Algebra A, which *The Third Manifesto* defines them on top
 //! of. They are here so that relation-valued attributes can be built and flattened a relation at a
-//! time; see [`group`] and [`ungroup`]. Nor are EXTEND and REPLACE, which Algebra A does with
+//! time; see [`group`] and [`ungroup`]. So are WRAP and UNWRAP, for tuple-valued attributes; see
+//! [`wrap`] and [`unwrap`]. Nor are EXTEND and REPLACE, which Algebra A does with
 //! ◄AND► and relations that stand for operators. They are here for values computed by code the
 //! engine can't see into, as a compiled program's expressions are; see [`extend`] and
 //! [`replace`].
@@ -27,7 +28,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use crate::relation::fits;
-use crate::{Attribute, Error, Heading, Name, Relation, Tuple, Type, Value};
+use crate::{Attribute, Error, Heading, Name, Relation, Tuple, TupleValue, Type, Value};
 
 /// GROUP: the tuples of `r` gathered by the values of its attributes other than `names`, each
 /// group as one tuple whose attribute `name` holds the group's values of `names`, as a relation.
@@ -38,27 +39,14 @@ use crate::{Attribute, Error, Heading, Name, Relation, Tuple, Type, Value};
 /// tuples, and within a run, the values of `names` are already in order, so each group's relation
 /// is built without sorting.
 pub fn group<S: AsRef<str>>(r: &Relation, names: &[S], name: &str) -> Result<Relation, Error> {
-    let mut grouped = vec![false; r.degree()];
-    for attribute in names {
-        let attribute = attribute.as_ref();
-        let pos = r
-            .position(attribute)
-            .ok_or_else(|| Error::UnknownAttribute(attribute.into()))?;
-        if grouped[pos] {
-            return Err(Error::DuplicateAttribute(attribute.into()));
-        }
-        grouped[pos] = true;
-    }
+    let gathered = gathered(r, names, name)?;
     let kept: Vec<&str> = r
         .layout()
         .iter()
-        .zip(&grouped)
-        .filter(|(_, grouped)| !**grouped)
+        .zip(&gathered)
+        .filter(|(_, gathered)| !**gathered)
         .map(|(attribute, _)| &*attribute.name)
         .collect();
-    if kept.contains(&name) {
-        return Err(Error::DuplicateAttribute(name.into()));
-    }
 
     let r = r.with_prefix(&kept)?;
     let width = kept.len();
@@ -79,6 +67,97 @@ pub fn group<S: AsRef<str>>(r: &Relation, names: &[S], name: &str) -> Result<Rel
     // The runs are in order of their values of the kept attributes, which are distinct, so the
     // grouped tuples are in order too.
     Ok(Relation::from_sorted(layout.into(), body))
+}
+
+/// Which of `r`'s attributes, by their places in its layout, are the attributes `names` that
+/// GROUP or WRAP gathers into one, `name`, each named once, none of those it keeps named `name`.
+fn gathered<S: AsRef<str>>(r: &Relation, names: &[S], name: &str) -> Result<Vec<bool>, Error> {
+    let mut gathered = vec![false; r.degree()];
+    for attribute in names {
+        let attribute = attribute.as_ref();
+        let pos = r
+            .position(attribute)
+            .ok_or_else(|| Error::UnknownAttribute(attribute.into()))?;
+        if gathered[pos] {
+            return Err(Error::DuplicateAttribute(attribute.into()));
+        }
+        gathered[pos] = true;
+    }
+    let clashes = r
+        .layout()
+        .iter()
+        .zip(&gathered)
+        .any(|(attribute, gathered)| !gathered && &*attribute.name == name);
+    if clashes {
+        return Err(Error::DuplicateAttribute(name.into()));
+    }
+    Ok(gathered)
+}
+
+/// WRAP: each tuple of `r` with its attributes `names` gathered into one, `name`, whose value is
+/// the tuple of their values. The result has a tuple for each of `r`'s.
+pub fn wrap<S: AsRef<str>>(r: &Relation, names: &[S], name: &str) -> Result<Relation, Error> {
+    let gathered = gathered(r, names, name)?;
+    let kept: Vec<usize> = (0..r.degree()).filter(|&pos| !gathered[pos]).collect();
+    let heading = Heading::new(
+        (0..r.degree())
+            .filter(|&pos| gathered[pos])
+            .map(|pos| r.layout()[pos].clone())
+            .collect(),
+    )?;
+    // A tuple's values are in the order of its heading's attributes.
+    let wrapped: Vec<usize> = heading
+        .attributes()
+        .iter()
+        .filter_map(|attribute| r.position(&attribute.name))
+        .collect();
+
+    let mut layout: Vec<Attribute> = kept.iter().map(|&pos| r.layout()[pos].clone()).collect();
+    layout.push(Attribute::new(name, Type::Tuple(heading.clone())));
+    let mut body: Vec<Tuple> = Vec::with_capacity(r.cardinality());
+    for tuple in r.tuples() {
+        let mut values: Vec<Value> = kept.iter().map(|&pos| tuple[pos].clone()).collect();
+        let inner = wrapped.iter().map(|&pos| tuple[pos].clone()).collect();
+        values.push(Value::from(TupleValue::new(heading.clone(), inner)?));
+        body.push(values.into());
+    }
+
+    Ok(Relation::from_unsorted(layout.into(), body))
+}
+
+/// UNWRAP: each tuple of `r` with its attribute `name`, whose values are tuples, replaced by that
+/// tuple's attributes. The result has a tuple for each of `r`'s, and unwrapping what WRAP wrapped
+/// gives back the relation it wrapped.
+pub fn unwrap(r: &Relation, name: &str) -> Result<Relation, Error> {
+    let pos = r
+        .position(name)
+        .ok_or_else(|| Error::UnknownAttribute(name.into()))?;
+    let Type::Tuple(heading) = &r.layout()[pos].ty else {
+        return Err(Error::NotTupleValued(name.into()));
+    };
+
+    let mut layout: Vec<Attribute> = r.layout().to_vec();
+    layout.remove(pos);
+    for attribute in heading.attributes() {
+        if layout.iter().any(|other| other.name == attribute.name) {
+            return Err(Error::DuplicateAttribute(attribute.name.clone()));
+        }
+    }
+    layout.extend(heading.attributes().iter().cloned());
+
+    let mut body: Vec<Tuple> = Vec::with_capacity(r.cardinality());
+    for tuple in r.tuples() {
+        let Value::Tuple(inner) = &tuple[pos] else {
+            unreachable!("a value of a tuple-valued attribute that isn't a tuple");
+        };
+        let mut values: Vec<Value> = Vec::with_capacity(layout.len());
+        values.extend(tuple[..pos].iter().cloned());
+        values.extend(tuple[pos + 1..].iter().cloned());
+        values.extend(inner.values().iter().cloned());
+        body.push(values.into());
+    }
+
+    Ok(Relation::from_unsorted(layout.into(), body))
 }
 
 /// UNGROUP: each tuple of `r` with its attribute `name`, whose values are relations, replaced by

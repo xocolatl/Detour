@@ -1178,6 +1178,25 @@ program {var exit_code: Integer} [
     let output = detour(&["run", &file]);
     assert_eq!(output.status.code(), Some(233), "{}", stderr(&output));
 
+    // Wrapping gathers attributes into a tuple in each tuple, and unwrapping spreads it out
+    // again, which gives back the relation wrapped.
+    let file = program(
+        "rewrapped.detour",
+        r#"program {var exit_code: Integer} [
+    const pets = Relation{ {name: "Rex", legs: 4, owner: "Ann"}, {name: "Tweety", legs: 2, owner: "Ann"} };
+    const wrapped = pets wrap {name, owner} as who;
+    var bits := 0;
+    if count{wrapped} = 2 then [ bits := bits + 1; ];
+    if count{wrapped where who = {name: "Rex", owner: "Ann"}} = 1 then [ bits := bits + 2; ];
+    if wrapped unwrap who = pets then [ bits := bits + 4; ];
+    if pets wrap {name} as n wrap {n, legs} as m unwrap m unwrap n = pets then [ bits := bits + 8; ];
+    exit_code := bits;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(15), "{}", stderr(&output));
+
     // Projecting keeps attributes, removing drops them, and renaming swaps two names at once.
     // A relation with no attributes left is a Boolean: whether there were tuples.
     let file = program(

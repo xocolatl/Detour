@@ -1,7 +1,7 @@
 use detour_algebra::{
     Attribute, Error, Heading, Integer, Relation, Relconst, Type, Value, and, and_not,
     and_not_relconst, and_relconst, compose, extend, group, not, or, remove, rename, rename_all,
-    replace, restrict, tclose, ungroup,
+    replace, restrict, tclose, ungroup, unwrap, wrap,
 };
 
 /// `rel!({a: Integer, b: Text} [1, "x"] [2, "y"])` builds a relation in the given layout.
@@ -599,6 +599,42 @@ fn ungroup_undoes_group() {
     assert_eq!(
         ungroup(&clash, "pets"),
         Err(Error::DuplicateAttribute("pet".into()))
+    );
+}
+
+#[test]
+fn unwrap_undoes_wrap() {
+    let pets =
+        rel!({name: Text, legs: Integer, owner: Text} ["Rex", 4, "Ann"] ["Tweety", 2, "Ann"]);
+    let wrapped = wrap(&pets, &["owner", "name"], "who").unwrap();
+    assert_eq!(names(&wrapped), ["legs", "who"]);
+    assert_eq!(wrapped.cardinality(), 2);
+    let Type::Tuple(heading) = &wrapped.layout()[1].ty else {
+        panic!("`who` holds {}", wrapped.layout()[1].ty);
+    };
+    assert_eq!(heading.to_string(), "{name: Text, owner: Text}");
+    assert_eq!(unwrap(&wrapped, "who").unwrap(), pets);
+
+    // The new attribute can be named like one it wraps, but not like one it keeps.
+    assert!(wrap(&pets, &["name"], "name").is_ok());
+    assert_eq!(
+        wrap(&pets, &["name"], "legs"),
+        Err(Error::DuplicateAttribute("legs".into()))
+    );
+    assert_eq!(
+        wrap(&pets, &["name", "name"], "n"),
+        Err(Error::DuplicateAttribute("name".into()))
+    );
+
+    // Only a tuple-valued attribute unwraps, into attributes the relation doesn't keep.
+    assert_eq!(
+        unwrap(&pets, "name"),
+        Err(Error::NotTupleValued("name".into()))
+    );
+    let clash = rename(&wrapped, "legs", "name").unwrap();
+    assert_eq!(
+        unwrap(&clash, "who"),
+        Err(Error::DuplicateAttribute("name".into()))
     );
 }
 

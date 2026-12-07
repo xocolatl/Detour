@@ -1359,16 +1359,15 @@ impl<'s> Parser<'s> {
         ],
     ];
 
-    /// The operators of precedence `level` and tighter, each level grouping to the left.
     /// The relational chain: operators on relations, applied from left to right, each to
     /// everything before it. Each operator's word is a keyword only where what follows it can
     /// continue the operator: an operand for `join`, `times`, `intersect`, `compose`,
     /// `matching`, `not matching`, `minus`, and `i_minus`, whose right operand is everything up
-    /// to the next operator of the chain, a name for `ungroup`, an operand for `where`, whose
-    /// condition is everything up to the next operator of the chain (see [`Parser::condition`]),
-    /// and `{` for the others but `tclose`, which takes nothing more, so it is the operator
-    /// wherever it follows an operand. Inside a `where`'s condition, outside brackets, there is
-    /// no chain, since an operator of the chain ends the condition.
+    /// to the next operator of the chain, a name for `ungroup` and `unwrap`, an operand for
+    /// `where`, whose condition is everything up to the next operator of the chain (see
+    /// [`Parser::condition`]), and `{` for the others but `tclose`, which takes nothing more, so
+    /// it is the operator wherever it follows an operand. Inside a `where`'s condition, outside
+    /// brackets, there is no chain, since an operator of the chain ends the condition.
     fn relational(&mut self) -> Option<Expression> {
         let mut operand = self.binary(0)?;
         if !self.chain {
@@ -1378,27 +1377,54 @@ impl<'s> Parser<'s> {
             let start = operand.span().start;
             let braces = self.symbol_at(1, "{");
             operand = match self.word_at(0) {
-                Some("group") if braces => {
+                Some(word @ ("group" | "wrap")) if braces => {
                     self.keyword();
-                    let (attributes, _) = self.attribute_list("grouped", As::Never, false)?;
+                    let verb = if word == "group" {
+                        "grouped"
+                    } else {
+                        "wrapped"
+                    };
+                    let (attributes, _) = self.attribute_list(verb, As::Never, false)?;
                     self.expect_keyword("as")?;
                     let name = self.name("an attribute name", Highlight::Parameter)?;
-                    Expression::Group {
-                        span: start..name.span.end,
-                        operand: Box::new(operand),
-                        attributes: attributes.into_iter().map(|a| a.attribute).collect(),
-                        name,
+                    let span = start..name.span.end;
+                    let operand = Box::new(operand);
+                    let attributes = attributes.into_iter().map(|a| a.attribute).collect();
+                    if word == "group" {
+                        Expression::Group {
+                            span,
+                            operand,
+                            attributes,
+                            name,
+                        }
+                    } else {
+                        Expression::Wrap {
+                            span,
+                            operand,
+                            attributes,
+                            name,
+                        }
                     }
                 }
-                Some("ungroup")
+                Some(word @ ("ungroup" | "unwrap"))
                     if self.tokens.get(self.pos + 1).map(|t| t.kind) == Some(TokenKind::Word) =>
                 {
                     self.keyword();
                     let attribute = self.name("an attribute name", Highlight::Parameter)?;
-                    Expression::Ungroup {
-                        span: start..attribute.span.end,
-                        operand: Box::new(operand),
-                        attribute,
+                    let span = start..attribute.span.end;
+                    let operand = Box::new(operand);
+                    if word == "ungroup" {
+                        Expression::Ungroup {
+                            span,
+                            operand,
+                            attribute,
+                        }
+                    } else {
+                        Expression::Unwrap {
+                            span,
+                            operand,
+                            attribute,
+                        }
                     }
                 }
                 Some("where") if self.operand_follows() => {
@@ -1591,6 +1617,7 @@ impl<'s> Parser<'s> {
         Some((attributes, close))
     }
 
+    /// The operators of precedence `level` and tighter, each level grouping to the left.
     fn binary(&mut self, level: usize) -> Option<Expression> {
         let Some(&operators) = Self::LEVELS.get(level) else {
             return self.unary();
@@ -2422,6 +2449,24 @@ mod tests {
                 Expression::Ungroup {
                     operand, attribute, ..
                 } => format!("({} ungroup {})", show(operand), attribute.text),
+                Expression::Wrap {
+                    operand,
+                    attributes,
+                    name,
+                    ..
+                } => {
+                    let attributes: Vec<&str> =
+                        attributes.iter().map(|a| a.text.as_str()).collect();
+                    format!(
+                        "({} wrap {{{}}} as {})",
+                        show(operand),
+                        attributes.join(", "),
+                        name.text
+                    )
+                }
+                Expression::Unwrap {
+                    operand, attribute, ..
+                } => format!("({} unwrap {})", show(operand), attribute.text),
                 Expression::Tclose { operand, .. } => format!("({} tclose)", show(operand)),
                 Expression::Where {
                     operand, condition, ..
@@ -3574,6 +3619,23 @@ mod tests {
             [problem("expected an attribute name, found `}`", "}")]
         );
         assert_eq!(grouped("r group {a, b,} as c"), "(r group {a, b} as c)");
+    }
+
+    #[test]
+    fn wrap_and_unwrap_are_written_as_group_and_ungroup_are() {
+        assert_eq!(
+            grouped("r wrap {a, b} as c unwrap d group {e} as f"),
+            "(((r wrap {a, b} as c) unwrap d) group {e} as f)"
+        );
+        assert_eq!(grouped("wrap + unwrap"), "(wrap + unwrap)");
+        assert_eq!(
+            problems("procedure p{} [ x := r wrap {a, a} as b; ];"),
+            [problem("`a` is wrapped more than once", "a")]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := r wrap {} as b; ];"),
+            [problem("expected an attribute name, found `}`", "}")]
+        );
     }
 
     #[test]

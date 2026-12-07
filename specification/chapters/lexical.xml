@@ -147,8 +147,8 @@ call write_line{stream: output, line: "hi"};  -- It can follow code.
     <code>then</code>, <code>times</code>, <code>transaction</code>, <code>Tuple</code>,
     <code>type</code>,
     <code>ungroup</code>,
-    <code>union</code>, <code>var</code>, <code>where</code>, <code>while</code>,
-    <code>xor</code>, and <code>xunion</code>.</p>
+    <code>union</code>, <code>unwrap</code>, <code>var</code>, <code>where</code>,
+    <code>while</code>, <code>wrap</code>, <code>xor</code>, and <code>xunion</code>.</p>
 
     <p>The only exceptions are <code>true</code> and <code>false</code>, the Boolean literals
     (see <ref to="boolean-literals"/>), which are reserved everywhere, so that neither can be
