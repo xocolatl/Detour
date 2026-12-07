@@ -84,6 +84,8 @@ pub(crate) struct Outcome {
     pub functions: Relation,
     /// `{start, end, attribute}`, as described for [`crate::Checked::needs`].
     pub needs: Relation,
+    /// `{use, file, type}`, as described for [`crate::Checked::type_uses`].
+    pub type_uses: Relation,
 }
 
 pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
@@ -207,6 +209,28 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
             .and(&f.expression_spans)?
             .project(&["start", "end", "attribute"])?;
 
+    // Each use of a type's name, and where the type is declared.
+    /*
+        const type_uses: Relation {use: Integer, file: Text, type: Integer} =
+            f.type_uses
+            join f.use_spans
+            project {start as use, type as name}
+            join (f.types join f.declarations project {type as name, file, start as type})
+            project {use, file, type};
+    */
+    let declared = f
+        .types
+        .and(&f.declarations.project(&["declaration", "file", "start"])?)?
+        .project(&["type", "file", "start"])?
+        .rename_all(&[("type", "name"), ("start", "type")])?;
+    let type_uses = f
+        .type_uses
+        .and(&f.use_spans)?
+        .project(&["start", "type"])?
+        .rename_all(&[("start", "use"), ("type", "name")])?
+        .and(&declared)?
+        .project(&["use", "file", "type"])?;
+
     Ok(Outcome {
         diagnostics: found,
         calls,
@@ -216,6 +240,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
         types,
         functions,
         needs,
+        type_uses,
     })
 }
 

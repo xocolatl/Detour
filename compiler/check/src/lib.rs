@@ -28,6 +28,7 @@ use detour_syntax::ast::{File, Span};
 use detour_syntax::parser::{Diagnostic, parse};
 
 use crate::facts::Facts;
+use crate::rules::Outcome;
 
 /// Where the prelude's source is, so that tools can recognize it: the editor checks it as a
 /// prelude rather than as a program.
@@ -72,6 +73,11 @@ pub struct Checked {
     /// its text in the program: a function's parameters, the attributes of a `not`'s operand,
     /// and the attributes that not every operand of an `or` has.
     pub needs: Relation,
+    /// `{use, file, type}`: each use of a declared type's name, and the type. `use` is the byte
+    /// position of the name where it is used in the checked file, `file` is `"prelude"` or
+    /// `"program"`, and `type` is the byte position of the type's name in its declaration
+    /// there.
+    pub type_uses: Relation,
     /// The prelude's syntax tree.
     pub prelude: File,
     /// The program's syntax tree, as far as it parsed. It is empty when the prelude is checked
@@ -98,6 +104,11 @@ impl Checked {
     /// resolved to exactly one.
     pub fn resolution(&self, position: usize) -> Option<Declaration> {
         declaration(&self.calls.and(&at("call", position)).ok()?, "operator")
+    }
+
+    /// The type whose name is used at `position`.
+    pub fn type_declaration(&self, position: usize) -> Option<Declaration> {
+        declaration(&self.type_uses.and(&at("use", position)).ok()?, "type")
     }
 
     /// The function that the operation whose text is the byte range `span` of the program
@@ -244,52 +255,42 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
     // relation it works on is one it built. Such a failure is reported rather than allowed to
     // bring down the editor, and nothing is taken to have resolved.
     let gathered = Facts::gather(&prelude, program.as_ref()).and_then(|f| rules::apply(&f));
-    let (calls, arguments, locals, moves, types, functions, needs) = match gathered {
-        Ok(outcome) => {
-            diagnostics.extend(outcome.diagnostics);
-            (
-                outcome.calls,
-                outcome.arguments,
-                outcome.locals,
-                outcome.moves,
-                outcome.types,
-                outcome.functions,
-                outcome.needs,
-            )
-        }
-        Err(error) => {
-            diagnostics.push(Diagnostic {
-                span: 0..0,
-                message: format!("internal error in the checker: {error}"),
-            });
-            (
-                empty(&[
-                    ("call", Type::Integer),
-                    ("file", Type::Text),
-                    ("operator", Type::Integer),
-                ]),
-                empty(&[("argument", Type::Integer), ("parameter", Type::Text)]),
-                empty(&[("local", Type::Integer), ("type", Type::Text)]),
-                empty(&[("expression", Type::Integer)]),
-                empty(&[
-                    ("start", Type::Integer),
-                    ("end", Type::Integer),
-                    ("type", Type::Text),
-                ]),
-                empty(&[
-                    ("start", Type::Integer),
-                    ("end", Type::Integer),
-                    ("file", Type::Text),
-                    ("function", Type::Integer),
-                ]),
-                empty(&[
-                    ("start", Type::Integer),
-                    ("end", Type::Integer),
-                    ("attribute", Type::Text),
-                ]),
-            )
-        }
-    };
+    let outcome = gathered.unwrap_or_else(|error| Outcome {
+        diagnostics: vec![Diagnostic {
+            span: 0..0,
+            message: format!("internal error in the checker: {error}"),
+        }],
+        calls: empty(&[
+            ("call", Type::Integer),
+            ("file", Type::Text),
+            ("operator", Type::Integer),
+        ]),
+        arguments: empty(&[("argument", Type::Integer), ("parameter", Type::Text)]),
+        locals: empty(&[("local", Type::Integer), ("type", Type::Text)]),
+        moves: empty(&[("expression", Type::Integer)]),
+        types: empty(&[
+            ("start", Type::Integer),
+            ("end", Type::Integer),
+            ("type", Type::Text),
+        ]),
+        functions: empty(&[
+            ("start", Type::Integer),
+            ("end", Type::Integer),
+            ("file", Type::Text),
+            ("function", Type::Integer),
+        ]),
+        needs: empty(&[
+            ("start", Type::Integer),
+            ("end", Type::Integer),
+            ("attribute", Type::Text),
+        ]),
+        type_uses: empty(&[
+            ("use", Type::Integer),
+            ("file", Type::Text),
+            ("type", Type::Integer),
+        ]),
+    });
+    diagnostics.extend(outcome.diagnostics);
 
     diagnostics.sort_by(|a, b| {
         (a.span.start, a.span.end, &a.message).cmp(&(b.span.start, b.span.end, &b.message))
@@ -298,13 +299,14 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
 
     Checked {
         diagnostics,
-        calls,
-        arguments,
-        locals,
-        moves,
-        types,
-        functions,
-        needs,
+        calls: outcome.calls,
+        arguments: outcome.arguments,
+        locals: outcome.locals,
+        moves: outcome.moves,
+        types: outcome.types,
+        functions: outcome.functions,
+        needs: outcome.needs,
+        type_uses: outcome.type_uses,
         prelude,
         program: program.unwrap_or_default(),
     }

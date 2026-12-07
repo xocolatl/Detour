@@ -3058,6 +3058,16 @@ fn supertypes_are_types_and_never_lead_back() {
         ]
     );
 
+    // A supertype's name is a use of the type, like any other.
+    let src = "type A; type B is A;";
+    assert_eq!(
+        check_prelude(src).type_declaration(position(src, "is A", "is ".len())),
+        Some(Declaration {
+            source: Source::Prelude,
+            position: position(src, "A;", 0),
+        })
+    );
+
     // Only the prelude declares types, with supertypes or not.
     let src = format!("{PROGRAM}type Name is Text;");
     assert_eq!(

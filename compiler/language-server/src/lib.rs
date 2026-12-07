@@ -1,10 +1,11 @@
 //! A language server for Detour.
 //!
-//! It provides two things so far, both straight from the compiler: semantic tokens from the
+//! It provides three things so far, all straight from the compiler: semantic tokens from the
 //! parser, so that the editor never needs a grammar of its own, refined by the checker where
-//! only it can tell what a word is, and diagnostics from the parser and the checker, which put
-//! the compiler's errors in the editor as you type. The compiler's
-//! own prelude is checked as a prelude, since it declares the built-ins that a program may not.
+//! only it can tell what a word is; diagnostics from the parser and the checker, which put the
+//! compiler's errors in the editor as you type; and the declarations that names refer to, as
+//! the checker resolved them, for going to a definition. The compiler's own prelude is checked
+//! as a prelude, since it declares the built-ins that a program may not.
 //!
 //! The server is single-threaded and synchronous. It keeps the full text of every open
 //! document, replaced wholesale on each change, and recomputes everything a request needs from
@@ -16,7 +17,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 
-use detour_check::{Checked, PRELUDE_PATH, check, check_prelude};
+use detour_check::{Checked, PRELUDE, PRELUDE_PATH, Source, check, check_prelude};
 use detour_syntax::ast::Span;
 use detour_syntax::highlight::{Highlight, highlight};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
@@ -24,14 +25,14 @@ use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, Notification as _,
     PublishDiagnostics,
 };
-use lsp_types::request::{Request as _, SemanticTokensFullRequest};
+use lsp_types::request::{GotoDefinition, Request as _, SemanticTokensFullRequest};
 use lsp_types::{
     Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
-    DidOpenTextDocumentParams, Position, PublishDiagnosticsParams, Range, SemanticToken,
-    SemanticTokenType, SemanticTokens, SemanticTokensFullOptions, SemanticTokensLegend,
-    SemanticTokensOptions, SemanticTokensParams, SemanticTokensResult,
-    SemanticTokensServerCapabilities, ServerCapabilities, TextDocumentSyncCapability,
-    TextDocumentSyncKind, Uri,
+    DidOpenTextDocumentParams, GotoDefinitionParams, GotoDefinitionResponse, Location, OneOf,
+    Position, PublishDiagnosticsParams, Range, SemanticToken, SemanticTokenType, SemanticTokens,
+    SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensOptions, SemanticTokensParams,
+    SemanticTokensResult, SemanticTokensServerCapabilities, ServerCapabilities,
+    TextDocumentSyncCapability, TextDocumentSyncKind, Uri,
 };
 
 /// The text of each open document, by URI.
@@ -54,6 +55,7 @@ pub fn capabilities() -> ServerCapabilities {
                 ..Default::default()
             },
         )),
+        definition_provider: Some(OneOf::Left(true)),
         ..Default::default()
     }
 }
@@ -121,6 +123,23 @@ fn respond(request: Request, documents: &Documents) -> Response {
                         data,
                     };
                     Response::new_ok(request.id, SemanticTokensResult::Tokens(tokens))
+                }
+                Err(error) => Response::new_err(
+                    request.id,
+                    ErrorCode::InvalidParams as i32,
+                    error.to_string(),
+                ),
+            }
+        }
+        GotoDefinition::METHOD => {
+            match serde_json::from_value::<GotoDefinitionParams>(request.params) {
+                Ok(params) => {
+                    let at = params.text_document_position_params;
+                    let found = documents
+                        .get(at.text_document.uri.as_str())
+                        .and_then(|text| definition(&at.text_document.uri, text, at.position))
+                        .map(GotoDefinitionResponse::Scalar);
+                    Response::new_ok(request.id, found)
                 }
                 Err(error) => Response::new_err(
                     request.id,
@@ -253,8 +272,56 @@ pub fn semantic_tokens(uri: &Uri, text: &str) -> Vec<SemanticToken> {
     result
 }
 
-/// Converts byte offsets in a text into the protocol's positions: a line number, and a column
-/// counted in UTF-16 code units, the protocol's default encoding.
+/// Where the name at `position` in `text`, the document at `uri`, is declared: the type a type
+/// name names, the operator a call calls, or the function a function's name used as a value
+/// stands for. Nothing, if the name is none of those, or the checker couldn't resolve it.
+pub fn definition(uri: &Uri, text: &str, position: Position) -> Option<Location> {
+    // The name the position is in, or just after, as the editor puts it at either end.
+    let offset = LineIndex::new(text).offset(position);
+    let (span, _) = highlight(text)
+        .into_iter()
+        .find(|(span, _)| span.start <= offset && offset <= span.end)?;
+
+    let checked = checked(uri, text);
+    let declaration = checked
+        .resolution(span.start)
+        .or_else(|| checked.type_declaration(span.start))
+        .or_else(|| checked.function(&span))?;
+
+    // A declaration in the prelude is in the prelude's file, unless that is the document, whose
+    // text may not have been saved yet.
+    let (uri, text) = match declaration.source {
+        Source::Prelude if !is_prelude(uri) => (prelude_uri()?, PRELUDE),
+        _ => (uri.clone(), text),
+    };
+    let start = declaration.position;
+    let length = text[start..]
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(text.len() - start);
+    let lines = LineIndex::new(text);
+
+    Some(Location {
+        uri,
+        range: Range::new(lines.position(start), lines.position(start + length)),
+    })
+}
+
+/// The prelude's file, as a URI.
+fn prelude_uri() -> Option<Uri> {
+    let path = fs::canonicalize(PRELUDE_PATH).ok()?;
+    let mut uri = "file://".to_owned();
+    for byte in path.to_str()?.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            uri.push(byte as char);
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri.parse().ok()
+}
+
+/// Converts between byte offsets in a text and the protocol's positions: a line number, and a
+/// column counted in UTF-16 code units, the protocol's default encoding.
 struct LineIndex<'t> {
     text: &'t str,
     /// The byte offset at which each line starts. The protocol counts `\n`, `\r\n` and a lone
@@ -280,6 +347,26 @@ impl<'t> LineIndex<'t> {
         let column = utf16_len(&self.text[self.starts[line]..offset]);
 
         Position::new(line as u32, column)
+    }
+
+    /// The byte offset of `position`. A line past the last is the end of the text, and a
+    /// column past the end of its line, or inside a character, is where the line ends or the
+    /// character starts.
+    fn offset(&self, position: Position) -> usize {
+        let Some(&start) = self.starts.get(position.line as usize) else {
+            return self.text.len();
+        };
+        let mut column = 0;
+        for (at, c) in self.text[start..].char_indices() {
+            if c == '\n' || c == '\r' {
+                return start + at;
+            }
+            column += c.len_utf16() as u32;
+            if column > position.character {
+                return start + at;
+            }
+        }
+        self.text.len()
     }
 
     /// The line that the byte at `offset` is on, counting from 0.
@@ -425,5 +512,73 @@ mod tests {
         // Only a file can be the prelude.
         let untitled: Uri = "untitled:prelude.detour".parse().unwrap();
         assert!(!is_prelude(&untitled));
+    }
+    /// Where `definition` goes from the position of `needle`'s `skip`th byte in `text`, the
+    /// document at `uri`: the URI, and the text of the range there.
+    fn defined(uri: &Uri, text: &str, needle: &str, skip: usize) -> Option<(String, String)> {
+        let lines = LineIndex::new(text);
+        let at = lines.position(text.find(needle).unwrap() + skip);
+        let location = definition(uri, text, at)?;
+        let target = if location.uri == *uri { text } else { PRELUDE };
+        let target_lines = LineIndex::new(target);
+        let range =
+            target_lines.offset(location.range.start)..target_lines.offset(location.range.end);
+        Some((location.uri.as_str().to_owned(), target[range].to_owned()))
+    }
+
+    #[test]
+    fn names_go_to_their_declarations() {
+        let uri: Uri = "file:///test.detour".parse().unwrap();
+        let prelude = prelude_uri().unwrap().as_str().to_owned();
+        let text = "program {var exit_code: Integer} [
+    call twice{n: 2};
+    exit_code := count{halve};
+];
+procedure twice{n: Integer} [ ];
+function halve{n: Integer} -> Integer [ n div 2 ];
+";
+
+        // A type, from anywhere in its name or just after it.
+        for skip in [0, 3, "Integer".len()] {
+            assert_eq!(
+                defined(&uri, text, "Integer}", skip),
+                Some((prelude.clone(), "Integer".to_owned())),
+                "{skip}"
+            );
+        }
+
+        // A call, in the program, and in the prelude, and a function's name used as a value.
+        let own = uri.as_str().to_owned();
+        assert_eq!(
+            defined(&uri, text, "twice{n: 2}", 1),
+            Some((own.clone(), "twice".to_owned()))
+        );
+        assert_eq!(
+            defined(&uri, text, "count{", 0),
+            Some((prelude.clone(), "count".to_owned()))
+        );
+        assert_eq!(
+            defined(&uri, text, "halve}", 0),
+            Some((own, "halve".to_owned()))
+        );
+
+        // Nothing for a keyword, a literal, or a variable.
+        assert_eq!(defined(&uri, text, "call", 0), None);
+        assert_eq!(defined(&uri, text, "2}", 0), None);
+        assert_eq!(defined(&uri, text, "exit_code :=", 0), None);
+    }
+
+    #[test]
+    fn names_in_the_prelude_go_to_its_own_text() {
+        // The prelude's own declarations are in the document, saved or not.
+        let uri: Uri = prelude_uri().unwrap();
+        let text = format!("{PRELUDE}\nfunction unsaved{{n: Integer}} -> Integer;\n");
+        let lines = LineIndex::new(&text);
+        let at = lines.position(text.find("n: Integer} -> Integer;").unwrap() + "n: ".len());
+        let location = definition(&uri, &text, at).unwrap();
+        assert_eq!(location.uri, uri);
+        let target = lines.offset(location.range.start)..lines.offset(location.range.end);
+        assert_eq!(&text[target.clone()], "Integer");
+        assert!(text[..target.start].ends_with("type "));
     }
 }
