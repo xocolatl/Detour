@@ -369,14 +369,13 @@ fn functions_are_called_in_expressions() {
     );
     assert_eq!(problems(&src), []);
 
-    // A call expression calls a function, and a `call` statement a procedure.
+    // A call expression calls a function, and a `call` statement a procedure. A call
+    // expression that names a procedure makes a procedure value of it instead.
     let src = format!("{area}{}", in_program(r#"var x := print{line: "x"};"#));
+    assert_eq!(problems(&src), []);
     assert_eq!(
-        problems(&src),
-        [problem(
-            "`print` is a procedure, which only a `call` statement can run",
-            "print"
-        )]
+        check(&src).local_type(position(&src, "x :=", 0)).as_deref(),
+        Some("Procedure {}")
     );
     assert_eq!(
         problems(&in_program("var x := nothing{};")),
@@ -3373,6 +3372,86 @@ fn global_variables_have_values_from_the_start() {
         [problem(
             "the prelude can't declare global variables yet",
             "left"
+        )]
+    );
+}
+
+#[test]
+fn a_procedure_named_with_some_arguments_is_a_procedure_value() {
+    // Its type is that of the parameters left, and a variable holding one is called with them.
+    let src = format!(
+        "{}\nprocedure say{{stream: WriteStream, greeting: Text, name: Text}} [ ];
+         procedure keep{{var v: Integer}} [ ];
+         function f{{p: Procedure {{}}}} -> Integer [ call p{{}}; 1 ];",
+        r#"program {const output: WriteStream} [
+               const greet = say{stream: output, greeting: "Hi"};
+               const all = say{stream: output, greeting: "Hi", name: "Ann"};
+               call greet{name: "Bo"};
+               call all{};
+               call greet{nam: "Bo"};
+               call greet{name: 1};
+               call greet{"Bo", "Cy"};
+               const bad = keep{};
+               var same := greet = say{greeting: "Hi", stream: output};
+               var unlike := greet = all;
+           ];"#
+    );
+    let checked = check(&src);
+    for (local, ty) in [
+        ("greet =", "Procedure {name: Text}"),
+        ("all =", "Procedure {}"),
+        ("same :=", "Boolean"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+    assert_eq!(
+        found(checked, &src),
+        [
+            problem("`greet` needs an argument for `name`", "greet"),
+            problem("`greet` has no parameter named `nam`", r#"nam: "Bo""#),
+            problem(
+                "`name` takes `Text`, but this argument is `Integer`",
+                "name: 1"
+            ),
+            problem("`greet` needs an argument for `name`", "greet"),
+            problem(
+                "say which parameter this argument is for, as in `name: value`",
+                r#""Bo""#
+            ),
+            problem(
+                "say which parameter this argument is for, as in `name: value`",
+                r#""Cy""#
+            ),
+            problem(
+                "`keep` has a `var` or `out` parameter, so it can't be a procedure value",
+                "keep"
+            ),
+            problem(
+                "`=` compares procedure values of the same type, but these are \
+                 `Procedure {name: Text}` and `Procedure {}`",
+                "greet = all"
+            ),
+            problem(
+                "a function changes nothing, so it can't call a procedure",
+                "p"
+            ),
+        ]
+    );
+
+    // A procedure value isn't a relation.
+    let src = format!(
+        "{}\nprocedure say{{name: Text}} [ ];",
+        in_program("const g = say{}; var n := count{g};")
+    );
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`relation` takes `Relation {...}`, but this argument is `Procedure {name: Text}`",
+            "g"
         )]
     );
 }

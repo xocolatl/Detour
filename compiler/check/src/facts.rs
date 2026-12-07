@@ -184,8 +184,8 @@ pub(crate) struct Facts {
     /// `{statement, expression}`: each `if` statement, and the expression that is its
     /// condition.
     pub conditions: Relation,
-    /// `{call, caller, name}`: every call in the program, a `call` statement or a call
-    /// expression, the routine it is in, and the name it calls.
+    /// `{call, caller, name, statement}`: every call in the program, a `call` statement or a
+    /// call expression, the routine it is in, the name it calls, and the statement it is in.
     pub calls: Relation,
     /// `{call, expression}`: the calls that are expressions, which call functions, and the
     /// expression each is. The other calls are `call` statements, which call procedures.
@@ -439,7 +439,12 @@ impl Facts {
                 rows.conditions,
             )?,
             calls: relation(
-                &[("call", Integer), ("caller", Integer), ("name", Text)],
+                &[
+                    ("call", Integer),
+                    ("caller", Integer),
+                    ("name", Text),
+                    ("statement", Integer),
+                ],
                 rows.calls,
             )?,
             function_calls: relation(
@@ -1179,6 +1184,11 @@ impl Rows {
                     self.holes_in(&attribute.ty, place);
                 }
             }
+            TypeExpression::Procedure { heading, .. } => {
+                for parameter in heading {
+                    self.holes_in(&parameter.ty, place);
+                }
+            }
         }
     }
 
@@ -1275,8 +1285,12 @@ impl Rows {
     /// `statement`, with its arguments. Returns its number.
     fn call(&mut self, caller: i64, statement: i64, call: &Call) -> i64 {
         let number = self.number();
-        self.calls
-            .push(vec![number.into(), caller.into(), text(&call.name)]);
+        self.calls.push(vec![
+            number.into(),
+            caller.into(),
+            text(&call.name),
+            statement.into(),
+        ]);
         let [start, end] = span(&call.name.span);
         self.call_spans.push(vec![number.into(), start, end]);
 

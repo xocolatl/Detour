@@ -678,6 +678,52 @@ fn relations_hold_streams() {
 }
 
 #[test]
+fn procedure_values_are_called_with_the_rest_of_their_arguments() {
+    // `greet` has two of `say`'s arguments bound, and is passed to `twice`, which calls it
+    // twice; `write_line` is a built-in made a value; a relation holds two handlers, of which
+    // two bound alike are one value; and values bound alike in any order are equal.
+    let file = program(
+        "procedure-values.detour",
+        r#"var handlers: Relation {name: Text, handler: Procedure {count: Integer}};
+program {var exit_code: Integer, const output: WriteStream} [
+    const greet = say{stream: output, greeting: "Hello"};
+    call greet{name: "Ann"};
+    call twice{action: greet, name: "Bo"};
+    const shout = write_line{stream: output};
+    call shout{line: "LOUD"};
+    transaction [
+        handlers := Relation{
+            {name: "a", handler: report{stream: output, label: "A"}},
+            {name: "b", handler: report{stream: output, label: "B"}},
+            {name: "c", handler: report{stream: output, label: "A"}},
+        };
+        const chosen = value_from{handlers where name = "b" project {handler}};
+        call chosen{count: 2};
+        exit_code := count{handlers project {handler}};
+    ];
+    if greet = say{greeting: "Hello", stream: output} then [ exit_code := exit_code + 10; ];
+];
+procedure say{stream: WriteStream, greeting: Text, name: Text} [
+    call write_line{stream, line: greeting || ", " || name || "."};
+];
+procedure twice{action: Procedure {name: Text}, name: Text} [
+    call action{name};
+    call action{name: name || " again"};
+];
+procedure report{stream: WriteStream, label: Text, count: Integer} [
+    call write_line{stream, line: label};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(12), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "Hello, Ann.\nHello, Bo.\nHello, Bo again.\nLOUD\nB\n"
+    );
+}
+
+#[test]
 fn global_variables_keep_their_values_between_transactions() {
     // `left` goes from 3 to 2, and `bump` adds 2 to it, there are two names, and `show`'s own
     // `left` hides the global one.

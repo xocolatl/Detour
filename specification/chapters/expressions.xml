@@ -295,6 +295,39 @@ program {var exit_code: Integer} [
     program ends with exit status 2 + 8 + 5, which is 15.</p>
   </section>
 
+  <section id="procedure-values">
+    <title>Procedure values</title>
+
+    <p>A procedure can't be called in an expression, since it changes things. So a call in an
+    expression that names a procedure doesn't call it: it makes a procedure value of it (see
+    <ref to="procedure-types"/>), with the arguments given, which go to its parameters as a
+    call's go to a function's (see <ref to="function-calls"/>), but need not give them all. The
+    value's type names the parameters left: a procedure <code>say{stream: WriteStream, name:
+    Text}</code> named as <code>say{stream: output}</code> is a <code>Procedure {name:
+    Text}</code>. Each argument is the value it has when the procedure value is made, as a
+    <code>const</code> argument is. A call statement calls a procedure value that a variable
+    holds, with the rest of its arguments (see <ref to="calls"/>).</p>
+
+    <example kind="program" output="Hello, Ann.&#10;Hello, Bo.&#10;">
+procedure say{stream: WriteStream, greeting: Text, name: Text} [
+    call write_line{stream, line: greeting || ", " || name || "."};
+];
+
+procedure each{action: Procedure {name: Text}, first: Text, second: Text} [
+    call action{name: first};
+    call action{name: second};
+];
+
+program {const output: WriteStream} [
+    call each{action: say{stream: output, greeting: "Hello"}, first: "Ann", second: "Bo"};
+];
+    </example>
+
+    <p><code>each</code> calls <code>action</code> twice, with a name each time, and each call
+    runs <code>say</code> with the stream and the greeting that were given when the value was
+    made.</p>
+  </section>
+
   <section id="relation-literals">
     <title>Relation literals</title>
 
@@ -885,6 +918,10 @@ count{owners extend {total := sum{qty * price per image owned}} where total = 10
     so they are ordered as well: <code>false</code>, which has no tuples, is below
     <code>true</code>, and <code>a &lt;= b</code> says the same as <code>a implies
     b</code>.</p>
+
+    <p><code>=</code> and <code>&lt;></code> take procedure values too, of the same type, and
+    two are equal when they are the same procedure with equal arguments given (see <ref
+    to="procedure-types"/>).</p>
 
     <example kind="expressions">
 1 &lt; 2              -- true

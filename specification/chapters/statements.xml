@@ -47,7 +47,10 @@
     <p>A call statement runs a procedure of the name it gives, with its arguments, which are
     matched to the procedure's parameters. A comma may follow the last argument. Each argument
     goes to one parameter, by the same rules for a function call (see
-    <ref to="function-calls"/>):</p>
+    <ref to="function-calls"/>). Where the name is that of a variable in scope that holds a
+    procedure value, the call calls the value instead, whose arguments are given already but
+    for the parameters its type names, which the call must give, each exactly once (see <ref
+    to="procedure-values"/>):</p>
 
     <list>
       <item>An argument written with a name, as in <code>line: "hi"</code>, goes to the

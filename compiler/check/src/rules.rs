@@ -62,7 +62,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use detour_algebra::{Attribute, Error, Relation, Relconst, Tuple, Type, Value};
-use detour_syntax::ast::{Span, TypeExpression, open_relation_type, relation_type};
+use detour_syntax::ast::{Span, TypeExpression, open_relation_type, procedure_type, relation_type};
 use detour_syntax::parser::{Diagnostic, parse_type};
 
 use crate::facts::{Facts, PRELUDE, PROGRAM};
@@ -402,6 +402,9 @@ fn has_holes(ty: &TypeExpression) -> bool {
         TypeExpression::Relation { heading, .. } => heading
             .iter()
             .any(|attribute| attribute.name.text == "_" || has_holes(&attribute.ty)),
+        TypeExpression::Procedure { heading, .. } => {
+            heading.iter().any(|parameter| has_holes(&parameter.ty))
+        }
     }
 }
 
@@ -446,6 +449,25 @@ fn matched_types(pairs: &Relation) -> Result<Matched, Error> {
     ) -> bool {
         match pattern {
             TypeExpression::Named(name) => name.text == actual,
+            // A procedure type matches one with the same parameters, of matching types.
+            TypeExpression::Procedure { heading, .. } => {
+                let Some(TypeExpression::Procedure {
+                    heading: parameters,
+                    ..
+                }) = parse_type(actual)
+                else {
+                    return false;
+                };
+                parameters.len() == heading.len()
+                    && heading.iter().all(|wanted| {
+                        parameters
+                            .iter()
+                            .find(|parameter| parameter.name.text == wanted.name.text)
+                            .is_some_and(|parameter| {
+                                matches(&wanted.ty, &parameter.ty.text(), given)
+                            })
+                    })
+            }
             TypeExpression::Variable { name, .. } => match given.get(&name.text) {
                 Some(earlier) => earlier == actual,
                 None => {
@@ -557,6 +579,15 @@ fn instantiated(results: &Relation, given: &Relation) -> Result<Relation, Error>
                     relation_type(attributes)
                 })
             }
+            TypeExpression::Procedure { heading, .. } => {
+                let parameters = heading
+                    .iter()
+                    .map(|parameter| {
+                        Some((parameter.name.text.clone(), replaced(&parameter.ty, given)?))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(procedure_type(parameters))
+            }
         }
     }
 
@@ -604,7 +635,8 @@ fn variables_of_types(types: &Relation) -> Result<Relation, Error> {
         match ty {
             TypeExpression::Named(_) => {}
             TypeExpression::Variable { name, .. } => found.push(name.text.clone()),
-            TypeExpression::Relation { heading, .. } => {
+            TypeExpression::Relation { heading, .. }
+            | TypeExpression::Procedure { heading, .. } => {
                 for attribute in heading {
                     collect(&attribute.ty, found);
                 }
@@ -1062,28 +1094,35 @@ fn operations(
         const compared: Relation {expression: Integer, left_type: Text, right_type: Text} =
             relation_comparisons{f, v.chain, v.expression_types};
 
+        const procedures: Relation {expression: Integer, left_type: Text, right_type: Text} =
+            procedure_comparisons{f, v.expression_types};
+
         const unfit: Relation {expression: Integer, operator: Text, arity: Integer} =
             f.operations
             matching catalog.overloaded
             not matching fitting{f, catalog, types: v.expression_types}
-            not matching compared;
+            not matching compared
+            not matching procedures;
 
+        -- Each reported with its own message: relations, and procedure values.
         const unlike: Relation {
             expression: Integer, operator: Text, left_type: Text, right_type: Text,
             start: Integer, end: Integer,
-        } = compared
+        } = union{compared, procedures}
             where left_type <> right_type
             join f.operations
             project {expression, operator, left_type, right_type}
             join f.expression_spans;
     */
     let compared = relation_comparisons(f, &v.chain, &v.expression_types)?;
+    let procedures = procedure_comparisons(f, &v.expression_types)?;
     let fits = fitting(f, catalog, &v.expression_types)?.project(&["expression"])?;
     let unfit = f
         .operations
         .and(overloaded)?
         .and_not(&fits)?
-        .and_not(&compared.project(&["expression"])?)?;
+        .and_not(&compared.project(&["expression"])?)?
+        .and_not(&procedures.project(&["expression"])?)?;
     let unlike = compared
         .and_relconst(&Relconst::not_equal("left_type", "right_type"))?
         .and(&f.operations)?
@@ -1092,6 +1131,19 @@ fn operations(
     report(found, &unlike, |row| {
         format!(
             "`{}` compares relations with the same attributes, but these are `{}` and `{}`",
+            row.text("operator"),
+            row.text("left_type"),
+            row.text("right_type")
+        )
+    });
+    let unlike = procedures
+        .and_relconst(&Relconst::not_equal("left_type", "right_type"))?
+        .and(&f.operations)?
+        .project(&["expression", "operator", "left_type", "right_type"])?
+        .and(&f.expression_spans)?;
+    report(found, &unlike, |row| {
+        format!(
+            "`{}` compares procedure values of the same type, but these are `{}` and `{}`",
             row.text("operator"),
             row.text("left_type"),
             row.text("right_type")
@@ -3006,15 +3058,14 @@ struct Chain {
 
 impl Chain {
     /// The operands, with `types` (`{expression, type}`) the types known so far. A relation type
-    /// is a type that isn't a declared type's name, or else Boolean, the type of the relations
-    /// with no attributes.
+    /// is one written `Relation {...}`, or Boolean, the type of the relations with no attributes.
     fn new(f: &Facts, types: &Relation) -> Result<Chain, Error> {
         /*
             const headings: Relation {type: Text, attribute: Text, attribute_type: Text} =
                 headings_of_types{types};
 
             const relation_types: Relation {type: Text} = union{
-                types project {type} not matching f.types,
+                relation_types{types project {type}},
                 Relation{ {type: "Boolean"} },
             };
 
@@ -3030,10 +3081,8 @@ impl Chain {
                 project {expression, attribute, attribute_type as type};
         */
         let headings = headings_of_types(types)?;
-        let relation_types = types
-            .project(&["type"])?
-            .and_not(&f.types.project(&["type"])?)?
-            .or(&constant("type", "Boolean"))?;
+        let relation_types =
+            relation_types(&types.project(&["type"])?)?.or(&constant("type", "Boolean"))?;
         let relations = f
             .chained
             .and(&types.rename("expression", "operand")?)?
@@ -4047,6 +4096,49 @@ fn relation_comparisons(f: &Facts, chain: &Chain, types: &Relation) -> Result<Re
     side("left", "left_type")?.and(&side("right", "right_type")?)
 }
 
+/// `{expression, left_type, right_type}`: the comparisons `=` and `<>` whose operands are both
+/// procedure values whose types are known, with those types. Two procedure values are equal
+/// when they are the same procedure with equal arguments bound, which only values of the same
+/// type can be.
+fn procedure_comparisons(f: &Facts, types: &Relation) -> Result<Relation, Error> {
+    /*
+        const typed: Relation {expression: Integer, role: Text, type: Text} =
+            f.operands
+            matching (
+                f.operations
+                where (operator = "=" or operator = "<>") and arity = 2
+            )
+            join (types rename {expression as operand})
+            matching procedure_types{types project {type}}
+            project {expression, role, type};
+
+        const procedure_comparisons: Relation {
+            expression: Integer, left_type: Text, right_type: Text,
+        } = join{
+            typed where role = "left" project {expression, type as left_type},
+            typed where role = "right" project {expression, type as right_type},
+        };
+    */
+    let comparisons = f
+        .operations
+        .and(&constant("operator", "=").or(&constant("operator", "<>"))?)?
+        .and(&constant("arity", 2))?
+        .project(&["expression"])?;
+    let typed = f
+        .operands
+        .and(&comparisons)?
+        .and(&types.rename("expression", "operand")?)?
+        .and(&procedure_types(&types.project(&["type"])?)?)?
+        .project(&["expression", "role", "type"])?;
+    let side = |role: &str, name: &str| -> Result<Relation, Error> {
+        typed
+            .and(&constant("role", role))?
+            .project(&["expression", "type"])?
+            .rename("type", name)
+    };
+    side("left", "left_type")?.and(&side("right", "right_type")?)
+}
+
 /// `{expression, type}`: the type of each comparison of relations with the same attributes,
 /// Boolean.
 fn relation_comparison_types(
@@ -4056,12 +4148,13 @@ fn relation_comparison_types(
 ) -> Result<Relation, Error> {
     /*
         const relation_comparison_types: Relation {expression: Integer, type: Text} =
-            relation_comparisons{f, chain, types}
+            union{relation_comparisons{f, chain, types}, procedure_comparisons{f, types}}
             where left_type = right_type
             project {expression}
             times Relation{ {type: "Boolean"} };
     */
     relation_comparisons(f, chain, types)?
+        .or(&procedure_comparisons(f, types)?)?
         .and_relconst(&Relconst::equal("left_type", "right_type"))?
         .project(&["expression"])?
         .and(&constant("type", "Boolean"))
@@ -4472,25 +4565,34 @@ fn calls(
     b: &Bindings,
     found: &mut Vec<Diagnostic>,
 ) -> Result<(Relation, Relation), Error> {
-    // Calls to a name that no operator of their kind has: either it names an operator of the
-    // other kind, or nothing at all. Each `kind` is left out of what the calls are matched with,
-    // since it is the kind they don't have.
+    // A call statement whose name is a variable in scope, holding a procedure value, calls the
+    // value (see `value_calls_checked`). Any other call calls an operator, but a call
+    // expression that names a procedure binds some of its arguments instead, making a procedure
+    // value. The rest are calls to a name that no operator of their kind has: either it names an
+    // operator of the other kind, or nothing at all. Each `kind` is left out of what the calls
+    // are matched with, since it is the kind they don't have.
     /*
+        const held: Relation {
+            call: Integer, name: Text, kind: Text, statement: Integer, declaration: Integer,
+            type: Text,
+        } = b.calls
+            where kind = "procedure"
+            join (f.calls project {call, statement})
+            join (v.in_scope rename {variable as name})
+            join (v.types project {declaration, type})
+            matching procedure_types{v.types project {type}};
+
         const mismatched: Relation {call: Integer, name: Text, kind: Text} =
-            b.calls not matching f.operators;
+            b.calls
+            not matching f.operators
+            not matching b.values
+            not matching held;
 
         const to_functions: Relation {
             call: Integer, name: Text, kind: Text, start: Integer, end: Integer,
         } = mismatched
             where kind = "procedure"
             matching (f.operators where kind = "function" project {name})
-            join f.call_spans;
-
-        const to_procedures: Relation {
-            call: Integer, name: Text, kind: Text, start: Integer, end: Integer,
-        } = mismatched
-            where kind = "function"
-            matching (f.operators where kind = "procedure" project {name})
             join f.call_spans;
 
         const to_nothing: Relation {
@@ -4502,7 +4604,19 @@ fn calls(
     let named = |kind: &str| -> Result<Relation, Error> {
         f.operators.and(&constant("kind", kind))?.project(&["name"])
     };
-    let mismatched = b.calls.and_not(&f.operators.project(&["name", "kind"])?)?;
+    let held = b
+        .calls
+        .and(&constant("kind", "procedure"))?
+        .and(&f.calls.project(&["call", "statement"])?)?
+        .and(&v.in_scope.rename("variable", "name")?)?
+        .and(&v.types.project(&["declaration", "type"])?)?;
+    let held = held.and(&procedure_types(&held.project(&["type"])?)?)?;
+    let value_calls = held.project(&["call"])?;
+    let mismatched = b
+        .calls
+        .and_not(&f.operators.project(&["name", "kind"])?)?
+        .and_not(&b.values.project(&["call"])?)?
+        .and_not(&value_calls)?;
     let to_functions = mismatched
         .and(&constant("kind", "procedure"))?
         .and(&named("function")?)?
@@ -4510,16 +4624,6 @@ fn calls(
     report(found, &to_functions, |row| {
         format!(
             "`{}` is a function; `call` only works with procedures",
-            row.text("name")
-        )
-    });
-    let to_procedures = mismatched
-        .and(&constant("kind", "function"))?
-        .and(&named("procedure")?)?
-        .and(&f.call_spans)?;
-    report(found, &to_procedures, |row| {
-        format!(
-            "`{}` is a procedure, which only a `call` statement can run",
             row.text("name")
         )
     });
@@ -4558,10 +4662,10 @@ fn calls(
             unfit minus several_candidates join b.calls;
     */
     let wrong_type = b.wrong_type(f, &v.expression_types)?;
-    let fits = b.fits(f, &v.expression_types)?;
-    let several_candidates = more_than_one(&b.pairs, "candidate", &["call"])?;
-    let unfit = b
-        .pairs
+    let pairs = b.pairs.and_not(&value_calls)?;
+    let fits = b.fits(f, &v.expression_types)?.and_not(&value_calls)?;
+    let several_candidates = more_than_one(&pairs, "candidate", &["call"])?;
+    let unfit = pairs
         .project(&["call"])?
         .and_not(&fits.project(&["call"])?)?;
     let explained = unfit.and_not(&several_candidates)?.and(&b.calls)?;
@@ -4644,12 +4748,23 @@ fn calls(
             format!("`{parameter}` must be passed as `{wanted}`")
         }
     });
-    let missing = b.missing.and(&explained)?.and(&f.call_spans)?;
+    let missing = b
+        .missing
+        .and_not(&b.values)?
+        .and(&explained)?
+        .and(&f.call_spans)?;
     report(found, &missing, |row| {
         format!(
             "`{}` needs an argument for `{}`",
             row.text("name"),
             row.text("parameter")
+        )
+    });
+    let unbindable = b.unbindable.and(&explained)?.and(&f.call_spans)?;
+    report(found, &unbindable, |row| {
+        format!(
+            "`{}` has a `var` or `out` parameter, so it can't be a procedure value",
+            row.text("name")
         )
     });
     let conflicting = b
@@ -4736,15 +4851,215 @@ fn calls(
         .project(&["start", "file", "operator"])?
         .rename("start", "call")?;
 
-    // The parameter each argument of a resolved call goes to, by where the argument starts.
+    // The parameter each argument of a resolved call goes to, by where the argument starts,
+    // and of each call of a procedure value.
     let parameters = b
         .bound
         .and(&resolved)?
+        .project(&["argument", "parameter"])?
+        .or(&value_calls_checked(f, v, &held, found)?)?
         .and(&f.argument_spans.project(&["argument", "start"])?)?
         .project(&["start", "parameter"])?
         .rename("start", "argument")?;
 
     Ok((located, parameters))
+}
+
+/// Calls of procedure values: `held` (`{call, name, declaration, type, ...}`) is each call
+/// statement whose name is a variable holding a procedure value, with the variable and its
+/// procedure type. Its arguments go to the type's parameters as a call's go to an operator's,
+/// and must give each exactly one, of its type, as a `const` argument. A function can't call
+/// one, since it changes nothing. Returns `{argument, parameter}`: the parameter each argument
+/// goes to.
+fn value_calls_checked(
+    f: &Facts,
+    v: &Variables,
+    held: &Relation,
+    found: &mut Vec<Diagnostic>,
+) -> Result<Relation, Error> {
+    /*
+        const parameters: Relation {call: Integer, parameter: Text, parameter_type: Text} =
+            held
+            join procedure_parameters{held project {type}}
+            project {call, parameter, parameter_type};
+
+        const arguments: Relation {argument: Integer, call: Integer, mode: Text, expression: Integer} =
+            f.arguments matching held;
+
+        const named: Relation {
+            argument: Integer, call: Integer, mode: Text, expression: Integer, parameter: Text,
+        } = arguments join (f.named rename {name as parameter});
+
+        const shorthand: Relation {
+            argument: Integer, call: Integer, mode: Text, expression: Integer, parameter: Text,
+        } = arguments
+            not matching f.named
+            join (f.references rename {variable as parameter})
+            matching parameters;
+
+        const positional: Relation {
+            argument: Integer, call: Integer, mode: Text, expression: Integer,
+        } = arguments not matching f.named not matching shorthand;
+
+        const only: Relation {
+            argument: Integer, call: Integer, mode: Text, expression: Integer, parameter: Text,
+        } = positional
+            join (parameters where count{parameters{call}} = 1 project {call, parameter})
+            where count{arguments{call}} = 1;
+
+        const bound: Relation {
+            argument: Integer, call: Integer, mode: Text, expression: Integer, parameter: Text,
+        } = union{named, shorthand, only};
+    */
+    let parameters = held
+        .and(&procedure_parameters(&held.project(&["type"])?)?)?
+        .project(&["call", "parameter", "parameter_type"])?;
+    let arguments = f.arguments.and(&held.project(&["call"])?)?;
+    let named = arguments.and(&f.named.rename("name", "parameter")?)?;
+    let shorthand = arguments
+        .and_not(&f.named.project(&["argument"])?)?
+        .and(&f.references.rename("variable", "parameter")?)?
+        .and(&parameters.project(&["call", "parameter"])?)?;
+    let positional = arguments
+        .and_not(&f.named.project(&["argument"])?)?
+        .and_not(&shorthand.project(&["argument"])?)?;
+    let names = parameters.project(&["call", "parameter"])?;
+    let several_parameters = more_than_one(&names, "parameter", &["call"])?;
+    let several_arguments = more_than_one(
+        &arguments.project(&["argument", "call"])?,
+        "argument",
+        &["call"],
+    )?;
+    let only = positional
+        .and_not(&several_arguments)?
+        .and(&names.and_not(&several_parameters)?)?;
+    let bound = named.or(&shorthand)?.or(&only)?;
+
+    // What makes a call of a procedure value wrong, reported where the call's name or the
+    // argument is.
+    let at_argument = |reason: &Relation| -> Result<Relation, Error> {
+        reason
+            .and(&f.calls.project(&["call", "name"])?)?
+            .and(&f.argument_spans)
+    };
+    let unknown = at_argument(&bound.and_not(&names)?)?;
+    report(found, &unknown, |row| {
+        format!(
+            "`{}` has no parameter named `{}`",
+            row.text("name"),
+            row.text("parameter")
+        )
+    });
+    let unbound = at_argument(&positional.and_not(&only.project(&["argument"])?)?)?;
+    report(found, &unbound, |_| {
+        "say which parameter this argument is for, as in `name: value`".to_owned()
+    });
+    let known = bound.and(&names)?;
+    let doubled = at_argument(&more_than_one(
+        &known,
+        "argument",
+        &["argument", "call", "parameter"],
+    )?)?;
+    report(found, &doubled, |row| {
+        format!("`{}` is given more than once", row.text("parameter"))
+    });
+    let mistyped = at_argument(&unfitting(
+        f,
+        &known.and(&parameters)?.and(&v.expression_types)?,
+        "type",
+        "parameter_type",
+    )?)?;
+    report(found, &mistyped, |row| {
+        format!(
+            "`{}` takes `{}`, but this argument is `{}`",
+            row.text("parameter"),
+            row.text("parameter_type"),
+            row.text("type")
+        )
+    });
+    let mispassed = at_argument(&known.and_not(&constant("mode", "const"))?)?;
+    report(found, &mispassed, |row| {
+        format!(
+            "`{}` doesn't change `{}`, so pass it without `{}`",
+            row.text("name"),
+            row.text("parameter"),
+            row.text("mode")
+        )
+    });
+    let missing = names
+        .and_not(&known.project(&["call", "parameter"])?)?
+        .and(&f.calls.project(&["call", "name"])?)?
+        .and(&f.call_spans)?;
+    report(found, &missing, |row| {
+        format!(
+            "`{}` needs an argument for `{}`",
+            row.text("name"),
+            row.text("parameter")
+        )
+    });
+
+    // A function changes nothing, so it calls no procedure, by its name or as a value.
+    let functions = f
+        .operators
+        .and(&constant("kind", "function"))?
+        .project(&["routine"])?
+        .rename("routine", "caller")?;
+    let in_functions = held
+        .project(&["call"])?
+        .and(&f.calls.project(&["call", "caller"])?)?
+        .and(&functions)?
+        .and(&f.call_spans)?;
+    report(found, &in_functions, |_| {
+        "a function changes nothing, so it can't call a procedure".to_owned()
+    });
+
+    known.project(&["argument", "parameter"])
+}
+
+/// `{type}`: those of the `type`s of `types` that are procedure types.
+fn procedure_types(types: &Relation) -> Result<Relation, Error> {
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    for tuple in types.tuples() {
+        let row = Row {
+            relation: types,
+            tuple,
+        };
+        let ty = row.text("type");
+        if matches!(parse_type(ty), Some(TypeExpression::Procedure { .. })) {
+            rows.push(vec![ty.into()]);
+        }
+    }
+    Relation::new(vec![Attribute::new("type", Type::Text)], rows)
+}
+
+/// `{type, parameter, parameter_type}`: the parameters of each of the procedure types among the
+/// `type`s of `types`.
+fn procedure_parameters(types: &Relation) -> Result<Relation, Error> {
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    for tuple in types.tuples() {
+        let row = Row {
+            relation: types,
+            tuple,
+        };
+        let ty = row.text("type");
+        if let Some(TypeExpression::Procedure { heading, .. }) = parse_type(ty) {
+            for parameter in heading {
+                rows.push(vec![
+                    ty.into(),
+                    parameter.name.text.as_str().into(),
+                    parameter.ty.text().as_str().into(),
+                ]);
+            }
+        }
+    }
+    Relation::new(
+        vec![
+            Attribute::new("type", Type::Text),
+            Attribute::new("parameter", Type::Text),
+            Attribute::new("parameter_type", Type::Text),
+        ],
+        rows,
+    )
 }
 
 /// How the arguments of every call go to the parameters of every operator it could mean, as far
@@ -4763,6 +5078,12 @@ struct Bindings {
     calls: Relation,
     /// `{call, candidate}`: each call, and every operator it could mean.
     pairs: Relation,
+    /// `{call, candidate}`: those of `pairs` where a call expression names a procedure, which
+    /// binds some of its arguments rather than calling it, making a procedure value of it.
+    values: Relation,
+    /// `{call, candidate}`: those of `values` whose procedure has a `var` or `out` parameter,
+    /// which a procedure value can't have, since a value can't hold a variable to change.
+    unbindable: Relation,
     /// `{candidate, parameter, parameter_type, parameter_mode}`: the parameters of each operator.
     parameters: Relation,
     /// `{argument, call, candidate, parameter}`: the parameter each argument goes to, in each
@@ -4797,16 +5118,27 @@ impl Bindings {
                     times Relation{ {kind: "procedure"} },
             };
 
-            const pairs: Relation {call: Integer, candidate: Integer} =
+            const values: Relation {call: Integer, candidate: Integer} =
                 calls
-                join (f.operators rename {routine as candidate})
+                where kind = "function"
+                join (f.operators where kind = "procedure" rename {routine as candidate})
                 project {call, candidate};
+
+            const pairs: Relation {call: Integer, candidate: Integer} = union{
+                calls join (f.operators rename {routine as candidate}) project {call, candidate},
+                values,
+            };
 
             const parameters: Relation {
                 candidate: Integer, parameter: Text, parameter_type: Text, parameter_mode: Text,
             } = f.parameters project {
                 routine as candidate, parameter, type as parameter_type, mode as parameter_mode,
             };
+
+            const unbindable: Relation {call: Integer, candidate: Integer} =
+                values
+                matching (parameters where parameter_mode <> "const")
+                project {call, candidate};
 
             const parameter_names: Relation {candidate: Integer, parameter: Text} =
                 parameters project {candidate, parameter};
@@ -4829,14 +5161,24 @@ impl Bindings {
                 .and_not(&expressions)?
                 .and(&constant("kind", "procedure"))?)?;
 
-        // Every argument tried against every operator its call could mean.
-        let pairs = calls
+        // Every argument tried against every operator its call could mean, a call expression's
+        // against the procedures of its name too, whose arguments it binds.
+        let operators = f
+            .operators
+            .rename_all(&[("routine", "candidate")])?
+            .project(&["candidate", "name", "kind"])?;
+        let values = names
+            .and(&expressions)?
             .and(
-                &f.operators
-                    .rename_all(&[("routine", "candidate")])?
-                    .project(&["candidate", "name", "kind"])?,
+                &operators
+                    .and(&constant("kind", "procedure"))?
+                    .project(&["candidate", "name"])?,
             )?
             .project(&["call", "candidate"])?;
+        let pairs = calls
+            .and(&operators)?
+            .project(&["call", "candidate"])?
+            .or(&values)?;
         let parameters = f
             .parameters
             .project(&["routine", "parameter", "type", "mode"])?
@@ -4845,6 +5187,9 @@ impl Bindings {
                 ("type", "parameter_type"),
                 ("mode", "parameter_mode"),
             ])?;
+        let unbindable = values
+            .and(&parameters.and_not(&constant("parameter_mode", "const"))?)?
+            .project(&["call", "candidate"])?;
         let parameter_names = parameters.project(&["candidate", "parameter"])?;
         let argument_calls = f.arguments.project(&["argument", "call"])?;
         let argument_variables = f
@@ -4970,6 +5315,8 @@ impl Bindings {
         Ok(Bindings {
             calls,
             pairs,
+            values,
+            unbindable,
             parameters,
             bound,
             named_unknown,
@@ -5043,8 +5390,8 @@ impl Bindings {
     fn wrong_type(&self, f: &Facts, types: &Relation) -> Result<Relation, Error> {
         // A parameter whose relation type has `...` in its heading, which only built-ins have,
         // takes any relation type that has the attributes it names, of the same types: Boolean,
-        // the type of the relations with no attributes, where it names none, and types that
-        // aren't declared types' names.
+        // the type of the relations with no attributes, where it names none, and the types
+        // written `Relation {...}`.
         // A parameter whose type has type variables or `_` in it, which only built-ins have,
         // takes any argument whose type matches it, giving each variable a type.
         /*
@@ -5089,7 +5436,7 @@ impl Bindings {
                 type: Text, parameter_type: Text,
             } = unequal
                 matching (open.types rename {type as parameter_type})
-                not matching (f.types where type <> "Boolean" project {type});
+                matching relation_types{unequal project {type}};
 
             const lacking: Relation {argument: Integer, candidate: Integer} =
                 generic
@@ -5129,11 +5476,7 @@ impl Bindings {
         )?;
         let generic = unequal
             .and(&open.rename("type", "parameter_type")?)?
-            .and_not(
-                &f.types
-                    .and_not(&constant("type", "Boolean"))?
-                    .project(&["type"])?,
-            )?;
+            .and(&relation_types(&unequal.project(&["type"])?)?)?;
         let lacking = generic
             .and(&required.rename("type", "parameter_type")?)?
             .and_not(&headings_of_types(&generic.project(&["type"])?)?)?
@@ -5145,10 +5488,12 @@ impl Bindings {
     /// arguments' types as `types` (`{expression, type}`) has them.
     fn fits(&self, f: &Facts, types: &Relation) -> Result<Relation, Error> {
         /*
+            -- A procedure value takes the parameters no argument goes to.
             const failed: Relation {call: Integer, candidate: Integer} = union{
                 self.named_unknown project {call, candidate},
                 self.unbound project {call, candidate},
-                self.missing project {call, candidate},
+                self.missing project {call, candidate} minus self.values,
+                self.unbindable,
                 self.doubled project {call, candidate},
                 self.wrong_mode project {call, candidate},
                 wrong_type{self, f, types} project {call, candidate},
@@ -5158,9 +5503,14 @@ impl Bindings {
             const fits: Relation {call: Integer, candidate: Integer} = self.pairs minus failed;
         */
         let mut failed = self.named_unknown.project(&["call", "candidate"])?;
+        let missing = self
+            .missing
+            .project(&["call", "candidate"])?
+            .and_not(&self.values)?;
         for reason in [
             &self.unbound,
-            &self.missing,
+            &missing,
+            &self.unbindable,
             &self.doubled,
             &self.wrong_mode,
             &self.wrong_type(f, types)?,
@@ -5444,6 +5794,9 @@ struct Variables {
     /// block, and in everything those statements contain. Global variables are in scope too,
     /// wherever none of these has their name, but aren't among them.
     visible: Relation,
+    /// `{declaration, statement, variable}`: each variable in scope at each statement, a global
+    /// one among them where no parameter or local hides it.
+    in_scope: Relation,
     /// `{declaration}`: the variables a routine owns, rather than its caller: its `out`
     /// parameters and its local variables. They are the ones that start without a value, and
     /// the only ones whose values can be moved.
@@ -5779,6 +6132,7 @@ impl Variables {
             if more == values {
                 return Ok(Variables {
                     visible,
+                    in_scope,
                     owned,
                     bound,
                     assigned,
@@ -6298,9 +6652,17 @@ fn call_types(f: &Facts, bindings: &Bindings, types: &Relation) -> Result<Relati
         const generic: Relation {type: Text} =
             variables_of_types{results project {type}} project {type};
 
+        -- A call expression that names a procedure is a procedure value, of the parameters
+        -- its arguments don't go to.
+        const values: Relation {expression: Integer, type: Text} =
+            value_types{bindings, union{sole, only_fit} matching bindings.values}
+            join f.function_calls
+            project {expression, type};
+
         const typed: Relation {expression: Integer, type: Text} = union{
             results not matching generic project {expression, type},
             instantiated{results matching generic, given{bindings, f, types}},
+            values,
         };
     */
     let pairs = &bindings.pairs;
@@ -6315,14 +6677,81 @@ fn call_types(f: &Facts, bindings: &Bindings, types: &Relation) -> Result<Relati
         .and(&f.function_calls)?
         .and(&f.results.rename("routine", "candidate")?)?;
     let generic = variables_of_types(&results.project(&["type"])?)?.project(&["type"])?;
+    let values = value_types(bindings, &sole.or(&only_fit)?.and(&bindings.values)?)?
+        .and(&f.function_calls)?
+        .project(&["expression", "type"])?;
     let typed = results
         .and_not(&generic)?
         .project(&["expression", "type"])?
         .or(&instantiated(
             &results.and(&generic)?,
             &bindings.given(f, types)?,
-        )?)?;
+        )?)?
+        .or(&values)?;
     Ok(typed)
+}
+
+/// `{call, candidate, type}`: for each of `values` (`{call, candidate}`), where a call expression
+/// binds some arguments of a procedure, the type of the procedure value it makes: a procedure
+/// type of the parameters that none of the arguments go to.
+fn value_types(bindings: &Bindings, values: &Relation) -> Result<Relation, Error> {
+    /*
+        const left: Relation {
+            call: Integer, candidate: Integer, parameter: Text, parameter_type: Text,
+        } = values
+            join bindings.parameters
+            not matching bindings.bound
+            project {call, candidate, parameter, parameter_type};
+    */
+    let left = values
+        .and(&bindings.parameters)?
+        .and_not(
+            &bindings
+                .bound
+                .project(&["call", "candidate", "parameter"])?,
+        )?;
+
+    let mut headings: BTreeMap<(i64, i64), Vec<(String, String)>> = BTreeMap::new();
+    for tuple in values.tuples() {
+        let row = Row {
+            relation: values,
+            tuple,
+        };
+        headings
+            .entry((row.integer("call"), row.integer("candidate")))
+            .or_default();
+    }
+    for tuple in left.tuples() {
+        let row = Row {
+            relation: &left,
+            tuple,
+        };
+        if let Some(heading) = headings.get_mut(&(row.integer("call"), row.integer("candidate"))) {
+            heading.push((
+                row.text("parameter").to_owned(),
+                row.text("parameter_type").to_owned(),
+            ));
+        }
+    }
+
+    let rows: Vec<Vec<Value>> = headings
+        .into_iter()
+        .map(|((call, candidate), heading)| {
+            vec![
+                call.into(),
+                candidate.into(),
+                procedure_type(heading).into(),
+            ]
+        })
+        .collect();
+    Relation::new(
+        vec![
+            Attribute::new("call", Type::Integer),
+            Attribute::new("candidate", Type::Integer),
+            Attribute::new("type", Type::Text),
+        ],
+        rows,
+    )
 }
 
 /// `{expression, type}`: the type of each operation whose signature is known: that signature's

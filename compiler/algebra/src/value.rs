@@ -2,7 +2,9 @@
 //!
 //! A value is a scalar, of one of a few built-in types, or a relation, whose type is its heading.
 //! An ephemeral value is a scalar too: the number of something the runtime has open while the
-//! program runs, such as a stream, so that it can be held in relations like any other value.
+//! program runs, such as a stream, so that it can be held in relations like any other value. So
+//! is a procedure value: which procedure it is, and the arguments it has bound, so that two
+//! with the same procedure and equal arguments are equal.
 //! User-defined types with possreps, and tuple-valued attributes, will come later. Values of
 //! different types are never compared with each other, because every attribute has a single
 //! type; the derived ordering across variants exists only so that tuples can be sorted.
@@ -37,6 +39,8 @@ pub enum Type {
     /// The ephemeral values, the numbers of what the runtime has open, such as streams: which
     /// kind of thing each is, and what can be done with it, is the checker's concern.
     Ephemeral,
+    /// The procedure values, of every heading, which is the checker's concern.
+    Procedure,
     /// The relations with this heading.
     Relation(Heading),
 }
@@ -54,7 +58,7 @@ impl Type {
         match self {
             Type::Boolean => Some(2),
             Type::Approximate => Some((1 << 64) - (1 << 53) - 1),
-            Type::Integer | Type::Text | Type::Ephemeral => None,
+            Type::Integer | Type::Text | Type::Ephemeral | Type::Procedure => None,
             Type::Relation(heading) => {
                 let mut tuples: u128 = 1;
                 for attribute in heading.attributes() {
@@ -116,9 +120,9 @@ impl Type {
                     })
                     .collect()
             }
-            // Integer, Text, and ephemeral values have infinitely many values, and Approximate
-            // more than the limit.
-            Type::Integer | Type::Text | Type::Ephemeral | Type::Approximate => {
+            // Integer, Text, ephemeral values, and procedure values have infinitely many
+            // values, and Approximate more than the limit.
+            Type::Integer | Type::Text | Type::Ephemeral | Type::Procedure | Type::Approximate => {
                 unreachable!("a type with more values than the limit")
             }
         })
@@ -134,6 +138,7 @@ impl fmt::Display for Type {
             Type::Text => f.write_str("Text"),
             Type::Approximate => f.write_str("Approximate"),
             Type::Ephemeral => f.write_str("Ephemeral"),
+            Type::Procedure => f.write_str("Procedure"),
             Type::Relation(heading) => {
                 f.write_str("Relation {")?;
                 for (i, attribute) in heading.attributes().iter().enumerate() {
@@ -191,6 +196,7 @@ pub enum Value {
     Approximate(Approximate),
     Relation(RelationValue),
     Ephemeral(Ephemeral),
+    Procedure(Procedure),
 }
 
 /// Something the runtime has open while the program runs, such as a stream, by the number the
@@ -210,6 +216,66 @@ impl From<Ephemeral> for Value {
     }
 }
 
+/// A procedure value: the procedure, by the number the generated program knows it by, and the
+/// arguments it has bound, by their parameters' names, in the order of the names. Two are equal
+/// when they are the same procedure with equal arguments bound.
+///
+/// It is held behind one shared pointer, so that a value holding one is no larger than any other.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Procedure(Arc<Bound>);
+
+/// What a procedure value is made of.
+#[derive(Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Bound {
+    procedure: u32,
+    arguments: Vec<(Arc<str>, Value)>,
+}
+
+impl Procedure {
+    /// The procedure numbered `procedure`, with `bound` bound, in any order.
+    pub fn new(procedure: u32, bound: Vec<(&str, Value)>) -> Procedure {
+        let mut arguments: Vec<(Arc<str>, Value)> = bound
+            .into_iter()
+            .map(|(name, value)| (Arc::from(name), value))
+            .collect();
+        arguments.sort_by(|a, b| a.0.cmp(&b.0));
+        Procedure(Arc::new(Bound {
+            procedure,
+            arguments,
+        }))
+    }
+
+    /// The number of the procedure.
+    pub fn procedure(&self) -> u32 {
+        self.0.procedure
+    }
+
+    /// The argument bound to the parameter `name`, if any.
+    pub fn bound(&self, name: &str) -> Option<&Value> {
+        self.0
+            .arguments
+            .iter()
+            .find(|(parameter, _)| &**parameter == name)
+            .map(|(_, value)| value)
+    }
+}
+
+impl fmt::Display for Procedure {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "<procedure {}", self.0.procedure)?;
+        for (name, value) in &self.0.arguments {
+            write!(f, ", {name}: {value}")?;
+        }
+        f.write_str(">")
+    }
+}
+
+impl From<Procedure> for Value {
+    fn from(procedure: Procedure) -> Value {
+        Value::Procedure(procedure)
+    }
+}
+
 /// An Integer too large for an `i64`, as a value holds one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BigInteger(Arc<BigInt>);
@@ -223,7 +289,8 @@ impl Value {
             | (Value::Integer(_) | Value::BigInteger(_), Type::Integer)
             | (Value::Text(_), Type::Text)
             | (Value::Approximate(_), Type::Approximate)
-            | (Value::Ephemeral(_), Type::Ephemeral) => true,
+            | (Value::Ephemeral(_), Type::Ephemeral)
+            | (Value::Procedure(_), Type::Procedure) => true,
             (Value::Relation(relation), Type::Relation(heading)) => {
                 relation.relation().layout() == heading.attributes()
             }
@@ -239,6 +306,7 @@ impl Value {
             Value::Approximate(_) => Type::Approximate,
             Value::Relation(relation) => Type::Relation(relation.heading()),
             Value::Ephemeral(_) => Type::Ephemeral,
+            Value::Procedure(_) => Type::Procedure,
         }
     }
 
@@ -262,6 +330,7 @@ impl Value {
             Value::Approximate(_) => 3,
             Value::Relation(_) => 4,
             Value::Ephemeral(_) => 5,
+            Value::Procedure(_) => 6,
         }
     }
 
@@ -290,6 +359,7 @@ impl Ord for Value {
             (Value::Approximate(left), Value::Approximate(right)) => left.cmp(right),
             (Value::Relation(left), Value::Relation(right)) => left.cmp(right),
             (Value::Ephemeral(left), Value::Ephemeral(right)) => left.cmp(right),
+            (Value::Procedure(left), Value::Procedure(right)) => left.cmp(right),
             _ => self.compare_forms(other),
         }
     }
@@ -509,6 +579,7 @@ impl fmt::Display for Value {
             Value::Approximate(approximate) => write!(f, "{approximate}"),
             Value::Relation(relation) => write!(f, "{}", relation.relation()),
             Value::Ephemeral(ephemeral) => write!(f, "{ephemeral}"),
+            Value::Procedure(procedure) => write!(f, "{procedure}"),
         }
     }
 }

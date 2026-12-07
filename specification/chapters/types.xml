@@ -10,7 +10,7 @@
   in common (see <ref to="subtypes"/>).</p>
 
   <grammar>
-    <production name="type"><nt>type-name</nt> | <nt>relation-type</nt> | <nt>type-variable</nt></production>
+    <production name="type"><nt>type-name</nt> | <nt>relation-type</nt> | <nt>procedure-type</nt> | <nt>type-variable</nt></production>
   </grammar>
 
   <p>A value is never converted to another type to fit where it is used. An operator takes only
@@ -111,6 +111,25 @@
     <code>0</code> to <code>10FFFF</code> except the surrogates, from <code>D800</code> to
     <code>DFFF</code>. Two Texts are equal when they have the same characters in the same order.
     Texts aren't normalized, so two Texts that look alike can be different values.</p>
+  </section>
+
+  <section id="procedure-types">
+    <title>Procedure types</title>
+
+    <grammar>
+      <production name="procedure-type"><t>Procedure</t> <t>{</t> ( <nt>name</nt> <t>:</t> <nt>type</nt> ( <t>,</t> <nt>name</nt> <t>:</t> <nt>type</nt> )* <t>,</t>? )? <t>}</t></production>
+    </grammar>
+
+    <p>A <term>procedure value</term> is a procedure with some of its arguments given already:
+    calling it runs the procedure with those arguments and the rest, which the call gives (see
+    <ref to="procedure-values"/>). Its type is a <term>procedure type</term>, which names the
+    parameters still to be given, each with its type, in no particular order:
+    <code>Procedure {name: Text}</code> is the type of the procedure values that are called
+    with a Text named <code>name</code>, and <code>Procedure {}</code> of those called with
+    nothing. Every parameter of a procedure type is <code>const</code>, so a procedure with a
+    <code>var</code> or <code>out</code> parameter can't be a procedure value. Two procedure
+    values are equal when they are the same procedure with equal arguments given, and a
+    procedure value isn't a relation.</p>
   </section>
 
   <section id="ephemeral-types">

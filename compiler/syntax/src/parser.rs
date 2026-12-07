@@ -100,6 +100,7 @@ enum Others {
     Allowed,
     Nested,
     Literal,
+    Procedure,
 }
 
 /// Whether an attribute that a relational operator names can be given a new name with `as`.
@@ -522,6 +523,14 @@ impl<'s> Parser<'s> {
                 name,
             });
         }
+        if self.word_at(0) == Some("Procedure") && self.symbol_at(1, "{") {
+            let start = self.keyword().start;
+            let (heading, _, end) = self.attribute_types(Others::Procedure)?;
+            return Some(TypeExpression::Procedure {
+                heading,
+                span: start..end,
+            });
+        }
         if self.word_at(0) != Some("Relation") {
             return self
                 .name("a type", Highlight::Type)
@@ -586,6 +595,10 @@ impl<'s> Parser<'s> {
                          `...`"
                             .to_owned(),
                     ),
+                    (Others::Procedure, _) => self.error(
+                        at,
+                        "a procedure type names every parameter, so it can't have `...`".to_owned(),
+                    ),
                 }
                 if !self.eat_symbol(",") {
                     break;
@@ -646,6 +659,9 @@ impl<'s> Parser<'s> {
             }
             Others::Literal => {
                 Some("a relation literal's heading names every attribute, so it can't have `_`")
+            }
+            Others::Procedure => {
+                Some("a procedure type names every parameter, so it can't have `_`")
             }
         };
         if let Some(message) = message {
@@ -2649,6 +2665,38 @@ mod tests {
         assert_eq!(
             problems("procedure p{} [ if a then [ ] else call q{}; ];"),
             [problem("expected `[`, found `call`", "call")]
+        );
+    }
+
+    #[test]
+    fn procedure_types_name_their_parameters() {
+        let src = "procedure p{h: Procedure {timer: Timer, count: Integer}, n: Procedure {}} [ ];";
+        assert_eq!(problems(src), []);
+        let file = parse(src).file;
+        let types: Vec<String> = operators(&file)[0]
+            .parameters
+            .iter()
+            .map(|parameter| parameter.ty.text())
+            .collect();
+        assert_eq!(
+            types,
+            ["Procedure {count: Integer, timer: Timer}", "Procedure {}"]
+        );
+
+        // A procedure type names every parameter.
+        assert_eq!(
+            problems("procedure p{h: Procedure {a: Integer, ...}} [ ];"),
+            [problem(
+                "a procedure type names every parameter, so it can't have `...`",
+                "..."
+            )]
+        );
+        assert_eq!(
+            problems("procedure p{h: Procedure {_: Integer}} [ ];"),
+            [problem(
+                "a procedure type names every parameter, so it can't have `_`",
+                "_"
+            )]
         );
     }
 

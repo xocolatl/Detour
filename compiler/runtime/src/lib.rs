@@ -23,7 +23,9 @@ use std::process::{self, ExitCode};
 
 use detour_algebra::{Attribute, Relconst, Undefined, operators};
 
-pub use detour_algebra::{Approximate, Ephemeral, Heading, Integer, Relation, Text, Type, Value};
+pub use detour_algebra::{
+    Approximate, Ephemeral, Heading, Integer, Procedure, Relation, Text, Type, Value,
+};
 
 /// What the runtime supplies to a program: one field for each attribute of the heading of the
 /// prelude's `program` declaration. A program's own `program` takes whichever of them it asks
@@ -543,7 +545,7 @@ fn attributes(heading: &[(&str, Type)]) -> Vec<Attribute> {
 /// The values of a tuple's attributes, of each type, as the values that `extend` and `replace`
 /// compute read them. The checker makes sure each attribute is read as its own type.
 pub mod attribute {
-    use detour_algebra::{Approximate, Ephemeral, Integer, Relation, Text, Value};
+    use detour_algebra::{Approximate, Ephemeral, Integer, Procedure, Relation, Text, Value};
 
     /// An Integer, which a value holds in one of two forms (see [`Value`]), so it is given
     /// here as one Integer, of its own.
@@ -587,6 +589,13 @@ pub mod attribute {
             other => unreachable!("{other} read as an ephemeral value"),
         }
     }
+
+    pub fn procedure(value: &Value) -> &Procedure {
+        match value {
+            Value::Procedure(procedure) => procedure,
+            other => unreachable!("{other} read as a procedure value"),
+        }
+    }
 }
 
 /// A Rust type that holds the values of a Detour type, read from the engine's values as
@@ -628,6 +637,12 @@ impl FromValue for Relation {
 impl FromValue for Ephemeral {
     fn from_value(value: &Value) -> Self {
         attribute::ephemeral(value)
+    }
+}
+
+impl FromValue for Procedure {
+    fn from_value(value: &Value) -> Self {
+        attribute::procedure(value).clone()
     }
 }
 

@@ -73,6 +73,12 @@
 //! on, and `commit` breaks out of the innermost. A transaction does nothing more yet: until
 //! there is error handling, any error ends the program, so every transaction commits.
 //!
+//! Procedure values. A procedure value is data, not a closure, so that two can be compared and
+//! held in relations: the number of its procedure, and the arguments it has bound, as values.
+//! Each procedure made a value gets its number where that is first generated, and the function
+//! `__call` calls whichever procedure a value has, with its bound arguments and the rest, each
+//! read back from a value into the Rust type its parameter takes.
+//!
 //! The database. A program's global variables are the fields of a struct, `__Database`, of
 //! which there is one, in a static behind a mutex, made with each variable's value before the
 //! program starts. Reading a global takes the lock, copies the value, and lets go, and
@@ -92,9 +98,9 @@ use detour_check::{Checked, Declaration, Source};
 use detour_syntax::ast::relation_type;
 use detour_syntax::ast::{
     Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed, Constant,
-    Expression, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, Parameter, Program,
-    Renaming, Restrictor, Statement, Test, Transaction, TupleLiteral, TypeExpression,
-    UnaryOperator,
+    Expression, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind,
+    Parameter, Program, Renaming, Restrictor, Statement, Test, Transaction, TupleLiteral,
+    TypeExpression, UnaryOperator,
 };
 use detour_syntax::parser::parse_type;
 
@@ -438,6 +444,10 @@ pub fn generate(checked: &Checked, source: &str) -> Result<String, InternalError
         first = false;
         generator.routine(name, parameters, result, body, &mut out)?;
     }
+    if !generator.values.borrow().is_empty() || generator.calls_values.get() {
+        out.push('\n');
+        generator.dispatch(&mut out)?;
+    }
     out.push_str("}\n");
 
     Ok(out)
@@ -502,6 +512,10 @@ struct Generator<'c> {
     transactions: RefCell<Vec<usize>>,
     /// The program's global variables, in the order they are declared, with their types.
     globals: Vec<(&'c Local, String)>,
+    /// The procedures made procedure values, numbered by their places here.
+    values: RefCell<Vec<Declaration>>,
+    /// Whether the program calls procedure values, and so needs `__call`.
+    calls_values: Cell<bool>,
 }
 
 impl<'c> Generator<'c> {
@@ -565,11 +579,134 @@ impl<'c> Generator<'c> {
             loops: RefCell::new(Vec::new()),
             transactions: RefCell::new(Vec::new()),
             globals,
+            values: RefCell::new(Vec::new()),
+            calls_values: Cell::new(false),
         }
     }
 
     /// One routine, a function, a procedure, or the program, as a Rust function called `name`.
     /// A function's `result` is the type it returns.
+    /// The number of the procedure declared at `declaration`, as a procedure value.
+    fn value_number(&self, declaration: Declaration) -> usize {
+        let mut values = self.values.borrow_mut();
+        match values.iter().position(|known| *known == declaration) {
+            Some(number) => number,
+            None => {
+                values.push(declaration);
+                values.len() - 1
+            }
+        }
+    }
+
+    /// The function that calls a procedure value, as a Rust item of the `program` module: it
+    /// calls the procedure the value has, with each of its parameters given the argument the
+    /// value has bound to it, or else the one given with the call, read back from a value.
+    fn dispatch(&self, out: &mut String) -> Result<(), InternalError> {
+        out.push_str(
+            "    /// Calls the procedure that `procedure` has, with the arguments it has bound and \
+             those `given`.\n\
+             \x20   fn __call(procedure: &::detour_runtime::Procedure, \
+             given: ::std::vec::Vec<(&str, ::detour_runtime::Value)>) {\n\
+             \x20       let argument = |name: &str| -> ::detour_runtime::Value {\n\
+             \x20           match procedure.bound(name) {\n\
+             \x20               Some(value) => value.clone(),\n\
+             \x20               None => given.iter().find(|(given, _)| *given == name)\
+             .map(|(_, value)| value.clone()).expect(\"an argument the checker made sure of\"),\n\
+             \x20           }\n\
+             \x20       };\n\
+             \x20       match procedure.procedure() {\n",
+        );
+        let values = self.values.borrow().clone();
+        for (number, declaration) in values.iter().enumerate() {
+            let (function, written) = self.callee(declaration)?;
+            let mut passed = Vec::new();
+            for parameter in &function.parameters {
+                let ty = parameter.ty.text();
+                let read = format!(
+                    "<{} as ::detour_runtime::FromValue>::from_value(&argument({:?}))",
+                    rust_type(&ty)?,
+                    parameter.name.text
+                );
+                passed.push(if is_copy(&ty) {
+                    read
+                } else {
+                    format!("&{read}")
+                });
+            }
+            out.push_str(&format!(
+                "            {number} => {},\n",
+                call(function, &written, &passed, None)?
+            ));
+        }
+        out.push_str(
+            "            _ => unreachable!(\"a procedure value of no procedure\"),\n\
+             \x20       }\n\
+             \x20   }\n",
+        );
+        Ok(())
+    }
+
+    /// The procedure value that a call expression makes of the procedure declared at
+    /// `declaration`, binding `arguments` (each with where it is written, the parameter it goes
+    /// to, and its value), as a Rust expression.
+    fn bound(
+        &self,
+        scope: &Scope,
+        declaration: Declaration,
+        arguments: &[(usize, String, &Expression)],
+    ) -> Result<String, InternalError> {
+        let (function, _) = self.callee(&declaration)?;
+        let mut bound = Vec::new();
+        for (_, parameter, value) in arguments {
+            let Some(declared) = function
+                .parameters
+                .iter()
+                .find(|declared| declared.name.text == *parameter)
+            else {
+                return internal(format!("no parameter `{parameter}`"));
+            };
+            bound.push(format!(
+                "({parameter:?}, ::detour_runtime::Value::from({}))",
+                self.value(scope, value, &declared.ty.text())?
+            ));
+        }
+        Ok(format!(
+            "::detour_runtime::Procedure::new({}, ::std::vec![{}])",
+            self.value_number(declaration),
+            bound.join(", ")
+        ))
+    }
+
+    /// A call of the procedure value that the variable `name`, in `scope` with the procedure type
+    /// `ty`, holds, as a Rust statement: each argument is given as a value, by its parameter.
+    fn value_call(&self, scope: &Scope, call: &Call, ty: &str) -> Result<String, InternalError> {
+        self.calls_values.set(true);
+        let Some(TypeExpression::Procedure { heading, .. }) = parse_type(ty) else {
+            return internal(format!("`{}` holds no procedure value", call.name.text));
+        };
+        let held = self.argument(scope, &Expression::Name(call.name.clone()), ty)?;
+        let mut given = Vec::new();
+        for argument in &call.arguments {
+            let Some(parameter) = self.checked.parameter(argument.span.start) else {
+                return internal("an argument with no parameter");
+            };
+            let Some(declared) = heading
+                .iter()
+                .find(|declared| declared.name.text == parameter)
+            else {
+                return internal(format!("no parameter `{parameter}`"));
+            };
+            given.push(format!(
+                "({parameter:?}, ::detour_runtime::Value::from({}))",
+                self.value(scope, &argument.value, &declared.ty.text())?
+            ));
+        }
+        Ok(format!(
+            "self::__call({held}, ::std::vec![{}]);",
+            given.join(", ")
+        ))
+    }
+
     /// The program's database, as Rust items of the `program` module: the struct of its global
     /// variables, the static that holds the one there is, made with each variable's value, and
     /// the functions that read it and change it. A global declared without a value holds a
@@ -897,8 +1034,14 @@ impl<'c> Generator<'c> {
         })
     }
 
-    /// A call statement, made where `scope` is in scope, as a Rust statement.
+    /// A call statement, made where `scope` is in scope, as a Rust statement. One whose name is
+    /// a variable holding a procedure value calls the value.
     fn call(&self, scope: &Scope, call: &Call) -> Result<String, InternalError> {
+        if let Some((_, ty)) = scope.get(call.name.text.as_str())
+            && ty.starts_with("Procedure {")
+        {
+            return self.value_call(scope, call, ty);
+        }
         let Some(declaration) = self.checked.resolution(call.name.span.start) else {
             return internal(format!("`{}` didn't resolve", call.name.text));
         };
@@ -2136,6 +2279,9 @@ impl<'c> Generator<'c> {
                 };
                 arguments.push((written, parameter, &argument.value));
             }
+            if self.callee(&declaration)?.0.kind == OperatorKind::Procedure {
+                return self.bound(scope, declaration, &arguments);
+            }
             let result = self.checked.expression_type(&operation.span());
             return self.invoke(scope, &declaration, &arguments, result.as_deref());
         }
@@ -2760,6 +2906,7 @@ fn tuple_bindings(reads: &[(String, String)]) -> Vec<String> {
                 "Boolean" => ("boolean", "*"),
                 "Approximate" => ("approximate", "*"),
                 ephemeral if EPHEMERAL.contains(&ephemeral) => ("ephemeral", ""),
+                procedure if procedure.starts_with("Procedure {") => ("procedure", ""),
                 _ => ("relation", ""),
             };
             format!(
@@ -2860,6 +3007,9 @@ fn rust_type(name: &str) -> Result<String, InternalError> {
     if EPHEMERAL.contains(&name) {
         return Ok("::detour_runtime::Ephemeral".to_owned());
     }
+    if name.starts_with("Procedure {") {
+        return Ok("::detour_runtime::Procedure".to_owned());
+    }
     match name {
         "Boolean" => Ok("::core::primitive::bool".to_owned()),
         "Integer" => Ok("::detour_runtime::Integer".to_owned()),
@@ -2880,6 +3030,7 @@ fn engine_type(name: &str) -> Result<String, InternalError> {
         "Text" => "Text",
         "Approximate" => "Approximate",
         _ if EPHEMERAL.contains(&name) => "Ephemeral",
+        _ if name.starts_with("Procedure {") => "Procedure",
         _ => {
             let Some(TypeExpression::Relation {
                 heading,
@@ -3292,6 +3443,37 @@ mod program {
                 }
             }
         }",
+        );
+    }
+
+    #[test]
+    fn a_procedure_value_is_its_procedure_and_its_bound_arguments() {
+        let rust = generated(
+            r#"program {const output: WriteStream} [
+                   const greet = say{stream: output, greeting: "Hi"};
+                   call greet{name: "Bo"};
+               ];
+               procedure say{stream: WriteStream, greeting: Text, name: Text} [ ];"#,
+        );
+        contains(
+            &rust,
+            "let greet: ::detour_runtime::Procedure = ::detour_runtime::Procedure::new(0, \
+             ::std::vec![(\"stream\", ::detour_runtime::Value::from(output)), \
+             (\"greeting\", ::detour_runtime::Value::from(\
+             ::detour_runtime::Text::literal(\"Hi\")))]);",
+        );
+        contains(
+            &rust,
+            "self::__call(&greet, ::std::vec![(\"name\", ::detour_runtime::Value::from(\
+             ::detour_runtime::Text::literal(\"Bo\")))]);",
+        );
+        contains(
+            &rust,
+            "0 => self::say(<::detour_runtime::Ephemeral as ::detour_runtime::FromValue>::\
+             from_value(&argument(\"stream\")), &<::detour_runtime::Text as \
+             ::detour_runtime::FromValue>::from_value(&argument(\"greeting\")), \
+             &<::detour_runtime::Text as ::detour_runtime::FromValue>::from_value(\
+             &argument(\"name\"))),",
         );
     }
 

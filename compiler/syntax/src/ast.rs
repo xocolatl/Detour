@@ -110,6 +110,12 @@ pub enum TypeExpression {
     /// `type T`, a type variable: in a built-in's heading, whatever type its argument gives it,
     /// the same type wherever `type T` appears there.
     Variable { name: Name, span: Span },
+    /// `Procedure {name: Type}`, the type of the procedure values whose parameters still to be
+    /// given are those, all `const`.
+    Procedure {
+        heading: Vec<AttributeType>,
+        span: Span,
+    },
 }
 
 /// An attribute that a projection or a renaming names, and the name it has in the result:
@@ -141,9 +147,9 @@ impl TypeExpression {
     pub fn span(&self) -> Span {
         match self {
             TypeExpression::Named(name) => name.span.clone(),
-            TypeExpression::Relation { span, .. } | TypeExpression::Variable { span, .. } => {
-                span.clone()
-            }
+            TypeExpression::Relation { span, .. }
+            | TypeExpression::Variable { span, .. }
+            | TypeExpression::Procedure { span, .. } => span.clone(),
         }
     }
 
@@ -155,6 +161,11 @@ impl TypeExpression {
         match self {
             TypeExpression::Named(name) => name.text.clone(),
             TypeExpression::Variable { name, .. } => format!("type {}", name.text),
+            TypeExpression::Procedure { heading, .. } => procedure_type(
+                heading
+                    .iter()
+                    .map(|parameter| (parameter.name.text.clone(), parameter.ty.text())),
+            ),
             TypeExpression::Relation {
                 heading, others, ..
             } => {
@@ -176,6 +187,10 @@ impl TypeExpression {
         match self {
             TypeExpression::Named(name) => vec![name],
             TypeExpression::Variable { .. } => Vec::new(),
+            TypeExpression::Procedure { heading, .. } => heading
+                .iter()
+                .flat_map(|parameter| parameter.ty.names())
+                .collect(),
             TypeExpression::Relation { heading, .. } => heading
                 .iter()
                 .flat_map(|attribute| attribute.ty.names())
@@ -200,6 +215,20 @@ pub fn relation_type(attributes: impl IntoIterator<Item = (String, String)>) -> 
         .collect();
 
     format!("Relation {{{}}}", attributes.join(", "))
+}
+
+/// The canonical text of the procedure type whose parameters still to be given have these names
+/// and types: `Procedure {a: A, b: B}`, with the parameters in the order of their names, or
+/// `Procedure {}` with none.
+pub fn procedure_type(parameters: impl IntoIterator<Item = (String, String)>) -> String {
+    let mut parameters: Vec<(String, String)> = parameters.into_iter().collect();
+    parameters.sort();
+    let parameters: Vec<String> = parameters
+        .iter()
+        .map(|(name, ty)| format!("{name}: {ty}"))
+        .collect();
+
+    format!("Procedure {{{}}}", parameters.join(", "))
 }
 
 /// The canonical text of the relation types whose headings have these attributes and types, and
