@@ -116,6 +116,11 @@ pub enum TypeExpression {
         heading: Vec<AttributeType>,
         span: Span,
     },
+    /// `Tuple {name: Type}`, the type of the tuples with that heading.
+    Tuple {
+        heading: Vec<AttributeType>,
+        span: Span,
+    },
 }
 
 /// An attribute that a projection or a renaming names, and the name it has in the result:
@@ -149,14 +154,16 @@ impl TypeExpression {
             TypeExpression::Named(name) => name.span.clone(),
             TypeExpression::Relation { span, .. }
             | TypeExpression::Variable { span, .. }
-            | TypeExpression::Procedure { span, .. } => span.clone(),
+            | TypeExpression::Procedure { span, .. }
+            | TypeExpression::Tuple { span, .. } => span.clone(),
         }
     }
 
     /// The type's canonical text, the same however the type is written: a declared type's
     /// name, `Relation {a: A, b: B}`, with the attributes in the order of their names and any
-    /// `...` last, or for the relations with no attributes, `Boolean`, which they are, or a type
-    /// variable's `type T`.
+    /// `...` last, or for the relations with no attributes, `Boolean`, which they are,
+    /// `Tuple {a: A, b: B}` and `Procedure {a: A, b: B}` likewise, or a type variable's
+    /// `type T`.
     pub fn text(&self) -> String {
         match self {
             TypeExpression::Named(name) => name.text.clone(),
@@ -165,6 +172,11 @@ impl TypeExpression {
                 heading
                     .iter()
                     .map(|parameter| (parameter.name.text.clone(), parameter.ty.text())),
+            ),
+            TypeExpression::Tuple { heading, .. } => tuple_type(
+                heading
+                    .iter()
+                    .map(|attribute| (attribute.name.text.clone(), attribute.ty.text())),
             ),
             TypeExpression::Relation {
                 heading, others, ..
@@ -181,17 +193,16 @@ impl TypeExpression {
         }
     }
 
-    /// The names of the declared types it is written with, a relation type's attributes'
-    /// included. A type variable's name isn't one.
+    /// The names of the declared types it is written with, those of the attributes of a
+    /// relation type or a tuple type, and of the parameters of a procedure type, included. A type
+    /// variable's name isn't one.
     pub fn names(&self) -> Vec<&Name> {
         match self {
             TypeExpression::Named(name) => vec![name],
             TypeExpression::Variable { .. } => Vec::new(),
-            TypeExpression::Procedure { heading, .. } => heading
-                .iter()
-                .flat_map(|parameter| parameter.ty.names())
-                .collect(),
-            TypeExpression::Relation { heading, .. } => heading
+            TypeExpression::Relation { heading, .. }
+            | TypeExpression::Procedure { heading, .. }
+            | TypeExpression::Tuple { heading, .. } => heading
                 .iter()
                 .flat_map(|attribute| attribute.ty.names())
                 .collect(),
@@ -215,6 +226,20 @@ pub fn relation_type(attributes: impl IntoIterator<Item = (String, String)>) -> 
         .collect();
 
     format!("Relation {{{}}}", attributes.join(", "))
+}
+
+/// The canonical text of the tuple type whose heading has these attributes and types:
+/// `Tuple {a: A, b: B}`, with the attributes in the order of their names, or `Tuple {}` with
+/// none.
+pub fn tuple_type(attributes: impl IntoIterator<Item = (String, String)>) -> String {
+    let mut attributes: Vec<(String, String)> = attributes.into_iter().collect();
+    attributes.sort();
+    let attributes: Vec<String> = attributes
+        .iter()
+        .map(|(name, ty)| format!("{name}: {ty}"))
+        .collect();
+
+    format!("Tuple {{{}}}", attributes.join(", "))
 }
 
 /// The canonical text of the procedure type whose parameters still to be given have these names
@@ -366,7 +391,8 @@ pub struct Call {
     pub span: Span,
 }
 
-/// `{a: 1, b}`: one tuple of a relation literal, where `b` is short for `b: b`.
+/// `{a: 1, b}`: a tuple literal, on its own or one of a relation literal's, where `b` is short
+/// for `b: b`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TupleLiteral {
     pub attributes: Vec<TupleAttribute>,
@@ -518,12 +544,15 @@ pub enum Expression {
         keyword: Span,
         span: Span,
     },
-    /// `Relation{ {a: 1}, ... }`, the relation of the tuples written, whose heading is inferred
-    /// from them, or `Relation {a: Integer} { ... }`, with its heading given, as an empty one
-    /// needs.
+    /// `{a: 1, b: "x"}`, the tuple with those attributes and values, whose heading is inferred
+    /// from them.
+    Tuple(TupleLiteral),
+    /// `Relation{ {a: 1}, t, ... }`, the relation of the tuples written, each an expression,
+    /// whose heading is inferred from them, or `Relation {a: Integer} { ... }`, with its heading
+    /// given, as an empty one needs.
     Relation {
         heading: Option<Vec<AttributeType>>,
-        tuples: Vec<TupleLiteral>,
+        tuples: Vec<Expression>,
         span: Span,
     },
     /// `+operand`, `-operand`, or `not operand`.
@@ -830,6 +859,7 @@ impl Expression {
             | Expression::Binary { span, .. }
             | Expression::If { span, .. }
             | Expression::Call(Call { span, .. })
+            | Expression::Tuple(TupleLiteral { span, .. })
             | Expression::Relation { span, .. }
             | Expression::Group { span, .. }
             | Expression::Ungroup { span, .. }

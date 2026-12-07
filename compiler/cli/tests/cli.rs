@@ -559,6 +559,71 @@ program {var exit_code: Integer} [ exit_code := count{half}; ];
 }
 
 #[test]
+fn tuples_are_values() {
+    let file = program(
+        "tuples.detour",
+        r#"program {var exit_code: Integer} [
+    const p = {y: "up", x: 1};
+    var q: Tuple {y: Text, x: Integer} := {y: "up", x: 1};
+    const r = Relation{ {at: p}, {at: {x: 2, y: "down"}}, {at: q} };
+    var bits := 0;
+    if p = q then [ bits := bits + 1; ];
+    if {} = {} then [ bits := bits + 2; ];
+    if count{r} = 2 then [ bits := bits + 4; ];
+    const pick = value_from{Relation{ {t: p} }};
+    if pick = p and pick <> {x: 2, y: "up"} then [ bits := bits + 8; ];
+    if {inner: {deep: Relation{ {n: 1} }}} = {inner: {deep: Relation{ {n: 1} }}} then [
+        bits := bits + 16;
+    ];
+    if count{r where at = {x: 2, y: "down"}} = 1 then [ bits := bits + 32; ];
+    exit_code := bits;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(63), "{}", stderr(&output));
+
+    // A function of a tuple type with finitely many values is a relation with a tuple for each.
+    let file = program(
+        "tuple_functions.detour",
+        r#"function on{t: Tuple {b: Boolean}} -> Boolean [ t = {b: true} ];
+function unit{t: Tuple {}} -> Boolean [ t = {} ];
+function same{p: Tuple {a: Boolean, b: Boolean}} -> Tuple {a: Boolean, b: Boolean} [ p ];
+program {var exit_code: Integer} [
+    var bits := 0;
+    if count{on} = 2 then [ bits := bits + 1; ];
+    if count{on where on} = 1 then [ bits := bits + 2; ];
+    if count{unit} = 1 then [ bits := bits + 4; ];
+    if count{same} = 4 then [ bits := bits + 8; ];
+    exit_code := bits;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(15), "{}", stderr(&output));
+
+    // A relation literal's tuples can be any tuples, not only literals.
+    let file = program(
+        "tuples_in_relations.detour",
+        r#"function pet{name: Text} -> Tuple {name: Text, legs: Integer} [ {name, legs: 4} ];
+program {var exit_code: Integer} [
+    const p = {a: 1, b: 2};
+    const typed = Relation {a: Integer, b: Integer} {p, {a: 3, b: 4}};
+    const pets = Relation{ {name: "Tweety", legs: 2}, pet{name: "Rex"} };
+    var bits := 0;
+    if count{Relation{p}} = 1 and Relation{p} <= typed then [ bits := bits + 1; ];
+    if count{pets where legs = 4} = 1 then [ bits := bits + 2; ];
+    if not (Relation{ {a: 9, b: 9} } <= typed) then [ bits := bits + 4; ];
+    if count{Relation{p, p, {b: 2, a: 1}}} = 1 then [ bits := bits + 8; ];
+    exit_code := bits;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(15), "{}", stderr(&output));
+}
+
+#[test]
 fn exists_says_whether_a_relation_has_tuples() {
     let file = program(
         "exists.detour",

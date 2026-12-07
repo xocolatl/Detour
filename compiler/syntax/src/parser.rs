@@ -92,15 +92,16 @@ const UNSUPPORTED_STATEMENTS: [&str; 1] = ["return"];
 /// The loosest operators but `implies`, which share their precedence: `or` and `xor`.
 const DISJUNCTIONS: &[BinaryOperator] = &[BinaryOperator::Or, BinaryOperator::Xor];
 
-/// Whether a heading can have `...` among its attributes, for any others: only a type's own
-/// heading can, which the checker allows only in the prelude's functions' parameters, and not an
-/// attribute's relation type, nor a relation literal's heading.
+/// Whether a heading can have `...` among its attributes, for any others: only a relation type's
+/// own heading can, which the checker allows only in the prelude's functions' parameters, and not
+/// an attribute's relation type, a relation literal's heading, a procedure type, or a tuple type.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Others {
     Allowed,
     Nested,
     Literal,
     Procedure,
+    Tuple,
 }
 
 /// Whether an attribute that a relational operator names can be given a new name with `as`.
@@ -531,6 +532,14 @@ impl<'s> Parser<'s> {
                 span: start..end,
             });
         }
+        if self.word_at(0) == Some("Tuple") && self.symbol_at(1, "{") {
+            let start = self.keyword().start;
+            let (heading, _, end) = self.attribute_types(Others::Tuple)?;
+            return Some(TypeExpression::Tuple {
+                heading,
+                span: start..end,
+            });
+        }
         if self.word_at(0) != Some("Relation") {
             return self
                 .name("a type", Highlight::Type)
@@ -599,6 +608,10 @@ impl<'s> Parser<'s> {
                         at,
                         "a procedure type names every parameter, so it can't have `...`".to_owned(),
                     ),
+                    (Others::Tuple, _) => self.error(
+                        at,
+                        "a tuple type names every attribute, so it can't have `...`".to_owned(),
+                    ),
                 }
                 if !self.eat_symbol(",") {
                     break;
@@ -663,6 +676,7 @@ impl<'s> Parser<'s> {
             Others::Procedure => {
                 Some("a procedure type names every parameter, so it can't have `_`")
             }
+            Others::Tuple => Some("a tuple type names every attribute, so it can't have `_`"),
         };
         if let Some(message) = message {
             self.error(span.clone(), message.to_owned());
@@ -1076,9 +1090,8 @@ impl<'s> Parser<'s> {
     ///
     /// An argument can give a relation's values for each of its tuples, with `per`, which is
     /// short for `extend`: `value per relation` is `relation extend {called := value}`, whose new
-    /// attribute is named after what is called, as an aggregate's attribute is, and
-    /// `{a: value, b: other} per relation` is `relation extend {a := value, b := other}`. `per`
-    /// is the loosest thing in an argument, and a keyword only where an operand follows it.
+    /// attribute is named after what is called, as an aggregate's attribute is. `per` is the
+    /// loosest thing in an argument, and a keyword only where an operand follows it.
     fn arguments(&mut self, called: &Name) -> Option<(Vec<Argument>, usize)> {
         self.expect_symbol("{")?;
 
@@ -1093,21 +1106,20 @@ impl<'s> Parser<'s> {
             } else {
                 None
             };
-            let value = if self.at_symbol("{") {
-                self.values_per_tuple()?
-            } else {
-                let value = self.expression()?;
-                if self.word_at(0) == Some("per") && self.operand_follows() {
-                    let keyword = self.keyword();
-                    let attribute = Name {
-                        text: called.text.clone(),
-                        span: keyword,
-                    };
-                    self.per(vec![Computed { attribute, value }], start)?
-                } else {
-                    value
-                }
-            };
+            let mut value = self.expression()?;
+            if self.word_at(0) == Some("per") && self.operand_follows() {
+                let keyword = self.keyword();
+                let attribute = Name {
+                    text: called.text.clone(),
+                    span: keyword,
+                };
+                let relation = self.expression()?;
+                value = Expression::Extend {
+                    span: start..relation.span().end,
+                    operand: Box::new(relation),
+                    attributes: vec![Computed { attribute, value }],
+                };
+            }
 
             let span = start..value.span().end;
             arguments.push(Argument {
@@ -1123,45 +1135,6 @@ impl<'s> Parser<'s> {
         let end = self.expect_symbol("}")?.end;
 
         Some((arguments, end))
-    }
-
-    /// `{a: value, b: other} per relation`, an argument that names the attributes it gives
-    /// `relation`'s tuples, at least one, each once.
-    fn values_per_tuple(&mut self) -> Option<Expression> {
-        let start = self.expect_symbol("{")?.start;
-        let mut attributes: Vec<Computed> = Vec::new();
-        loop {
-            let attribute = self.name("an attribute name", Highlight::Parameter)?;
-            if attributes
-                .iter()
-                .any(|other| other.attribute.text == attribute.text)
-            {
-                self.error(
-                    attribute.span.clone(),
-                    format!("`{}` is given more than once", attribute.text),
-                );
-            }
-            self.expect_symbol(":")?;
-            let value = self.expression()?;
-            attributes.push(Computed { attribute, value });
-            if !self.eat_symbol(",") || self.at_symbol("}") {
-                break;
-            }
-        }
-        self.expect_symbol("}")?;
-        self.expect_keyword("per")?;
-        self.per(attributes, start)
-    }
-
-    /// The relation after `per`, which `attributes` extend, as an argument that starts at
-    /// `start`.
-    fn per(&mut self, attributes: Vec<Computed>, start: usize) -> Option<Expression> {
-        let relation = self.expression()?;
-        Some(Expression::Extend {
-            span: start..relation.span().end,
-            operand: Box::new(relation),
-            attributes,
-        })
     }
 
     /// An expression, with its operators applied by precedence, from tightest to loosest:
@@ -1329,7 +1302,7 @@ impl<'s> Parser<'s> {
                 | TokenKind::Approximate
                 | TokenKind::Text
                 | TokenKind::UnterminatedText => true,
-                TokenKind::Symbol => matches!(self.text(token), "(" | "+" | "-"),
+                TokenKind::Symbol => matches!(self.text(token), "(" | "+" | "-" | "{"),
                 _ => false,
             },
             None => false,
@@ -1840,6 +1813,19 @@ impl<'s> Parser<'s> {
             {
                 self.braced_combination()
             }
+            // `{` starts a tuple literal. One written with `Tuple` is still read as one, so that
+            // the rest of it can be checked.
+            TokenKind::Symbol if &self.src[span.clone()] == "{" => {
+                self.tuple_literal().map(Expression::Tuple)
+            }
+            TokenKind::Word if &self.src[span.clone()] == "Tuple" && self.symbol_at(1, "{") => {
+                self.error(
+                    span,
+                    "a tuple is written without `Tuple`, as in `{name: value}`".to_owned(),
+                );
+                self.bump();
+                self.tuple_literal().map(Expression::Tuple)
+            }
             // A name followed by `{` is a call of a function, such as `area{width: 3, height: 4}`.
             TokenKind::Word if self.symbol_at(1, "{") => {
                 let name = self.name("a function name", Highlight::Function)?;
@@ -1880,11 +1866,15 @@ impl<'s> Parser<'s> {
 
     /// `Relation{ tuple, ... }`, whose heading is inferred from its tuples, or
     /// `Relation {name: Type, ...} { tuple, ... }`, with its heading given, as a relation with
-    /// no tuples needs, since there is nothing to infer it from. A `{` right after the first one
-    /// starts the tuples; anything else starts a heading, `}` included, as in `Relation {} {}`.
+    /// no tuples needs, since there is nothing to infer it from. Each tuple is an expression,
+    /// such as a tuple literal. What a heading starts with, `name:`, or the `}` of one with no
+    /// attributes, as in `Relation {} {}`, starts a heading, and anything else the tuples.
     fn relation_literal(&mut self) -> Option<Expression> {
         let start = self.keyword().start;
-        let heading = if self.symbol_at(1, "{") {
+        let starts_heading = self.symbol_at(1, "}")
+            || self.symbol_at(1, "...")
+            || (self.word_at(1).is_some() && self.symbol_at(2, ":"));
+        let heading = if !starts_heading {
             None
         } else {
             let (heading, _, end) = self.attribute_types(Others::Literal)?;
@@ -1902,7 +1892,7 @@ impl<'s> Parser<'s> {
         self.expect_symbol("{")?;
         let mut tuples = Vec::new();
         while !self.at_symbol("}") {
-            tuples.push(self.tuple_literal()?);
+            tuples.push(self.expression()?);
             if !self.eat_symbol(",") {
                 break;
             }
@@ -1916,8 +1906,8 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `{name: value, ...}`, a tuple of a relation literal, where `{name}` is short for
-    /// `{name: name}` and a trailing comma is allowed.
+    /// `{name: value, ...}`, a tuple literal, on its own or one of a relation literal's, where
+    /// `{name}` is short for `{name: name}` and a trailing comma is allowed.
     fn tuple_literal(&mut self) -> Option<TupleLiteral> {
         let start = self.expect_symbol("{")?.start;
 
@@ -2397,6 +2387,15 @@ mod tests {
             attributes.join(", ")
         }
 
+        fn tuple(literal: &TupleLiteral) -> String {
+            let attributes: Vec<String> = literal
+                .attributes
+                .iter()
+                .map(|a| format!("{}: {}", a.name.text, show(&a.value)))
+                .collect();
+            format!("{{{}}}", attributes.join(", "))
+        }
+
         fn show(expression: &Expression) -> String {
             match expression {
                 Expression::Integer { digits, .. } | Expression::Approximate { digits, .. } => {
@@ -2475,18 +2474,9 @@ mod tests {
                     attributes,
                     ..
                 } => format!("({} replace {{{}}})", show(operand), computed(attributes)),
+                Expression::Tuple(literal) => tuple(literal),
                 Expression::Relation { tuples, .. } => {
-                    let tuples: Vec<String> = tuples
-                        .iter()
-                        .map(|tuple| {
-                            let attributes: Vec<String> = tuple
-                                .attributes
-                                .iter()
-                                .map(|a| format!("{}: {}", a.name.text, show(&a.value)))
-                                .collect();
-                            format!("{{{}}}", attributes.join(", "))
-                        })
-                        .collect();
+                    let tuples: Vec<String> = tuples.iter().map(show).collect();
                     format!("Relation{{{}}}", tuples.join(", "))
                 }
                 Expression::Call(call) => {
@@ -2696,6 +2686,82 @@ mod tests {
             [problem(
                 "a procedure type names every parameter, so it can't have `_`",
                 "_"
+            )]
+        );
+    }
+
+    #[test]
+    fn tuple_types_name_their_attributes() {
+        let src = "procedure p{t: Tuple {name: Text, legs: Integer}, e: Tuple {}} [ ];";
+        assert_eq!(problems(src), []);
+        let file = parse(src).file;
+        let types: Vec<String> = operators(&file)[0]
+            .parameters
+            .iter()
+            .map(|parameter| parameter.ty.text())
+            .collect();
+        assert_eq!(types, ["Tuple {legs: Integer, name: Text}", "Tuple {}"]);
+
+        // An attribute can be of a tuple type, and a tuple's attribute of a relation type.
+        let src = "procedure p{r: Relation {at: Tuple {pets: Relation {name: Text}}}} [ ];";
+        assert_eq!(problems(src), []);
+        assert_eq!(
+            operators(&parse(src).file)[0].parameters[0].ty.text(),
+            "Relation {at: Tuple {pets: Relation {name: Text}}}"
+        );
+
+        // A tuple type names every attribute.
+        assert_eq!(
+            problems("procedure p{t: Tuple {a: Integer, ...}} [ ];"),
+            [problem(
+                "a tuple type names every attribute, so it can't have `...`",
+                "..."
+            )]
+        );
+        assert_eq!(
+            problems("procedure p{t: Tuple {_: Integer}} [ ];"),
+            [problem(
+                "a tuple type names every attribute, so it can't have `_`",
+                "_"
+            )]
+        );
+    }
+
+    #[test]
+    fn tuples_are_written_in_braces() {
+        assert_eq!(
+            grouped("{name: \"Ann\", legs: 2 + 2}"),
+            "{name: \"Ann\", legs: (2 + 2)}"
+        );
+        assert_eq!(grouped("{legs}"), "{legs: legs}");
+        assert_eq!(grouped("{}"), "{}");
+        assert_eq!(grouped("{at: {x: 1}} = t"), "({at: {x: 1}} = t)");
+        assert_eq!(
+            grouped("Relation{ {at: {x: 1, y: 2}} }"),
+            "Relation{{at: {x: 1, y: 2}}}"
+        );
+        assert_eq!(grouped("not {a: 1}"), "(not {a: 1})");
+
+        // In a call, an argument in braces is a tuple, a value per tuple included.
+        assert_eq!(grouped("f{t: {a: 1}, {b: 2}}"), "f{t: {a: 1}, {b: 2}}");
+        assert_eq!(
+            grouped("f{ {a: legs} per pets }"),
+            "f{(pets extend {f := {a: legs}})}"
+        );
+
+        // A relation literal lists tuples, written as literals or not.
+        assert_eq!(
+            grouped("Relation{p, {a: 1}, f{x}}"),
+            "Relation{p, {a: 1}, f{x}}"
+        );
+        assert_eq!(grouped("Relation {a: Integer} {p}"), "Relation{p}");
+
+        // `Tuple` is the type's word, not the literal's.
+        assert_eq!(
+            problems("procedure p{} [ x := Tuple{a: 1}; ];"),
+            [problem(
+                "a tuple is written without `Tuple`, as in `{name: value}`",
+                "Tuple"
             )]
         );
     }
@@ -3373,20 +3439,12 @@ mod tests {
             grouped("sum{(image orders where qty > 1) extend {sum := qty * price}}")
         );
         assert_eq!(
-            grouped("covar{{x: price, y: qty} per sales}"),
-            grouped("covar{sales extend {x := price, y := qty}}")
-        );
-        assert_eq!(
             grouped("f{relation: legs per pets}"),
             grouped("f{relation: pets extend {f := legs}}")
         );
 
         // `per` is a keyword only where an operand follows it.
         assert_eq!(grouped("f{per}"), grouped("f{per}"));
-        assert_eq!(
-            problems("procedure p{} [ call f{{x: 1, x: 2} per r}; ];"),
-            [problem("`x` is given more than once", "x")]
-        );
     }
 
     #[test]

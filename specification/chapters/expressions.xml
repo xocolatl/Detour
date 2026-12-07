@@ -19,7 +19,7 @@
     <production name="sum"><nt>product</nt> ( ( <t>+</t> | <t>-</t> ) <nt>product</nt> )*</production>
     <production name="product"><nt>factor</nt> ( ( <t>*</t> | <t>/</t> | <t>div</t> | <t>mod</t> ) <nt>factor</nt> )*</production>
     <production name="factor">( <t>+</t> | <t>-</t> | <t>image</t> ) <nt>factor</nt> | <nt>primary</nt></production>
-    <production name="primary"><nt>integer-literal</nt> | <nt>approximate-literal</nt> | <nt>text-literal</nt> | <nt>boolean-literal</nt> | <nt>relation-literal</nt> | <nt>braced-combination</nt> | <nt>braced-operation</nt> | <nt>bracketed-operation</nt> | <nt>function-call</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
+    <production name="primary"><nt>integer-literal</nt> | <nt>approximate-literal</nt> | <nt>text-literal</nt> | <nt>boolean-literal</nt> | <nt>tuple</nt> | <nt>relation-literal</nt> | <nt>braced-combination</nt> | <nt>braced-operation</nt> | <nt>bracketed-operation</nt> | <nt>function-call</nt> | <nt>name</nt> | <t>(</t> <nt>expression</nt> <t>)</t></production>
   </grammar>
 
   <p>A name denotes the value of the variable or constant it names, which must be in scope
@@ -328,31 +328,55 @@ program {const output: WriteStream} [
     made.</p>
   </section>
 
-  <section id="relation-literals">
-    <title>Relation literals</title>
+  <section id="tuple-literals">
+    <title>Tuple literals</title>
 
     <grammar>
-      <production name="relation-literal"><t>Relation</t> ( <t>{</t> <nt>tuple</nt> ( <t>,</t> <nt>tuple</nt> )* <t>,</t>? <t>}</t> | <nt>relation-heading</nt> <nt>tuples</nt> )</production>
-      <production name="tuples"><t>{</t> ( <nt>tuple</nt> ( <t>,</t> <nt>tuple</nt> )* <t>,</t>? )? <t>}</t></production>
       <production name="tuple"><t>{</t> ( <nt>tuple-attribute</nt> ( <t>,</t> <nt>tuple-attribute</nt> )* <t>,</t>? )? <t>}</t></production>
       <production name="tuple-attribute"><nt>name</nt> ( <t>:</t> <nt>expression</nt> )?</production>
     </grammar>
 
-    <p>A relation literal denotes the relation of the tuples it lists (see
-    <ref to="relation-types"/>). Each tuple gives each of its attributes a value, and an
-    attribute written without one, as in <code>{name}</code>, is short for <code>{name:
-    name}</code>. No tuple can give an attribute two values. The tuples are evaluated in the
-    order they are written, and each tuple's values in the order they are written, and equal
-    tuples are one tuple of the relation.</p>
+    <p>A tuple literal denotes the tuple with the attributes it lists, each with the value it
+    gives it, and its type is the tuple type of those attributes, each of its value's type (see
+    <ref to="tuple-types"/>). An attribute written without a value, as in <code>{name}</code>,
+    is short for <code>{name: name}</code>. No tuple can give an attribute two values. The
+    values are evaluated in the order they are written. A tuple is written without the word
+    <code>Tuple</code>, which only its type has, and <code>{}</code> is the tuple with no
+    attributes.</p>
 
-    <p>A literal written with a heading, after <code>Relation</code>, has that heading: every
-    tuple has exactly its attributes, with values of their types. A literal written without
-    one has the heading its tuples give it: every tuple has the same attributes, and the values
-    of each attribute have the same type, which is that attribute's type. So a literal without
-    a heading needs at least one tuple, and a relation with no tuples is written with its
-    heading: <code>Relation {name: Text} {}</code>. A <code>{</code> right after the first
-    <code>{</code> starts the tuples; anything else starts a heading, so
-    <code>Relation {}</code> is an error.</p>
+    <example kind="expressions">
+{name: "Ann", age: 3} = {age: 3, name: "Ann"}     -- true
+{name: "Ann", age: 3} = {name: "Ann", age: 4}     -- false
+{} = {}                                           -- true
+{at: {x: 1, y: 2}} &lt;> {at: {x: 2, y: 1}}       -- true
+    </example>
+  </section>
+
+  <section id="relation-literals">
+    <title>Relation literals</title>
+
+    <grammar>
+      <production name="relation-literal"><t>Relation</t> ( <t>{</t> <nt>expression</nt> ( <t>,</t> <nt>expression</nt> )* <t>,</t>? <t>}</t> | <nt>relation-heading</nt> <nt>tuples</nt> )</production>
+      <production name="tuples"><t>{</t> ( <nt>expression</nt> ( <t>,</t> <nt>expression</nt> )* <t>,</t>? )? <t>}</t></production>
+    </grammar>
+
+    <p>A relation literal denotes the relation of the tuples it lists (see
+    <ref to="relation-types"/>). Each is an expression whose value is a tuple: a tuple literal
+    (see <ref to="tuple-literals"/>), or any other, such as a variable that holds one, so that
+    <code>Relation{t}</code> is the relation of the one tuple <var>t</var>. The tuples are
+    evaluated in the order they are written, and equal tuples are one tuple of the
+    relation.</p>
+
+    <p>A literal written with a heading, after <code>Relation</code>, has that heading: a tuple
+    written as a literal has exactly its attributes, with values of their types, and any other
+    tuple is of the tuple type of that heading. A literal written without one has the heading
+    its tuples give it: they are all of one tuple type, so every tuple written as a literal has
+    the same attributes, and the values of each attribute have the same type, which is that
+    attribute's type. So a literal without a heading needs at least one tuple, and a relation
+    with no tuples is written with its heading: <code>Relation {name: Text} {}</code>. After
+    the first <code>{</code>, a name followed by <code>:</code>, or a <code>}</code>, starts a
+    heading, and anything else starts the tuples, so <code>Relation {}</code> is an
+    error.</p>
 
     <example kind="expressions">
 count{Relation{ {name: "Ann", age: 3}, {name: "Bo", age: 5} }}   -- 2
@@ -369,6 +393,12 @@ count{true} + count{false}                                        -- 1
     <p>A literal with no attributes is a Boolean (see <ref to="relation-types"/>):
     <code>Relation{ {} }</code> is <code>true</code>, and <code>Relation {} {}</code> is
     <code>false</code>.</p>
+
+    <example kind="expressions" given="const t = {a: 1, b: 2};">
+count{Relation{t}}                                     -- 1
+count{Relation{t, {b: 2, a: 1}}}                       -- 1
+Relation{t} &lt;= Relation{ {a: 1, b: 2}, {a: 3, b: 4} }  -- true
+    </example>
 
   </section>
 
@@ -921,7 +951,8 @@ count{owners extend {total := sum{qty * price per image owned}} where total = 10
 
     <p><code>=</code> and <code>&lt;></code> take procedure values too, of the same type, and
     two are equal when they are the same procedure with equal arguments given (see <ref
-    to="procedure-types"/>).</p>
+    to="procedure-types"/>). They take tuples too, of the same type, and two are equal when
+    they have equal values (see <ref to="tuple-types"/>).</p>
 
     <example kind="expressions">
 1 &lt; 2              -- true

@@ -47,11 +47,11 @@
 //! `project`, `join`, or `minus`, is in relations of its own. An operation's
 //! operands and a call's arguments are expressions too, evaluated by the same statement.
 
-use detour_algebra::{Approximate, Attribute, Error, Relation, Type, Value};
+use detour_algebra::{Approximate, Attribute, Error, Heading, Relation, Type, Value};
 use detour_syntax::ast::{
     Assignment, AttributeType, BinaryOperator, Block, Call, Computed, Constant, Expression, File,
     Item, Jump, ListForm, Local, Loop, Mode, Name, OperatorKind, Parameter, Span, Statement, Test,
-    TupleLiteral, TypeExpression, UnaryOperator, relation_type,
+    TypeExpression, UnaryOperator, relation_type,
 };
 
 /// Where the statements being gathered are: their routine, the file it's in, the statements that
@@ -136,7 +136,7 @@ pub(crate) struct Facts {
     /// prelude's types only, whose result is the exact one, rounded once, and those types.
     pub exact_lists: Relation,
     /// `{type}`: the prelude's scalar types that have finitely many values, by name, though
-    /// there can be far too many to list.
+    /// there can be far too many to list, and `Tuple {}`, which has one.
     pub finite_types: Relation,
     /// `{declaration, file, start, end}`: where each type, routine, parameter, local variable,
     /// and local constant is declared, as the span of its name, or of the `program` keyword for
@@ -240,10 +240,12 @@ pub(crate) struct Facts {
     /// `{expression, attribute, type}`: the attributes of each heading written in a relation
     /// literal, with their types.
     pub literal_headings: Relation,
-    /// `{tuple, expression}`: each tuple of each relation literal.
+    /// `{tuple, expression}`: each tuple of each relation literal, as the expression it is, a
+    /// tuple literal or any other.
     pub tuples: Relation,
-    /// `{tuple, start, end}`
-    pub tuple_spans: Relation,
+    /// `{expression}`: the tuple literals, each of which is its own tuple in
+    /// [`Facts::tuple_attributes`] and [`Facts::attribute_spans`].
+    pub tuple_literals: Relation,
     /// `{tuple, attribute, value}`: each attribute of each tuple, and the expression that is its
     /// value.
     pub tuple_attributes: Relation,
@@ -532,7 +534,7 @@ impl Facts {
                 rows.literal_headings,
             )?,
             tuples: relation(&[("tuple", Integer), ("expression", Integer)], rows.tuples)?,
-            tuple_spans: relation(&spans("tuple"), rows.tuple_spans)?,
+            tuple_literals: relation(&[("expression", Integer)], rows.tuple_literals)?,
             tuple_attributes: relation(
                 &[("tuple", Integer), ("attribute", Text), ("value", Integer)],
                 rows.tuple_attributes,
@@ -679,13 +681,22 @@ fn lists() -> (Vec<Vec<Value>>, Vec<Vec<Value>>) {
     (folded, exact)
 }
 
-/// The rows of [`Facts::finite_types`], as the engine knows them.
+/// The rows of [`Facts::finite_types`], as the engine knows them: the scalar types, and the tuple
+/// type with no attributes, which the rules can't work out from attributes' types (see
+/// `Finiteness`).
 fn finite_types() -> Vec<Vec<Value>> {
-    [Type::Boolean, Type::Integer, Type::Text, Type::Approximate]
-        .into_iter()
-        .filter(Type::is_finite)
-        .map(|ty| vec![ty.to_string().as_str().into()])
-        .collect()
+    let empty = Heading::new(Vec::new()).expect("no attributes, so none twice");
+    [
+        Type::Boolean,
+        Type::Integer,
+        Type::Text,
+        Type::Approximate,
+        Type::Tuple(empty),
+    ]
+    .into_iter()
+    .filter(Type::is_finite)
+    .map(|ty| vec![ty.to_string().as_str().into()])
+    .collect()
 }
 
 /// The heading of a relation of spans, `{key, start, end}`.
@@ -757,10 +768,10 @@ struct Rows {
     operands: Vec<Vec<Value>>,
     conditionals: Vec<Vec<Value>>,
     relation_literals: Vec<Vec<Value>>,
+    tuple_literals: Vec<Vec<Value>>,
     headed: Vec<Vec<Value>>,
     literal_headings: Vec<Vec<Value>>,
     tuples: Vec<Vec<Value>>,
-    tuple_spans: Vec<Vec<Value>>,
     tuple_attributes: Vec<Vec<Value>>,
     attribute_spans: Vec<Vec<Value>>,
     chained: Vec<Vec<Value>>,
@@ -1184,9 +1195,9 @@ impl Rows {
                     self.holes_in(&attribute.ty, place);
                 }
             }
-            TypeExpression::Procedure { heading, .. } => {
-                for parameter in heading {
-                    self.holes_in(&parameter.ty, place);
+            TypeExpression::Procedure { heading, .. } | TypeExpression::Tuple { heading, .. } => {
+                for attribute in heading {
+                    self.holes_in(&attribute.ty, place);
                 }
             }
         }
@@ -1233,15 +1244,15 @@ impl Rows {
 
     /// A call made by the routine numbered `caller`, as the statement numbered `statement`.
     /// The relation literal numbered `id`, in `routine`, evaluated by `statement`, with its
-    /// heading, if it is given, and its tuples. A literal with a heading is a literal of the type
-    /// the heading gives; one without has the type its tuples' values give it.
+    /// heading, if it is given, and its tuples, each an expression. A literal with a heading is a
+    /// literal of the type the heading gives; one without has the type its tuples give it.
     fn relation_literal(
         &mut self,
         id: i64,
         routine: i64,
         statement: i64,
         heading: Option<&[AttributeType]>,
-        tuples: &[TupleLiteral],
+        tuples: &[Expression],
     ) {
         self.relation_literals.push(vec![id.into()]);
         if let Some(heading) = heading {
@@ -1263,21 +1274,8 @@ impl Rows {
         }
 
         for tuple in tuples {
-            let number = self.number();
-            self.tuples.push(vec![number.into(), id.into()]);
-            let [start, end] = span(&tuple.span);
-            self.tuple_spans.push(vec![number.into(), start, end]);
-            for attribute in &tuple.attributes {
-                let value = self.expression(routine, statement, &attribute.value);
-                self.tuple_attributes.push(vec![
-                    number.into(),
-                    text(&attribute.name),
-                    value.into(),
-                ]);
-                let [start, end] = span(&attribute.name.span);
-                self.attribute_spans
-                    .push(vec![number.into(), text(&attribute.name), start, end]);
-            }
+            let tuple = self.expression(routine, statement, tuple);
+            self.tuples.push(vec![tuple.into(), id.into()]);
         }
     }
 
@@ -1367,6 +1365,20 @@ impl Rows {
             Expression::Call(call) => {
                 let number = self.call(routine, statement, call);
                 self.function_calls.push(vec![number.into(), id.into()]);
+            }
+            Expression::Tuple(tuple) => {
+                self.tuple_literals.push(vec![id.into()]);
+                for attribute in &tuple.attributes {
+                    let value = self.expression(routine, statement, &attribute.value);
+                    self.tuple_attributes.push(vec![
+                        id.into(),
+                        text(&attribute.name),
+                        value.into(),
+                    ]);
+                    let [start, end] = span(&attribute.name.span);
+                    self.attribute_spans
+                        .push(vec![id.into(), text(&attribute.name), start, end]);
+                }
             }
             Expression::Relation {
                 heading, tuples, ..

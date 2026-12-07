@@ -62,7 +62,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use detour_algebra::{Attribute, Error, Relation, Relconst, Tuple, Type, Value};
-use detour_syntax::ast::{Span, TypeExpression, open_relation_type, procedure_type, relation_type};
+use detour_syntax::ast::{
+    Span, TypeExpression, open_relation_type, procedure_type, relation_type, tuple_type,
+};
 use detour_syntax::parser::{Diagnostic, parse_type};
 
 use crate::facts::{Facts, PRELUDE, PROGRAM};
@@ -402,8 +404,8 @@ fn has_holes(ty: &TypeExpression) -> bool {
         TypeExpression::Relation { heading, .. } => heading
             .iter()
             .any(|attribute| attribute.name.text == "_" || has_holes(&attribute.ty)),
-        TypeExpression::Procedure { heading, .. } => {
-            heading.iter().any(|parameter| has_holes(&parameter.ty))
+        TypeExpression::Procedure { heading, .. } | TypeExpression::Tuple { heading, .. } => {
+            heading.iter().any(|attribute| has_holes(&attribute.ty))
         }
     }
 }
@@ -449,14 +451,18 @@ fn matched_types(pairs: &Relation) -> Result<Matched, Error> {
     ) -> bool {
         match pattern {
             TypeExpression::Named(name) => name.text == actual,
-            // A procedure type matches one with the same parameters, of matching types.
-            TypeExpression::Procedure { heading, .. } => {
-                let Some(TypeExpression::Procedure {
-                    heading: parameters,
-                    ..
-                }) = parse_type(actual)
-                else {
-                    return false;
+            // A procedure type matches one with the same parameters, of matching types, and a
+            // tuple type one with the same attributes.
+            TypeExpression::Procedure { heading, .. } | TypeExpression::Tuple { heading, .. } => {
+                let parameters = match (pattern, parse_type(actual)) {
+                    (
+                        TypeExpression::Procedure { .. },
+                        Some(TypeExpression::Procedure { heading, .. }),
+                    )
+                    | (TypeExpression::Tuple { .. }, Some(TypeExpression::Tuple { heading, .. })) => {
+                        heading
+                    }
+                    _ => return false,
                 };
                 parameters.len() == heading.len()
                     && heading.iter().all(|wanted| {
@@ -588,6 +594,15 @@ fn instantiated(results: &Relation, given: &Relation) -> Result<Relation, Error>
                     .collect::<Option<Vec<_>>>()?;
                 Some(procedure_type(parameters))
             }
+            TypeExpression::Tuple { heading, .. } => {
+                let attributes = heading
+                    .iter()
+                    .map(|attribute| {
+                        Some((attribute.name.text.clone(), replaced(&attribute.ty, given)?))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(tuple_type(attributes))
+            }
         }
     }
 
@@ -636,7 +651,8 @@ fn variables_of_types(types: &Relation) -> Result<Relation, Error> {
             TypeExpression::Named(_) => {}
             TypeExpression::Variable { name, .. } => found.push(name.text.clone()),
             TypeExpression::Relation { heading, .. }
-            | TypeExpression::Procedure { heading, .. } => {
+            | TypeExpression::Procedure { heading, .. }
+            | TypeExpression::Tuple { heading, .. } => {
                 for attribute in heading {
                     collect(&attribute.ty, found);
                 }
@@ -1089,40 +1105,52 @@ fn operations(
     });
 
     // The operations of overloaded operators whose operands fit none of the signatures.
-    // Comparisons of relations, which compare them as sets of tuples, aren't among them.
+    // Comparisons of relations, which compare them as sets of tuples, and of the values that are
+    // compared only for equality, aren't among them.
     /*
         const compared: Relation {expression: Integer, left_type: Text, right_type: Text} =
             relation_comparisons{f, v.chain, v.expression_types};
 
-        const procedures: Relation {expression: Integer, left_type: Text, right_type: Text} =
-            procedure_comparisons{f, v.expression_types};
+        const equalities: Relation {
+            expression: Integer, left_type: Text, right_type: Text, values: Text,
+        } = equality_comparisons{f, v.expression_types};
 
         const unfit: Relation {expression: Integer, operator: Text, arity: Integer} =
             f.operations
             matching catalog.overloaded
             not matching fitting{f, catalog, types: v.expression_types}
             not matching compared
-            not matching procedures;
+            not matching equalities;
 
-        -- Each reported with its own message: relations, and procedure values.
+        -- Each reported with its own message: relations, and the values compared only for
+        -- equality.
         const unlike: Relation {
             expression: Integer, operator: Text, left_type: Text, right_type: Text,
             start: Integer, end: Integer,
-        } = union{compared, procedures}
+        } = compared
             where left_type <> right_type
             join f.operations
             project {expression, operator, left_type, right_type}
             join f.expression_spans;
+
+        const unequal: Relation {
+            expression: Integer, operator: Text, left_type: Text, right_type: Text,
+            values: Text, start: Integer, end: Integer,
+        } = equalities
+            where left_type <> right_type
+            join f.operations
+            project {expression, operator, left_type, right_type, values}
+            join f.expression_spans;
     */
     let compared = relation_comparisons(f, &v.chain, &v.expression_types)?;
-    let procedures = procedure_comparisons(f, &v.expression_types)?;
+    let equalities = equality_comparisons(f, &v.expression_types)?;
     let fits = fitting(f, catalog, &v.expression_types)?.project(&["expression"])?;
     let unfit = f
         .operations
         .and(overloaded)?
         .and_not(&fits)?
         .and_not(&compared.project(&["expression"])?)?
-        .and_not(&procedures.project(&["expression"])?)?;
+        .and_not(&equalities.project(&["expression"])?)?;
     let unlike = compared
         .and_relconst(&Relconst::not_equal("left_type", "right_type"))?
         .and(&f.operations)?
@@ -1136,15 +1164,22 @@ fn operations(
             row.text("right_type")
         )
     });
-    let unlike = procedures
+    let unequal = equalities
         .and_relconst(&Relconst::not_equal("left_type", "right_type"))?
         .and(&f.operations)?
-        .project(&["expression", "operator", "left_type", "right_type"])?
+        .project(&[
+            "expression",
+            "operator",
+            "left_type",
+            "right_type",
+            "values",
+        ])?
         .and(&f.expression_spans)?;
-    report(found, &unlike, |row| {
+    report(found, &unequal, |row| {
         format!(
-            "`{}` compares procedure values of the same type, but these are `{}` and `{}`",
+            "`{}` compares {} of the same type, but these are `{}` and `{}`",
             row.text("operator"),
+            row.text("values"),
             row.text("left_type"),
             row.text("right_type")
         )
@@ -1795,11 +1830,16 @@ fn needed(f: &Facts, uses: &Relation, given: &Relation) -> Result<Relation, Erro
     }
 }
 
-/// Relation literals: every tuple has the literal's attributes, which are those of its heading if
-/// it is written with one, and otherwise those of all its tuples together; and each attribute's
-/// values have the heading's type, or else agree on one, which can be a relation type.
+/// Relation literals: every tuple written as a tuple literal has the literal's attributes, which
+/// are those of its heading if it is written with one, and otherwise those of all its tuples
+/// together, and each attribute's values have the heading's type, or else agree on one, which
+/// can be a relation type. Every other tuple is a tuple, of the heading's tuple type, or else of
+/// the type of all the literal's tuples.
 fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     /*
+        const literal_tuples: Relation {tuple: Integer, expression: Integer} =
+            f.tuples matching (f.tuple_literals rename {expression as tuple});
+
         const literal_attributes: Relation {expression: Integer, attribute: Text} = union{
             f.literal_headings project {expression, attribute},
             f.tuples
@@ -1810,10 +1850,10 @@ fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> R
 
         const lacking: Relation {
             tuple: Integer, expression: Integer, attribute: Text, start: Integer, end: Integer,
-        } = f.tuples
+        } = literal_tuples
             join literal_attributes
             not matching f.tuple_attributes
-            join f.tuple_spans;
+            join (f.expression_spans rename {expression as tuple});
 
         const unheaded: Relation {
             tuple: Integer, attribute: Text, value: Integer, expression: Integer, start: Integer,
@@ -1823,6 +1863,10 @@ fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> R
             not matching f.literal_headings
             join f.attribute_spans;
     */
+    let tuple_spans = f.expression_spans.rename("expression", "tuple")?;
+    let literal_tuples = f
+        .tuples
+        .and(&f.tuple_literals.rename("expression", "tuple")?)?;
     let literal_attributes = f
         .literal_headings
         .project(&["expression", "attribute"])?
@@ -1831,11 +1875,10 @@ fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> R
             .and_not(&f.headed)?
             .and(&f.tuple_attributes)?
             .project(&["expression", "attribute"])?)?;
-    let lacking = f
-        .tuples
+    let lacking = literal_tuples
         .and(&literal_attributes)?
         .and_not(&f.tuple_attributes.project(&["tuple", "attribute"])?)?
-        .and(&f.tuple_spans)?;
+        .and(&tuple_spans)?;
     report(found, &lacking, |row| {
         format!("this tuple has no `{}`", row.text("attribute"))
     });
@@ -1907,6 +1950,84 @@ fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> R
         format!(
             "`{}` is `{}` in some tuples and `{}` in others",
             row.text("attribute"),
+            row.text("type"),
+            row.text("other")
+        )
+    });
+
+    // The other tuples' types, which must be tuple types, against the heading's tuple type, or
+    // against the other tuples' types.
+    /*
+        const typed_tuples: Relation {tuple: Integer, expression: Integer, type: Text} =
+            f.tuples join (v.expression_types rename {expression as tuple});
+
+        const others: Relation {
+            tuple: Integer, expression: Integer, type: Text, start: Integer, end: Integer,
+        } = typed_tuples not matching literal_tuples join tuple_spans;
+
+        const untupled: Relation {
+            tuple: Integer, expression: Integer, type: Text, start: Integer, end: Integer,
+        } = others not matching tuple_types{others project {type}};
+
+        const tupled: Relation {
+            tuple: Integer, expression: Integer, type: Text, start: Integer, end: Integer,
+        } = others matching tuple_types{others project {type}};
+
+        const unfit: Relation {
+            tuple: Integer, expression: Integer, type: Text, heading_type: Text, start: Integer,
+            end: Integer,
+        } = tupled
+            join (tuple_types_of_headings{attributes: f.literal_headings, expressions: f.headed}
+                rename {type as heading_type})
+            where type <> heading_type;
+
+        const unlike: Relation {
+            tuple: Integer, expression: Integer, type: Text, other: Text, start: Integer,
+            end: Integer,
+        } = tupled
+            not matching f.headed
+            join (typed_tuples
+                matching tuple_types{typed_tuples project {type}}
+                project {expression, type as other})
+            where type <> other;
+    */
+    let typed_tuples = f
+        .tuples
+        .and(&v.expression_types.rename("expression", "tuple")?)?;
+    let others = typed_tuples.and_not(&literal_tuples)?.and(&tuple_spans)?;
+    let tuples = tuple_types(&others.project(&["type"])?)?;
+    let untupled = others.and_not(&tuples)?;
+    report(found, &untupled, |row| {
+        format!(
+            "a relation literal lists tuples, but this is `{}`",
+            row.text("type")
+        )
+    });
+    let tupled = others.and(&tuples)?;
+    let heading_types =
+        tuple_types_of_headings(&f.literal_headings, &f.headed)?.rename("type", "heading_type")?;
+    let unfit = tupled
+        .and(&heading_types)?
+        .and_relconst(&Relconst::not_equal("type", "heading_type"))?;
+    report(found, &unfit, |row| {
+        format!(
+            "this relation's tuples are `{}`, but this one is `{}`",
+            row.text("heading_type"),
+            row.text("type")
+        )
+    });
+    let unlike = tupled
+        .and_not(&f.headed)?
+        .and(
+            &typed_tuples
+                .and(&tuple_types(&typed_tuples.project(&["type"])?)?)?
+                .project(&["expression", "type"])?
+                .rename("type", "other")?,
+        )?
+        .and_relconst(&Relconst::not_equal("type", "other"))?;
+    report(found, &unlike, |row| {
+        format!(
+            "this tuple is `{}`, but another of this relation's is `{}`",
             row.text("type"),
             row.text("other")
         )
@@ -2505,21 +2626,25 @@ struct Finiteness {
 
 impl Finiteness {
     fn work_out(f: &Facts, v: &Variables) -> Result<Finiteness, Error> {
-        // The attributes whose types have infinitely many values. A relation type has finitely
-        // many values when its attributes' types all do.
+        // The attributes whose types have infinitely many values. A relation type or a tuple type
+        // has finitely many values when its attributes' types all do.
         /*
             const heads: Relation {expression: Integer, attribute: Text, type: Text} =
                 v.expression_types
                 join v.chain.headings
                 project {expression, attribute, attribute_type as type};
 
+            const headings: Relation {type: Text, attribute: Text, attribute_type: Text} =
+                v.chain.headings
+                union headings_of_types_and_tuples{v.chain.headings project {attribute_type as type}};
+
             var finite_types: Relation {type: Text} := f.finite_types;
             loop [
                 const more: Relation {type: Text} = union{
                     finite_types,
-                    v.chain.headings
+                    headings
                         project {type}
-                        not matching (v.chain.headings
+                        not matching (headings
                             not matching (finite_types rename {type as attribute_type})
                             project {type}),
                 };
@@ -2535,15 +2660,18 @@ impl Finiteness {
             .and(&v.chain.headings)?
             .project(&["expression", "attribute", "attribute_type"])?
             .rename("attribute_type", "type")?;
+        let headings = v.chain.headings.or(&headings_of_types_and_tuples(
+            &v.chain
+                .headings
+                .project(&["attribute_type"])?
+                .rename("attribute_type", "type")?,
+        )?)?;
         let mut finite_types = f.finite_types.clone();
         loop {
-            let unfinished = v
-                .chain
-                .headings
+            let unfinished = headings
                 .and_not(&finite_types.rename("type", "attribute_type")?)?
                 .project(&["type"])?;
-            let more =
-                finite_types.or(&v.chain.headings.project(&["type"])?.and_not(&unfinished)?)?;
+            let more = finite_types.or(&headings.project(&["type"])?.and_not(&unfinished)?)?;
             if more == finite_types {
                 break;
             }
@@ -2996,50 +3124,110 @@ fn listed(items: &[String]) -> String {
     }
 }
 
-/// `{expression, type}`: the type of each relation literal written without a heading, once its
-/// attributes' values have types, with `types` as the types known so far. It is the relation
-/// type of its attributes, each with its values' type. A literal whose values disagree on an
-/// attribute's type has none.
+/// `{expression, type}`: the type of each tuple literal, and of each relation literal written
+/// without a heading, with `types` as the types known so far. A tuple literal's is the tuple type
+/// of its attributes, each with its value's type, once each has exactly one. A relation literal's
+/// is the relation type of its tuples' tuple type, once they all have the one.
 fn literal_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
     /*
-        const unheaded: Relation {expression: Integer} = f.relation_literals not matching f.headed;
-
-        const attributes: Relation {expression: Integer, attribute: Text} =
-            f.tuples
-            matching unheaded
-            join f.tuple_attributes
-            project {expression, attribute};
+        const members: Relation {expression: Integer, attribute: Text, value: Integer} =
+            f.tuple_attributes rename {tuple as expression} matching f.tuple_literals;
 
         const typed: Relation {expression: Integer, attribute: Text, type: Text} =
-            join{f.tuples, f.tuple_attributes, types rename {expression as value}}
-            matching unheaded
-            project {expression, attribute, type};
+            members join (types rename {expression as value}) project {expression, attribute, type};
 
-        -- A literal has a type once each of its attributes has exactly one.
-        const unsettled: Relation {expression: Integer} = union{
-            attributes not matching typed project {expression},
+        const untyped_tuples: Relation {expression: Integer} = union{
+            members not matching typed project {expression},
             typed join (typed rename {type as other}) where type <> other project {expression},
         };
 
-        const literal_types: Relation {expression: Integer, type: Text} = types_of_headings{
-            attributes: typed,
-            expressions: unheaded not matching unsettled,
+        const unheaded: Relation {expression: Integer} = f.relation_literals not matching f.headed;
+
+        const elements: Relation {expression: Integer, type: Text} =
+            f.tuples
+            matching unheaded
+            join (types rename {expression as tuple})
+            project {expression, type};
+
+        const untyped_relations: Relation {expression: Integer} = union{
+            f.tuples
+                matching unheaded
+                not matching (types rename {expression as tuple})
+                project {expression},
+            elements join (elements rename {type as other}) where type <> other project {expression},
+        };
+
+        const literal_types: Relation {expression: Integer, type: Text} = union{
+            tuple_types_of_headings{
+                attributes: typed,
+                expressions: f.tuple_literals not matching untyped_tuples,
+            },
+            relation_types_of_tuple_types{elements not matching untyped_relations},
         };
     */
-    let unheaded = f.relation_literals.and_not(&f.headed)?;
-    let members = f.tuples.and(&unheaded)?.and(&f.tuple_attributes)?;
-    let attributes = members.project(&["expression", "attribute"])?;
+    let members = f
+        .tuple_attributes
+        .rename("tuple", "expression")?
+        .and(&f.tuple_literals)?;
     let typed = members
         .and(&types.rename("expression", "value")?)?
         .project(&["expression", "attribute", "type"])?;
-    let unsettled = attributes
-        .and_not(&typed.project(&["expression", "attribute"])?)?
-        .project(&["expression"])?
-        .or(&typed
+    let disagreeing = |typed: &Relation| -> Result<Relation, Error> {
+        typed
             .and(&typed.rename("type", "other")?)?
             .and_relconst(&Relconst::not_equal("type", "other"))?
-            .project(&["expression"])?)?;
-    types_of_headings(&typed, &unheaded.and_not(&unsettled)?)
+            .project(&["expression"])
+    };
+    let untyped_tuples = members
+        .and_not(&typed.project(&["expression", "attribute"])?)?
+        .project(&["expression"])?
+        .or(&disagreeing(&typed)?)?;
+
+    let unheaded = f.relation_literals.and_not(&f.headed)?;
+    let element_types = types.rename("expression", "tuple")?;
+    let elements = f
+        .tuples
+        .and(&unheaded)?
+        .and(&element_types)?
+        .project(&["expression", "type"])?;
+    let untyped_relations = f
+        .tuples
+        .and(&unheaded)?
+        .and_not(&element_types.project(&["tuple"])?)?
+        .project(&["expression"])?
+        .or(&disagreeing(&elements)?)?;
+
+    tuple_types_of_headings(&typed, &f.tuple_literals.and_not(&untyped_tuples)?)?.or(
+        &relation_types_of_tuple_types(&elements.and_not(&untyped_relations)?)?,
+    )
+}
+
+/// `{expression, type}`: each of `types` (`{expression, type}`) whose type is a tuple type, with
+/// the relation type of the same heading instead.
+fn relation_types_of_tuple_types(types: &Relation) -> Result<Relation, Error> {
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    for tuple in types.tuples() {
+        let row = Row {
+            relation: types,
+            tuple,
+        };
+        if let Some(TypeExpression::Tuple { heading, .. }) = parse_type(row.text("type")) {
+            let attributes = heading
+                .iter()
+                .map(|attribute| (attribute.name.text.clone(), attribute.ty.text()));
+            rows.push(vec![
+                row.integer("expression").into(),
+                relation_type(attributes).into(),
+            ]);
+        }
+    }
+    Relation::new(
+        vec![
+            Attribute::new("expression", Type::Integer),
+            Attribute::new("type", Type::Text),
+        ],
+        rows,
+    )
 }
 
 /// The operands of the relational chain's operations, taken apart, as the types known so far have
@@ -4096,26 +4284,28 @@ fn relation_comparisons(f: &Facts, chain: &Chain, types: &Relation) -> Result<Re
     side("left", "left_type")?.and(&side("right", "right_type")?)
 }
 
-/// `{expression, left_type, right_type}`: the comparisons `=` and `<>` whose operands are both
-/// procedure values whose types are known, with those types. Two procedure values are equal
-/// when they are the same procedure with equal arguments bound, which only values of the same
-/// type can be.
-fn procedure_comparisons(f: &Facts, types: &Relation) -> Result<Relation, Error> {
+/// `{expression, left_type, right_type, values}`: the comparisons `=` and `<>` whose operands are
+/// both values compared only for equality, procedure values and tuples, whose types are known,
+/// with those types, and how messages call the left operand's values (see
+/// [`equality_types`]). Two procedure values are equal when they are the same procedure with
+/// equal arguments bound, and two tuples when they have the same attributes with equal values,
+/// which only values of the same type can be.
+fn equality_comparisons(f: &Facts, types: &Relation) -> Result<Relation, Error> {
     /*
-        const typed: Relation {expression: Integer, role: Text, type: Text} =
+        const typed: Relation {expression: Integer, role: Text, type: Text, values: Text} =
             f.operands
             matching (
                 f.operations
                 where (operator = "=" or operator = "<>") and arity = 2
             )
             join (types rename {expression as operand})
-            matching procedure_types{types project {type}}
-            project {expression, role, type};
+            join equality_types{types project {type}}
+            project {expression, role, type, values};
 
-        const procedure_comparisons: Relation {
-            expression: Integer, left_type: Text, right_type: Text,
+        const equality_comparisons: Relation {
+            expression: Integer, left_type: Text, right_type: Text, values: Text,
         } = join{
-            typed where role = "left" project {expression, type as left_type},
+            typed where role = "left" project {expression, type as left_type, values},
             typed where role = "right" project {expression, type as right_type},
         };
     */
@@ -4128,19 +4318,21 @@ fn procedure_comparisons(f: &Facts, types: &Relation) -> Result<Relation, Error>
         .operands
         .and(&comparisons)?
         .and(&types.rename("expression", "operand")?)?
-        .and(&procedure_types(&types.project(&["type"])?)?)?
-        .project(&["expression", "role", "type"])?;
-    let side = |role: &str, name: &str| -> Result<Relation, Error> {
-        typed
-            .and(&constant("role", role))?
-            .project(&["expression", "type"])?
-            .rename("type", name)
-    };
-    side("left", "left_type")?.and(&side("right", "right_type")?)
+        .and(&equality_types(&types.project(&["type"])?)?)?
+        .project(&["expression", "role", "type", "values"])?;
+    let left = typed
+        .and(&constant("role", "left"))?
+        .project(&["expression", "type", "values"])?
+        .rename("type", "left_type")?;
+    let right = typed
+        .and(&constant("role", "right"))?
+        .project(&["expression", "type"])?
+        .rename("type", "right_type")?;
+    left.and(&right)
 }
 
-/// `{expression, type}`: the type of each comparison of relations with the same attributes,
-/// Boolean.
+/// `{expression, type}`: the type of each comparison of relations with the same attributes, and
+/// of each `=` and `<>` of procedure values or tuples of the same type, Boolean.
 fn relation_comparison_types(
     f: &Facts,
     chain: &Chain,
@@ -4148,13 +4340,20 @@ fn relation_comparison_types(
 ) -> Result<Relation, Error> {
     /*
         const relation_comparison_types: Relation {expression: Integer, type: Text} =
-            union{relation_comparisons{f, chain, types}, procedure_comparisons{f, types}}
+            union{
+                relation_comparisons{f, chain, types},
+                equality_comparisons{f, types} remove {values},
+            }
             where left_type = right_type
             project {expression}
             times Relation{ {type: "Boolean"} };
     */
     relation_comparisons(f, chain, types)?
-        .or(&procedure_comparisons(f, types)?)?
+        .or(&equality_comparisons(f, types)?.project(&[
+            "expression",
+            "left_type",
+            "right_type",
+        ])?)?
         .and_relconst(&Relconst::equal("left_type", "right_type"))?
         .project(&["expression"])?
         .and(&constant("type", "Boolean"))
@@ -4323,6 +4522,19 @@ fn attribute_types(f: &Facts, chain: &Chain, bound: &Relation) -> Result<Relatio
 /// This and [`types_of_headings`] are the steps of working out types that aren't relational: a
 /// type is its text, which the algebra can't take apart or build from its parts.
 fn headings_of_types(types: &Relation) -> Result<Relation, Error> {
+    taken_apart(types, false)
+}
+
+/// `{type, attribute, attribute_type}`: the attributes of each relation type and tuple type among
+/// the `type`s of `types`, and of the relation types and tuple types those attributes have in
+/// turn.
+fn headings_of_types_and_tuples(types: &Relation) -> Result<Relation, Error> {
+    taken_apart(types, true)
+}
+
+/// The attributes of the relation types among the `type`s of `types`, and of the tuple types too
+/// if `tuples`, and of those that their attributes have in turn.
+fn taken_apart(types: &Relation, tuples: bool) -> Result<Relation, Error> {
     let mut pending: Vec<String> = types
         .tuples()
         .iter()
@@ -4340,13 +4552,14 @@ fn headings_of_types(types: &Relation) -> Result<Relation, Error> {
         if !seen.insert(ty.clone()) {
             continue;
         }
-        let Some(TypeExpression::Relation {
-            heading,
-            others: None,
-            ..
-        }) = parse_type(&ty)
-        else {
-            continue;
+        let heading = match parse_type(&ty) {
+            Some(TypeExpression::Relation {
+                heading,
+                others: None,
+                ..
+            }) => heading,
+            Some(TypeExpression::Tuple { heading, .. }) if tuples => heading,
+            _ => continue,
         };
         for attribute in heading {
             let attribute_type = attribute.ty.text();
@@ -4417,6 +4630,27 @@ fn open_types(types: &Relation) -> Result<(Relation, Relation), Error> {
 /// attributes in `attributes` (`{expression, attribute, type}`), which must give each attribute
 /// one type. An expression without attributes is a Boolean. See [`headings_of_types`].
 fn types_of_headings(attributes: &Relation, expressions: &Relation) -> Result<Relation, Error> {
+    headings_as(attributes, expressions, relation_type)
+}
+
+/// `{expression, type}`: for each of `expressions` (`{expression}`), the tuple type of its
+/// attributes in `attributes` (`{expression, attribute, type}`), which must give each attribute
+/// one type.
+fn tuple_types_of_headings(
+    attributes: &Relation,
+    expressions: &Relation,
+) -> Result<Relation, Error> {
+    headings_as(attributes, expressions, tuple_type)
+}
+
+/// `{expression, type}`: for each of `expressions` (`{expression}`), the type that `written`
+/// writes for its attributes in `attributes` (`{expression, attribute, type}`), which must give
+/// each attribute one type.
+fn headings_as(
+    attributes: &Relation,
+    expressions: &Relation,
+    written: fn(Vec<(String, String)>) -> String,
+) -> Result<Relation, Error> {
     let mut headings: BTreeMap<i64, Vec<(String, String)>> = BTreeMap::new();
     for tuple in expressions.tuples() {
         let row = Row {
@@ -4440,7 +4674,7 @@ fn types_of_headings(attributes: &Relation, expressions: &Relation) -> Result<Re
 
     let rows: Vec<Vec<Value>> = headings
         .into_iter()
-        .map(|(expression, heading)| vec![expression.into(), relation_type(heading).into()])
+        .map(|(expression, heading)| vec![expression.into(), written(heading).into()])
         .collect();
     Relation::new(
         vec![
@@ -5018,6 +5252,16 @@ fn value_calls_checked(
 
 /// `{type}`: those of the `type`s of `types` that are procedure types.
 fn procedure_types(types: &Relation) -> Result<Relation, Error> {
+    types_where(types, |ty| matches!(ty, TypeExpression::Procedure { .. }))
+}
+
+/// `{type}`: those of the `type`s of `types` that are tuple types.
+fn tuple_types(types: &Relation) -> Result<Relation, Error> {
+    types_where(types, |ty| matches!(ty, TypeExpression::Tuple { .. }))
+}
+
+/// `{type}`: those of the `type`s of `types` that `form` holds for.
+fn types_where(types: &Relation, form: fn(&TypeExpression) -> bool) -> Result<Relation, Error> {
     let mut rows: Vec<Vec<Value>> = Vec::new();
     for tuple in types.tuples() {
         let row = Row {
@@ -5025,11 +5269,38 @@ fn procedure_types(types: &Relation) -> Result<Relation, Error> {
             tuple,
         };
         let ty = row.text("type");
-        if matches!(parse_type(ty), Some(TypeExpression::Procedure { .. })) {
+        if parse_type(ty).is_some_and(|parsed| form(&parsed)) {
             rows.push(vec![ty.into()]);
         }
     }
     Relation::new(vec![Attribute::new("type", Type::Text)], rows)
+}
+
+/// `{type, values}`: those of the `type`s of `types` whose values are compared only for equality,
+/// the procedure types and the tuple types, with what messages call their values:
+/// `"procedure values"` or `"tuples"`.
+fn equality_types(types: &Relation) -> Result<Relation, Error> {
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    for tuple in types.tuples() {
+        let row = Row {
+            relation: types,
+            tuple,
+        };
+        let ty = row.text("type");
+        let values = match parse_type(ty) {
+            Some(TypeExpression::Procedure { .. }) => "procedure values",
+            Some(TypeExpression::Tuple { .. }) => "tuples",
+            _ => continue,
+        };
+        rows.push(vec![ty.into(), values.into()]);
+    }
+    Relation::new(
+        vec![
+            Attribute::new("type", Type::Text),
+            Attribute::new("values", Type::Text),
+        ],
+        rows,
+    )
 }
 
 /// `{type, parameter, parameter_type}`: the parameters of each of the procedure types among the

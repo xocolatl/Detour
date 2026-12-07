@@ -81,6 +81,10 @@
 //! on, and `commit` breaks out of the innermost. A transaction does nothing more yet: until
 //! there is error handling, any error ends the program, so every transaction commits.
 //!
+//! Tuples. A tuple is the runtime's `TupleValue`, which holds its heading and its values in the
+//! order of its attributes' names, as a relation's tuples are laid out, so that a tuple can be
+//! a relation's attribute value as it is. Two are compared with Rust's equality.
+//!
 //! Procedure values. A procedure value is data, not a closure, so that two can be compared and
 //! held in relations: the number of its procedure, and the arguments it has bound, as values.
 //! Each procedure made a value gets its number where that is first generated, and the function
@@ -103,13 +107,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use detour_check::{Checked, Declaration, Source};
-use detour_syntax::ast::relation_type;
 use detour_syntax::ast::{
-    Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed, Constant,
-    Expression, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind,
-    Parameter, Program, Renaming, Restrictor, Statement, Test, Transaction, TupleLiteral,
-    TypeExpression, UnaryOperator,
+    Argument, Assignment, BinaryOperator, Block, Call, Combiner, Computed, Constant, Expression,
+    IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter, Program,
+    Renaming, Restrictor, Span, Statement, Test, Transaction, TupleLiteral, TypeExpression,
+    UnaryOperator,
 };
+use detour_syntax::ast::{relation_type, tuple_type};
 use detour_syntax::parser::parse_type;
 
 /// How each built-in operator the prelude declares is written in Rust, by its heading as
@@ -1297,9 +1301,10 @@ impl<'c> Generator<'c> {
             | Expression::Nary { .. } => {
                 return self.operation(scope, value);
             }
-            Expression::Relation {
-                heading, tuples, ..
-            } => return self.relation_literal(scope, heading.as_deref(), tuples),
+            Expression::Relation { tuples, span, .. } => {
+                return self.relation_literal(scope, span, tuples);
+            }
+            Expression::Tuple(tuple) => return self.tuple_literal(scope, tuple),
             Expression::Group { .. }
             | Expression::Ungroup { .. }
             | Expression::Tclose { .. }
@@ -1390,15 +1395,13 @@ impl<'c> Generator<'c> {
             | Expression::Binary { .. }
             | Expression::Call(_)
             | Expression::Nary { .. } => Ok(format!("&{}", self.operation(scope, value)?)),
-            Expression::Relation {
-                heading, tuples, ..
-            } if is_copy(ty) => self.relation_literal(scope, heading.as_deref(), tuples),
-            Expression::Relation {
-                heading, tuples, ..
-            } => Ok(format!(
-                "&{}",
-                self.relation_literal(scope, heading.as_deref(), tuples)?
-            )),
+            Expression::Relation { tuples, span, .. } if is_copy(ty) => {
+                self.relation_literal(scope, span, tuples)
+            }
+            Expression::Relation { tuples, span, .. } => {
+                Ok(format!("&{}", self.relation_literal(scope, span, tuples)?))
+            }
+            Expression::Tuple(tuple) => Ok(format!("&{}", self.tuple_literal(scope, tuple)?)),
             Expression::Group { .. }
             | Expression::Ungroup { .. }
             | Expression::Tclose { .. }
@@ -2512,12 +2515,13 @@ impl<'c> Generator<'c> {
         self.invoke(scope, &declaration, &arguments, None)
     }
 
-    /// `left operator right` for a comparison of relations with the same attributes, as a Rust
-    /// expression whose value is whether it holds. `=` and `<>` are Rust's equality of relations,
-    /// which have the same tuples whatever their layouts, and `<=`, `<`, `>=`, and `>` say
-    /// whether `left`'s tuples are among `right`'s, all or only some of them, or the other way
-    /// around. Booleans are held as Rust's, whose order is the same: `false`, which has no
-    /// tuples, is below `true`. The operands are evaluated from left to right.
+    /// `left operator right` for a comparison of relations with the same attributes, or of
+    /// tuples or procedure values of the same type, as a Rust expression whose value is whether
+    /// it holds. `=` and `<>` are Rust's equality, which for relations is of their tuples,
+    /// whatever their layouts, and `<=`, `<`, `>=`, and `>` say whether `left`'s tuples are among
+    /// `right`'s, all or only some of them, or the other way around. Booleans are held as
+    /// Rust's, whose order is the same: `false`, which has no tuples, is below `true`. The
+    /// operands are evaluated from left to right.
     fn compared(
         &self,
         scope: &Scope,
@@ -2706,93 +2710,124 @@ impl<'c> Generator<'c> {
         Ok(format!("{{ {} {invocation} }}", lets.join(" ")))
     }
 
-    /// A relation literal, as the runtime's relation of its tuples, whose attributes are in the
-    /// order of their names. Their types are those of its heading, or without one, those of the
-    /// first tuple's values, since every tuple's agree; a literal without a heading always has a
-    /// tuple. Each value is stored in the relation, as a variable's value is. A literal with no
-    /// attributes is a Boolean, held as Booleans are: `true` if it has a tuple.
+    /// The relation literal whose text is `span`, as the runtime's relation of its tuples,
+    /// whose attributes are in the order of their names, with the types of the literal's type.
+    /// A tuple written as a literal is its values, each stored in the relation as a variable's
+    /// value is, and any other tuple is the values of the tuple it is. A literal with no
+    /// attributes is a Boolean, held as Booleans are: `true` if it has a tuple, since its tuples
+    /// can only be the one with no attributes.
     fn relation_literal(
         &self,
         scope: &Scope,
-        heading: Option<&[AttributeType]>,
-        tuples: &[TupleLiteral],
+        span: &Span,
+        tuples: &[Expression],
     ) -> Result<String, InternalError> {
-        let mut types: Vec<(String, String)> = Vec::new();
-        match (heading, tuples.first()) {
-            (Some(heading), _) => {
-                for attribute in heading {
-                    types.push((attribute.name.text.clone(), attribute.ty.text()));
-                }
-            }
-            (None, Some(tuple)) => {
-                for attribute in &tuple.attributes {
-                    let Some(ty) = self.checked().expression_type(&attribute.value.span()) else {
-                        return internal(format!("`{}` has no type", attribute.name.text));
-                    };
-                    types.push((attribute.name.text.clone(), ty));
-                }
-            }
-            (None, None) => return internal("a relation literal without a heading or a tuple"),
-        }
-        types.sort();
-        if types.is_empty() {
+        let Some(ty) = self.checked().expression_type(span) else {
+            return internal("a relation literal without a type");
+        };
+        if ty == "Boolean" {
             return Ok((!tuples.is_empty()).to_string());
         }
+        let Some(TypeExpression::Relation {
+            heading,
+            others: None,
+            ..
+        }) = parse_type(&ty)
+        else {
+            return internal(format!("a relation literal of type `{ty}`"));
+        };
+        let mut types: Vec<(String, String)> = heading
+            .iter()
+            .map(|attribute| (attribute.name.text.clone(), attribute.ty.text()))
+            .collect();
+        types.sort();
 
-        let mut attributes = Vec::new();
-        for (name, ty) in &types {
-            attributes.push(format!("({name:?}, {})", engine_type(ty)?));
-        }
-        // A tuple's values are evaluated in the order they are written, so where that isn't the
-        // order of the attributes' names, they are evaluated first, in a block, into locals of
-        // their own, as a call's arguments are.
+        let tuple_type = tuple_type(types.clone());
         let mut rows = Vec::new();
         for tuple in tuples {
-            let mut evaluated: Vec<(usize, String)> = Vec::new();
-            for (name, ty) in &types {
-                let Some((written, attribute)) = tuple
-                    .attributes
-                    .iter()
-                    .enumerate()
-                    .find(|(_, a)| a.name.text == *name)
-                else {
-                    return internal(format!("a tuple without `{name}`"));
-                };
-                evaluated.push((written, self.value(scope, &attribute.value, ty)?));
-            }
-
-            let in_order = evaluated.is_sorted_by_key(|(written, _)| *written);
-            let local = |written: usize| format!("__value{written}");
-            let values: Vec<String> = evaluated
-                .iter()
-                .map(|(written, value)| {
-                    let value = if in_order {
-                        value.clone()
-                    } else {
-                        local(*written)
-                    };
-                    format!("::detour_runtime::Value::from({value})")
-                })
-                .collect();
-            let row = format!("::std::vec![{}]", values.join(", "));
-            if in_order {
-                rows.push(row);
-                continue;
-            }
-
-            evaluated.sort_by_key(|(written, _)| *written);
-            let lets: Vec<String> = evaluated
-                .iter()
-                .map(|(written, value)| format!("let {} = {value};", local(*written)))
-                .collect();
-            rows.push(format!("{{ {} {row} }}", lets.join(" ")));
+            rows.push(match tuple {
+                Expression::Tuple(literal) => self.values(scope, &types, literal)?,
+                other => format!(
+                    "::detour_runtime::values_of({})",
+                    self.argument(scope, other, &tuple_type)?
+                ),
+            });
         }
 
         Ok(format!(
             "::detour_runtime::relation(&[{}], ::std::vec![{}])",
-            attributes.join(", "),
+            engine_attributes(&types)?,
             rows.join(", ")
         ))
+    }
+
+    /// A tuple literal, as the runtime's tuple, whose attributes are in the order of their names,
+    /// with the types of their values. Each value is stored in the tuple, as a variable's value
+    /// is.
+    fn tuple_literal(&self, scope: &Scope, tuple: &TupleLiteral) -> Result<String, InternalError> {
+        let mut types: Vec<(String, String)> = Vec::new();
+        for attribute in &tuple.attributes {
+            let Some(ty) = self.checked().expression_type(&attribute.value.span()) else {
+                return internal(format!("`{}` has no type", attribute.name.text));
+            };
+            types.push((attribute.name.text.clone(), ty));
+        }
+        types.sort();
+
+        Ok(format!(
+            "::detour_runtime::tuple(&[{}], {})",
+            engine_attributes(&types)?,
+            self.values(scope, &types, tuple)?
+        ))
+    }
+
+    /// The values of `tuple`'s attributes, whose names and types are `types`, in their order, as
+    /// a Rust vector of engine values. They are evaluated in the order they are written, so where
+    /// that isn't the order of the attributes' names, they are evaluated first, in a block, into
+    /// locals of their own, as a call's arguments are.
+    fn values(
+        &self,
+        scope: &Scope,
+        types: &[(String, String)],
+        tuple: &TupleLiteral,
+    ) -> Result<String, InternalError> {
+        let mut evaluated: Vec<(usize, String)> = Vec::new();
+        for (name, ty) in types {
+            let Some((written, attribute)) = tuple
+                .attributes
+                .iter()
+                .enumerate()
+                .find(|(_, a)| a.name.text == *name)
+            else {
+                return internal(format!("a tuple without `{name}`"));
+            };
+            evaluated.push((written, self.value(scope, &attribute.value, ty)?));
+        }
+
+        let in_order = evaluated.is_sorted_by_key(|(written, _)| *written);
+        let local = |written: usize| format!("__value{written}");
+        let values: Vec<String> = evaluated
+            .iter()
+            .map(|(written, value)| {
+                let value = if in_order {
+                    value.clone()
+                } else {
+                    local(*written)
+                };
+                format!("::detour_runtime::Value::from({value})")
+            })
+            .collect();
+        let row = format!("::std::vec![{}]", values.join(", "));
+        if in_order {
+            return Ok(row);
+        }
+
+        evaluated.sort_by_key(|(written, _)| *written);
+        let lets: Vec<String> = evaluated
+            .iter()
+            .map(|(written, value)| format!("let {} = {value};", local(*written)))
+            .collect();
+        Ok(format!("{{ {} {row} }}", lets.join(" ")))
     }
 
     /// The place an argument for a `var` or `out` parameter refers to, which the checker
@@ -2997,6 +3032,7 @@ fn tuple_bindings(reads: &[(String, String)]) -> Vec<String> {
                 "Approximate" => ("approximate", "*"),
                 ephemeral if EPHEMERAL.contains(&ephemeral) => ("ephemeral", ""),
                 procedure if procedure.starts_with("Procedure {") => ("procedure", ""),
+                tuple if tuple.starts_with("Tuple {") => ("tuple", ""),
                 _ => ("relation", ""),
             };
             format!(
@@ -3100,6 +3136,9 @@ fn rust_type(name: &str) -> Result<String, InternalError> {
     if name.starts_with("Procedure {") {
         return Ok("::detour_runtime::Procedure".to_owned());
     }
+    if name.starts_with("Tuple {") {
+        return Ok("::detour_runtime::TupleValue".to_owned());
+    }
     match name {
         "Boolean" => Ok("::core::primitive::bool".to_owned()),
         "Integer" => Ok("::detour_runtime::Integer".to_owned()),
@@ -3121,25 +3160,22 @@ fn engine_type(name: &str) -> Result<String, InternalError> {
         _ if EPHEMERAL.contains(&name) => "Ephemeral",
         _ if name.starts_with("Procedure {") => "Procedure",
         _ => {
-            let Some(TypeExpression::Relation {
-                heading,
-                others: None,
-                ..
-            }) = detour_syntax::parser::parse_type(name)
-            else {
-                return internal(format!("no attribute type for `{name}`"));
+            let (form, heading) = match parse_type(name) {
+                Some(TypeExpression::Relation {
+                    heading,
+                    others: None,
+                    ..
+                }) => ("Relation", heading),
+                Some(TypeExpression::Tuple { heading, .. }) => ("Tuple", heading),
+                _ => return internal(format!("no attribute type for `{name}`")),
             };
-            let mut attributes = Vec::new();
-            for attribute in &heading {
-                attributes.push(format!(
-                    "({:?}, {})",
-                    attribute.name.text,
-                    engine_type(&attribute.ty.text())?
-                ));
-            }
+            let attributes: Vec<(String, String)> = heading
+                .iter()
+                .map(|attribute| (attribute.name.text.clone(), attribute.ty.text()))
+                .collect();
             return Ok(format!(
-                "::detour_runtime::Type::Relation(::detour_runtime::heading(&[{}]))",
-                attributes.join(", ")
+                "::detour_runtime::Type::{form}(::detour_runtime::heading(&[{}]))",
+                engine_attributes(&attributes)?
             ));
         }
     };
@@ -3157,19 +3193,26 @@ fn empty_relation(ty: &str) -> Result<String, InternalError> {
     else {
         return internal(format!("`{ty}` isn't a relation type with attributes"));
     };
-    let mut attributes = Vec::new();
-    for attribute in &heading {
-        attributes.push(format!(
-            "({:?}, {})",
-            attribute.name.text,
-            engine_type(&attribute.ty.text())?
-        ));
-    }
+    let attributes: Vec<(String, String)> = heading
+        .iter()
+        .map(|attribute| (attribute.name.text.clone(), attribute.ty.text()))
+        .collect();
 
     Ok(format!(
         "::detour_runtime::relation(&[{}], ::std::vec::Vec::new())",
-        attributes.join(", ")
+        engine_attributes(&attributes)?
     ))
+}
+
+/// The attributes of a heading, with their names and types, as the runtime's functions that make
+/// relations, tuples, and headings take them: `("name", type), ...`, with each type the
+/// engine's.
+fn engine_attributes(attributes: &[(String, String)]) -> Result<String, InternalError> {
+    let mut written = Vec::new();
+    for (name, ty) in attributes {
+        written.push(format!("({name:?}, {})", engine_type(ty)?));
+    }
+    Ok(written.join(", "))
 }
 
 /// Whether values of a Detour type are cheap enough to copy that they are passed by value.
@@ -3613,6 +3656,47 @@ mod program {
              ::detour_runtime::FromValue>::from_value(&argument(\"greeting\")), \
              &<::detour_runtime::Text as ::detour_runtime::FromValue>::from_value(\
              &argument(\"name\"))),",
+        );
+    }
+
+    #[test]
+    fn a_tuple_is_the_runtimes_tuple_of_its_values() {
+        let rust = generated(
+            r#"program {} [
+                   const p = {y: "up", x: 1};
+                   const r = Relation{ {at: p} };
+                   var same := p = {x: 1, y: "up"};
+                   call take{t: p};
+               ];
+               procedure take{t: Tuple {x: Integer, y: Text}} [ ];"#,
+        );
+        // Its values are evaluated in the order they are written.
+        contains(
+            &rust,
+            "let p: ::detour_runtime::TupleValue = ::detour_runtime::tuple(&[(\"x\", \
+             ::detour_runtime::Type::Integer), (\"y\", ::detour_runtime::Type::Text)], \
+             { let __value0 = ::detour_runtime::Text::literal(\"up\"); \
+             let __value1 = ::detour_runtime::Integer::from(1_i64); \
+             ::std::vec![::detour_runtime::Value::from(__value1), \
+             ::detour_runtime::Value::from(__value0)] });",
+        );
+        contains(
+            &rust,
+            "::detour_runtime::relation(&[(\"at\", ::detour_runtime::Type::Tuple(\
+             ::detour_runtime::heading(&[(\"x\", ::detour_runtime::Type::Integer), \
+             (\"y\", ::detour_runtime::Type::Text)])))], \
+             ::std::vec![::std::vec![::detour_runtime::Value::from(p.clone())]]);",
+        );
+        contains(&rust, "(&p == &::detour_runtime::tuple(");
+        contains(&rust, "fn take(t: &::detour_runtime::TupleValue)");
+
+        // A relation literal's tuple that isn't a literal gives the relation its values.
+        let rust = generated("program {} [ const p = {a: 1}; const r = Relation{p, {a: 2}}; ];");
+        contains(
+            &rust,
+            "::detour_runtime::relation(&[(\"a\", ::detour_runtime::Type::Integer)], \
+             ::std::vec![::detour_runtime::values_of(&p), \
+             ::std::vec![::detour_runtime::Value::from(::detour_runtime::Integer::from(2_i64))]]);",
         );
     }
 

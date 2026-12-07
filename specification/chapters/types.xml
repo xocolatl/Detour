@@ -2,15 +2,16 @@
 <chapter id="types">
   <title>Types and values</title>
 
-  <p>A <term>type</term> is a set of values: a type declared by name, or a relation type, which
-  is written out (see <ref to="relation-types"/>). Every variable, constant, parameter, and
+  <p>A <term>type</term> is a set of values: a type declared by name, or a tuple type, a relation
+  type, or a procedure type, which is written out (see <ref to="tuple-types"/>, <ref
+  to="relation-types"/>, and <ref to="procedure-types"/>). Every variable, constant, parameter, and
   expression has a type, which the program's text determines before it runs: a variable only
   ever holds values of its type, and an expression only ever denotes values of its type. Two
   types have values in common only when one is a subtype of the other, or they have a subtype
   in common (see <ref to="subtypes"/>).</p>
 
   <grammar>
-    <production name="type"><nt>type-name</nt> | <nt>relation-type</nt> | <nt>procedure-type</nt> | <nt>type-variable</nt></production>
+    <production name="type"><nt>type-name</nt> | <nt>tuple-type</nt> | <nt>relation-type</nt> | <nt>procedure-type</nt> | <nt>type-variable</nt></production>
   </grammar>
 
   <p>A value is never converted to another type to fit where it is used. An operator takes only
@@ -103,8 +104,8 @@
     </table>
 
     <p>Boolean and Approximate have finitely many values, while Integer, Text, and Ephemeral
-    have infinitely many. A relation type has finitely many values when all its attributes' types
-    do (see <ref to="relation-types"/>). Whether a type has finitely many values matters to
+    have infinitely many. A tuple type or a relation type has finitely many values when all its
+    attributes' types do (see <ref to="tuple-types"/> and <ref to="relation-types"/>). Whether a type has finitely many values matters to
     the relations that may have infinitely many tuples (see <ref to="infinite-relations"/>).</p>
 
     <p>A <term>character</term> is a Unicode scalar value: any code point from
@@ -153,6 +154,34 @@ if some = value_from{streams} then [ ];
       with an attribute of one can't be kept beyond the program, once there is anywhere to
       keep relations.</p>
     </note>
+  </section>
+
+  <section id="tuple-types">
+    <title>Tuple types</title>
+
+    <grammar>
+      <production name="tuple-type"><t>Tuple</t> <t>{</t> ( <nt>name</nt> <t>:</t> <nt>type</nt> ( <t>,</t> <nt>name</nt> <t>:</t> <nt>type</nt> )* <t>,</t>? )? <t>}</t></production>
+    </grammar>
+
+    <p>A tuple is a value of its own, as well as part of a relation (see
+    <ref to="relation-types"/>). A <term>tuple type</term> names a tuple's attributes, each with
+    its type, in no particular order: <code>Tuple {name: Text, age: Integer}</code> is the type
+    of the tuples that have a <code>name</code>, a Text, and an <code>age</code>, an Integer,
+    and no other attributes, and <code>Tuple {}</code> is the type of the one tuple with no
+    attributes. A tuple type names every attribute, so it can't have <code>...</code> or
+    <code>_</code>. An attribute's type can be any type, a tuple type or a relation type
+    included, so a relation's attribute can hold tuples, and a tuple's attribute relations.</p>
+
+    <p>Two tuples are equal when they have the same attributes with equal values. Tuples have
+    no order, so <code>=</code> and <code>&lt;></code> are the only comparisons that take them
+    (see <ref to="boolean-operations"/>). A tuple isn't a relation, not even one of one tuple,
+    and is written without <code>Tuple</code> (see <ref to="tuple-literals"/>).</p>
+
+    <example kind="statements">
+var here: Tuple {x: Integer, y: Integer} := {x: 0, y: 0};
+const moves = Relation{ {from: here, to: {x: 0, y: 1}} };
+if here = {y: 0, x: 0} and count{moves} = 1 then [ ];
+    </example>
   </section>
 
   <section id="relation-types">

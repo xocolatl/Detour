@@ -1,11 +1,11 @@
 //! Types and values.
 //!
-//! A value is a scalar, of one of a few built-in types, or a relation, whose type is its heading.
-//! An ephemeral value is a scalar too: the number of something the runtime has open while the
-//! program runs, such as a stream, so that it can be held in relations like any other value. So
-//! is a procedure value: which procedure it is, and the arguments it has bound, so that two
-//! with the same procedure and equal arguments are equal.
-//! User-defined types with possreps, and tuple-valued attributes, will come later. Values of
+//! A value is a scalar, of one of a few built-in types, or a tuple or a relation, whose type is
+//! its heading. An ephemeral value is a scalar too: the number of something the runtime has open
+//! while the program runs, such as a stream, so that it can be held in relations like any other
+//! value. So is a procedure value: which procedure it is, and the arguments it has bound, so that
+//! two with the same procedure and equal arguments are equal.
+//! User-defined types with possreps will come later. Values of
 //! different types are never compared with each other, because every attribute has a single
 //! type; the derived ordering across variants exists only so that tuples can be sorted.
 //!
@@ -27,9 +27,11 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use num_bigint::BigInt;
 
 use crate::integer::Form as IntegerForm;
+use crate::relation::fits;
 use crate::{Attribute, Error, Integer, Relation};
 
-/// The types the algebra knows: the built-in scalar types, and the relation types.
+/// The types the algebra knows: the built-in scalar types, the tuple types, and the relation
+/// types.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Type {
     Boolean,
@@ -43,6 +45,8 @@ pub enum Type {
     Procedure,
     /// The relations with this heading.
     Relation(Heading),
+    /// The tuples with this heading.
+    Tuple(Heading),
 }
 
 impl Type {
@@ -51,19 +55,18 @@ impl Type {
 
     /// How many values the type has, if finitely many, or `u128::MAX` where that is fewer.
     /// Boolean has two, and Approximate one for each binary64 bit pattern but the infinities,
-    /// the NaNs, and negative zero. A relation of a relation type is any set of its tuples, of
-    /// which there are as many as combinations of its attributes' values. Integer and Text
-    /// have infinitely many, and so do ephemeral values, whose numbers aren't bounded.
+    /// the NaNs, and negative zero. There are as many tuples of a tuple type as combinations of
+    /// its attributes' values, and a relation of a relation type is any set of its tuples.
+    /// Integer and Text have infinitely many, and so do ephemeral values, whose numbers aren't
+    /// bounded.
     pub fn count(&self) -> Option<u128> {
         match self {
             Type::Boolean => Some(2),
             Type::Approximate => Some((1 << 64) - (1 << 53) - 1),
             Type::Integer | Type::Text | Type::Ephemeral | Type::Procedure => None,
+            Type::Tuple(heading) => combinations(heading),
             Type::Relation(heading) => {
-                let mut tuples: u128 = 1;
-                for attribute in heading.attributes() {
-                    tuples = tuples.saturating_mul(attribute.ty.count()?);
-                }
+                let tuples = combinations(heading)?;
                 Some(
                     u32::try_from(tuples)
                         .ok()
@@ -87,24 +90,18 @@ impl Type {
         }
         Some(match self {
             Type::Boolean => vec![Value::Boolean(false), Value::Boolean(true)],
+            Type::Tuple(heading) => tuples(heading)?
+                .into_iter()
+                .map(|values| {
+                    let tuple = TupleValue::new(heading.clone(), values)
+                        .expect("values of the tuple's own heading");
+                    Value::from(tuple)
+                })
+                .collect(),
             Type::Relation(heading) => {
-                // The tuples a relation of this type can have: every combination of values of
-                // its attributes, in the order of the heading, which is how a relation value is
-                // laid out. There are no more than 32, or there would be too many relations.
-                let mut tuples: Vec<Vec<Value>> = vec![Vec::new()];
-                for attribute in heading.attributes() {
-                    let values = attribute.ty.values()?;
-                    tuples = tuples
-                        .iter()
-                        .flat_map(|tuple| {
-                            values.iter().map(move |value| {
-                                let mut extended = tuple.clone();
-                                extended.push(value.clone());
-                                extended
-                            })
-                        })
-                        .collect();
-                }
+                // The tuples a relation of this type can have, of which there are no more than
+                // 32, or there would be too many relations.
+                let tuples = tuples(heading)?;
 
                 // The bits of each number below 2^n say which of the n tuples a relation has.
                 (0..1_u64 << tuples.len())
@@ -129,7 +126,38 @@ impl Type {
     }
 }
 
-/// Written as Detour writes types: a scalar type's name, or `Relation {a: A, b: B}`.
+/// How many combinations of values of its attributes `heading` has, if finitely many, or
+/// `u128::MAX` where that is fewer: one, the empty tuple, if it has none.
+fn combinations(heading: &Heading) -> Option<u128> {
+    let mut combinations: u128 = 1;
+    for attribute in heading.attributes() {
+        combinations = combinations.saturating_mul(attribute.ty.count()?);
+    }
+    Some(combinations)
+}
+
+/// Every combination of values of the attributes of `heading`, in the order of the heading, which
+/// is how tuples are laid out, if each attribute's type has its values listed.
+fn tuples(heading: &Heading) -> Option<Vec<Vec<Value>>> {
+    let mut tuples: Vec<Vec<Value>> = vec![Vec::new()];
+    for attribute in heading.attributes() {
+        let values = attribute.ty.values()?;
+        tuples = tuples
+            .iter()
+            .flat_map(|tuple| {
+                values.iter().map(move |value| {
+                    let mut extended = tuple.clone();
+                    extended.push(value.clone());
+                    extended
+                })
+            })
+            .collect();
+    }
+    Some(tuples)
+}
+
+/// Written as Detour writes types: a scalar type's name, `Tuple {a: A, b: B}`, or
+/// `Relation {a: A, b: B}`.
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -139,22 +167,14 @@ impl fmt::Display for Type {
             Type::Approximate => f.write_str("Approximate"),
             Type::Ephemeral => f.write_str("Ephemeral"),
             Type::Procedure => f.write_str("Procedure"),
-            Type::Relation(heading) => {
-                f.write_str("Relation {")?;
-                for (i, attribute) in heading.attributes().iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{}: {}", attribute.name, attribute.ty)?;
-                }
-                f.write_str("}")
-            }
+            Type::Tuple(heading) => write!(f, "Tuple {heading}"),
+            Type::Relation(heading) => write!(f, "Relation {heading}"),
         }
     }
 }
 
-/// A relation type's heading: its attributes, in the order of their names, no two alike. Two
-/// headings are equal when they have the same attributes, with the same types.
+/// A tuple type's or a relation type's heading: its attributes, in the order of their names, no
+/// two alike. Two headings are equal when they have the same attributes, with the same types.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Heading(Arc<[Attribute]>);
 
@@ -178,7 +198,21 @@ impl Heading {
     }
 }
 
-/// A value: a scalar, or a relation.
+/// Written as Detour writes headings: `{a: A, b: B}`.
+impl fmt::Display for Heading {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("{")?;
+        for (i, attribute) in self.attributes().iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{}: {}", attribute.name, attribute.ty)?;
+        }
+        f.write_str("}")
+    }
+}
+
+/// A value: a scalar, a tuple, or a relation.
 ///
 /// An Integer is held in one of two forms: as an `i64` where it fits in one, as nearly all do,
 /// and otherwise as a [`BigInteger`]. An Integer that fits is always held as an `i64`, so that
@@ -197,6 +231,7 @@ pub enum Value {
     Relation(RelationValue),
     Ephemeral(Ephemeral),
     Procedure(Procedure),
+    Tuple(TupleValue),
 }
 
 /// Something the runtime has open while the program runs, such as a stream, by the number the
@@ -276,6 +311,64 @@ impl From<Procedure> for Value {
     }
 }
 
+/// A tuple that is a value: its heading, and its attributes' values, in the order of the
+/// heading's attributes, which is the order of their names. Two are equal when they have the
+/// same heading and equal values.
+///
+/// It is held behind one shared pointer, so that a value holding one is no larger than any other.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TupleValue(Arc<Attributed>);
+
+/// What a tuple value is made of.
+#[derive(Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Attributed {
+    heading: Heading,
+    values: Box<[Value]>,
+}
+
+impl TupleValue {
+    /// The tuple with the heading `heading` and the values `values`, one for each of its
+    /// attributes, in their order, each of its attribute's type.
+    pub fn new(heading: Heading, values: Vec<Value>) -> Result<TupleValue, Error> {
+        fits(heading.attributes(), &values)?;
+        Ok(TupleValue(Arc::new(Attributed {
+            heading,
+            values: values.into(),
+        })))
+    }
+
+    /// The tuple's heading.
+    pub fn heading(&self) -> &Heading {
+        &self.0.heading
+    }
+
+    /// The values of the tuple's attributes, in the order of its heading's.
+    pub fn values(&self) -> &[Value] {
+        &self.0.values
+    }
+}
+
+/// Written as Detour writes a tuple: `{a: 1, b: "x"}`.
+impl fmt::Display for TupleValue {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("{")?;
+        let attributes = self.heading().attributes();
+        for (i, (attribute, value)) in attributes.iter().zip(self.values()).enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{}: {value}", attribute.name)?;
+        }
+        f.write_str("}")
+    }
+}
+
+impl From<TupleValue> for Value {
+    fn from(tuple: TupleValue) -> Value {
+        Value::Tuple(tuple)
+    }
+}
+
 /// An Integer too large for an `i64`, as a value holds one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BigInteger(Arc<BigInt>);
@@ -294,6 +387,7 @@ impl Value {
             (Value::Relation(relation), Type::Relation(heading)) => {
                 relation.relation().layout() == heading.attributes()
             }
+            (Value::Tuple(tuple), Type::Tuple(heading)) => tuple.heading() == heading,
             _ => false,
         }
     }
@@ -307,6 +401,7 @@ impl Value {
             Value::Relation(relation) => Type::Relation(relation.heading()),
             Value::Ephemeral(_) => Type::Ephemeral,
             Value::Procedure(_) => Type::Procedure,
+            Value::Tuple(tuple) => Type::Tuple(tuple.heading().clone()),
         }
     }
 
@@ -331,6 +426,7 @@ impl Value {
             Value::Relation(_) => 4,
             Value::Ephemeral(_) => 5,
             Value::Procedure(_) => 6,
+            Value::Tuple(_) => 7,
         }
     }
 
@@ -360,6 +456,7 @@ impl Ord for Value {
             (Value::Relation(left), Value::Relation(right)) => left.cmp(right),
             (Value::Ephemeral(left), Value::Ephemeral(right)) => left.cmp(right),
             (Value::Procedure(left), Value::Procedure(right)) => left.cmp(right),
+            (Value::Tuple(left), Value::Tuple(right)) => left.cmp(right),
             _ => self.compare_forms(other),
         }
     }
@@ -580,6 +677,7 @@ impl fmt::Display for Value {
             Value::Relation(relation) => write!(f, "{}", relation.relation()),
             Value::Ephemeral(ephemeral) => write!(f, "{ephemeral}"),
             Value::Procedure(procedure) => write!(f, "{procedure}"),
+            Value::Tuple(tuple) => write!(f, "{tuple}"),
         }
     }
 }
@@ -834,6 +932,39 @@ mod tests {
         assert_eq!(Type::Integer.count(), None);
         assert!(!Type::Integer.is_finite() && !Type::Text.is_finite());
         assert!(!heading(&[("n", Type::Integer)]).is_finite());
+    }
+
+    #[test]
+    fn a_tuple_type_has_a_tuple_for_each_combination_of_values() {
+        let heading = |types: &[(&str, Type)]| {
+            Heading::new(
+                types
+                    .iter()
+                    .map(|(name, ty)| Attribute::new(name, ty.clone()))
+                    .collect(),
+            )
+            .unwrap()
+        };
+
+        // Two Boolean attributes give four tuples, each of the type, and no two equal.
+        let pairs = Type::Tuple(heading(&[("b", Type::Boolean), ("a", Type::Boolean)]));
+        assert_eq!(pairs.to_string(), "Tuple {a: Boolean, b: Boolean}");
+        assert_eq!(pairs.count(), Some(4));
+        let values = pairs.values().unwrap();
+        assert!(values.iter().all(|value| value.is_of(&pairs)));
+        assert_eq!(values.iter().collect::<HashSet<_>>().len(), 4);
+
+        // The empty tuple is the only one with no attributes, and a tuple type with an Integer
+        // attribute is infinite.
+        assert_eq!(Type::Tuple(heading(&[])).values().map(|v| v.len()), Some(1));
+        assert!(!Type::Tuple(heading(&[("n", Type::Integer)])).is_finite());
+
+        // A tuple is written as Detour writes one, and its values must fit its heading.
+        let point = heading(&[("y", Type::Text), ("x", Type::Integer)]);
+        let tuple = TupleValue::new(point.clone(), vec![Value::from(1), Value::from("up")]);
+        assert_eq!(tuple.unwrap().to_string(), "{x: 1, y: \"up\"}");
+        assert!(TupleValue::new(point.clone(), vec![Value::from(1)]).is_err());
+        assert!(TupleValue::new(point, vec![Value::from("up"), Value::from(1)]).is_err());
     }
 
     /// Relations no value is any more don't stay in the table: its entries stay within twice

@@ -24,7 +24,7 @@ use std::process::{self, ExitCode};
 use detour_algebra::{Attribute, Relconst, Undefined, operators};
 
 pub use detour_algebra::{
-    Approximate, Ephemeral, Heading, Integer, Procedure, Relation, Text, Type, Value,
+    Approximate, Ephemeral, Heading, Integer, Procedure, Relation, Text, TupleValue, Type, Value,
 };
 
 /// What the runtime supplies to a program: one field for each attribute of the heading of the
@@ -210,8 +210,22 @@ pub fn relation(heading: &[(&str, Type)], tuples: Vec<Vec<Value>>) -> Relation {
     Relation::new(layout, tuples).expect("a relation literal that the checker accepted")
 }
 
-/// The heading of a relation type with these attributes, in any order, for the type of an
-/// attribute whose values are relations.
+/// A tuple literal, as the tuple with the attributes of `heading`, in the order of their names,
+/// and `values`, one for each, in the same order.
+pub fn tuple(heading: &[(&str, Type)], values: Vec<Value>) -> TupleValue {
+    // The checker makes sure the tuple has a value of each attribute's type, and no attribute
+    // twice, which is all the engine requires of a tuple.
+    TupleValue::new(self::heading(heading), values).expect("a tuple literal the checker accepted")
+}
+
+/// The values of `tuple`'s attributes, in the order of their names, as a tuple of a relation
+/// with its heading has them.
+pub fn values_of(tuple: &TupleValue) -> Vec<Value> {
+    tuple.values().to_vec()
+}
+
+/// The heading of a relation type or a tuple type with these attributes, in any order, for the
+/// type of an attribute whose values are relations or tuples.
 pub fn heading(attributes: &[(&str, Type)]) -> Heading {
     let attributes = attributes
         .iter()
@@ -545,7 +559,9 @@ fn attributes(heading: &[(&str, Type)]) -> Vec<Attribute> {
 /// The values of a tuple's attributes, of each type, as the values that `extend` and `replace`
 /// compute read them. The checker makes sure each attribute is read as its own type.
 pub mod attribute {
-    use detour_algebra::{Approximate, Ephemeral, Integer, Procedure, Relation, Text, Value};
+    use detour_algebra::{
+        Approximate, Ephemeral, Integer, Procedure, Relation, Text, TupleValue, Value,
+    };
 
     /// An Integer, which a value holds in one of two forms (see [`Value`]), so it is given
     /// here as one Integer, of its own.
@@ -596,6 +612,13 @@ pub mod attribute {
             other => unreachable!("{other} read as a procedure value"),
         }
     }
+
+    pub fn tuple(value: &Value) -> &TupleValue {
+        match value {
+            Value::Tuple(tuple) => tuple,
+            other => unreachable!("{other} read as a tuple"),
+        }
+    }
 }
 
 /// A Rust type that holds the values of a Detour type, read from the engine's values as
@@ -643,6 +666,12 @@ impl FromValue for Ephemeral {
 impl FromValue for Procedure {
     fn from_value(value: &Value) -> Self {
         attribute::procedure(value).clone()
+    }
+}
+
+impl FromValue for TupleValue {
+    fn from_value(value: &Value) -> Self {
+        attribute::tuple(value).clone()
     }
 }
 

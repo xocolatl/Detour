@@ -1690,7 +1690,7 @@ fn per_gives_an_aggregate_its_values() {
     let src = in_program(
         r#"const pets = Relation{ {name: "Ann", legs: 4} };
            const total = sum{legs per pets};
-           const named = sum{{sum: legs * 2} per pets where name <> "Bo"};
+           const named = sum{legs * 2 per pets where name <> "Bo"};
            const every = all{legs > 0 per pets};
            const per = 3;
            const plain = per + 1;"#,
@@ -3372,6 +3372,147 @@ fn global_variables_have_values_from_the_start() {
         [problem(
             "the prelude can't declare global variables yet",
             "left"
+        )]
+    );
+}
+
+#[test]
+fn a_tuple_literal_has_the_tuple_type_of_its_values() {
+    let src = in_program(
+        r#"const p = {y: "up", x: 1};
+           const e = {};
+           const nested = {at: p, pets: Relation{ {name: "Ann"} }};
+           var q: Tuple {x: Integer, y: Text} := p;
+           const pick = value_from{Relation{ {t: p} }};
+           const r = Relation{ {at: p}, {at: {x: 2, y: "down"}} };
+           var same := p = q;
+           var other := p <> {x: 2, y: "up"};"#,
+    );
+    let checked = check(&src);
+    for (local, ty) in [
+        ("p =", "Tuple {x: Integer, y: Text}"),
+        ("e =", "Tuple {}"),
+        (
+            "nested =",
+            "Tuple {at: Tuple {x: Integer, y: Text}, pets: Relation {name: Text}}",
+        ),
+        ("pick =", "Tuple {x: Integer, y: Text}"),
+        ("r =", "Relation {at: Tuple {x: Integer, y: Text}}"),
+        ("same :=", "Boolean"),
+        ("other :=", "Boolean"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+    assert_eq!(found(checked, &src), []);
+}
+
+#[test]
+fn tuples_are_compared_only_for_equality_and_only_of_one_type() {
+    let src = in_program(
+        "const p = {x: 1, y: 2};
+         var a := p = {x: 1};
+         var b := p < p;
+         var c := p = Relation{ {x: 1, y: 2} };
+         var d: Tuple {x: Integer} := p;
+         var e: Tuple {x: Unknown};",
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "`=` compares tuples of the same type, but these are \
+                 `Tuple {x: Integer, y: Integer}` and `Tuple {x: Integer}`",
+                "p = {x: 1}"
+            ),
+            problem(
+                "`<` doesn't take `Tuple {x: Integer, y: Integer}` and \
+                 `Tuple {x: Integer, y: Integer}`",
+                "p < p"
+            ),
+            problem(
+                "`=` doesn't take `Tuple {x: Integer, y: Integer}` and \
+                 `Relation {x: Integer, y: Integer}`",
+                "p = Relation{ {x: 1, y: 2} }"
+            ),
+            problem(
+                "`d` takes `Tuple {x: Integer}`, but this value is \
+                 `Tuple {x: Integer, y: Integer}`",
+                "p"
+            ),
+            problem("there is no type named `Unknown`", "Unknown"),
+        ]
+    );
+}
+
+#[test]
+fn a_relation_literal_lists_tuples_of_one_type() {
+    // Its tuples can be any expressions whose values are tuples.
+    let src = format!(
+        "{}\nfunction pet{{name: Text}} -> Tuple {{name: Text, legs: Integer}} [ {{name, legs: 4}} ];",
+        in_program(
+            r#"const p = {a: 1, b: 2};
+               const r = Relation{p};
+               const pets = Relation{ {name: "Tweety", legs: 2}, pet{name: "Rex"} };
+               const typed = Relation {a: Integer, b: Integer} {p, {a: 3, b: 4}};
+               const n = 3;
+               const bad1 = Relation{n};
+               const bad2 = Relation {a: Integer} {p};
+               const bad3 = Relation{p, {a: 1}};"#
+        )
+    );
+    let checked = check(&src);
+    for (local, ty) in [
+        ("r =", "Relation {a: Integer, b: Integer}"),
+        ("pets =", "Relation {legs: Integer, name: Text}"),
+        ("typed =", "Relation {a: Integer, b: Integer}"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+    assert_eq!(
+        found(checked, &src),
+        [
+            problem(
+                "a relation literal lists tuples, but this is `Integer`",
+                "n"
+            ),
+            problem(
+                "this relation's tuples are `Tuple {a: Integer}`, but this one is \
+                 `Tuple {a: Integer, b: Integer}`",
+                "p"
+            ),
+            problem(
+                "this tuple is `Tuple {a: Integer, b: Integer}`, but another of this \
+                 relation's is `Tuple {a: Integer}`",
+                "p"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_tuple_type_is_finite_when_its_attributes_types_are() {
+    // A function of a finite tuple type is a relation the program can use whole, and one of an
+    // infinite tuple type needs its parameter given.
+    let src = format!(
+        "{}
+         function on{{t: Tuple {{b: Boolean}}}} -> Boolean [ t = {{b: true}} ];
+         function unit{{t: Tuple {{}}}} -> Boolean [ t = {{}} ];
+         function big{{t: Tuple {{n: Integer}}}} -> Boolean [ t = {{n: 1}} ];",
+        in_program("var a := count{on}; var b := count{unit}; var c := count{big};")
+    );
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "nothing gives `big` its `t`, so it may have infinitely many tuples",
+            "big"
         )]
     );
 }

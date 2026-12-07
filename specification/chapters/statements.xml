@@ -41,7 +41,7 @@
       <production name="call"><t>call</t> <nt>name</nt> <nt>arguments</nt> <t>;</t></production>
       <production name="arguments"><t>{</t> ( <nt>argument</nt> ( <t>,</t> <nt>argument</nt> )* <t>,</t>? )? <t>}</t></production>
       <production name="argument"><nt>mode</nt>? ( <nt>name</nt> <t>:</t> )? ( <nt>expression</nt> | <nt>values-per-tuple</nt> )</production>
-      <production name="values-per-tuple">( <nt>expression</nt> | <t>{</t> <nt>name</nt> <t>:</t> <nt>expression</nt> ( <t>,</t> <nt>name</nt> <t>:</t> <nt>expression</nt> )* <t>,</t>? <t>}</t> ) <t>per</t> <nt>expression</nt></production>
+      <production name="values-per-tuple"><nt>expression</nt> <t>per</t> <nt>expression</nt></production>
     </grammar>
 
     <p>A call statement runs a procedure of the name it gives, with its arguments, which are
@@ -66,14 +66,11 @@
     which is short for <code>extend</code> (see <ref to="extension"/>): <var>v</var>
     <code>per</code> <var>r</var> is <var>r</var> <code>extend {</code><var>f</var>
     <code>:=</code> <var>v</var><code>}</code>, where <var>f</var> is the name of the
-    procedure or function called, and <code>{</code><var>a</var><code>:</code> <var>v</var>,
-    <var>b</var><code>:</code> <var>w</var><code>} per</code> <var>r</var> is <var>r</var>
-    <code>extend {</code><var>a</var> <code>:=</code> <var>v</var>, <var>b</var>
-    <code>:=</code> <var>w</var><code>}</code>. So the attributes of <var>r</var>'s tuples are
-    in scope in the values, which are worked out for each tuple. This is how an aggregate is
-    given its values (see <ref to="aggregates"/>), since each takes an attribute named after
-    it. <code>per</code> is the loosest thing in an argument, and a keyword only where an
-    operand follows it.</p>
+    procedure or function called. So the attributes of <var>r</var>'s tuples are in scope in
+    the value, which is worked out for each tuple. This is how an aggregate is given its values
+    (see <ref to="aggregates"/>), since each takes an attribute named after it.
+    <code>per</code> is the loosest thing in an argument, and a keyword only where an operand
+    follows it.</p>
 
     <p>An argument is written with the mode of its parameter: with <code>var</code> or
     <code>out</code> for a parameter of that mode, and for a <code>const</code> parameter,
