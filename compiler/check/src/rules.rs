@@ -2090,7 +2090,8 @@ fn extractions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
     Ok(())
 }
 
-/// `in` takes a tuple on its left and a relation on its right, with the same attributes.
+/// `in` takes a relation on its right, and on its left, a tuple with the relation's attributes,
+/// or a value of the type of its only attribute.
 fn memberships(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     /*
         const elements: Relation {expression: Integer, element: Integer, element_type: Text} =
@@ -2103,31 +2104,22 @@ fn memberships(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
             project {expression, relation}
             join (v.expression_types rename {expression as relation, type as relation_type});
 
-        const tupled: Relation {element_type: Text} =
-            tuple_types{elements project {element_type as type}} rename {type as element_type};
-
-        const untupled: Relation {
-            expression: Integer, element: Integer, element_type: Text, start: Integer,
-            end: Integer,
-        } = elements
-            not matching tupled
-            join (f.expression_spans rename {expression as element});
+        const related: Relation {relation_type: Text} =
+            v.chain.relation_types rename {type as relation_type};
 
         const unrelated: Relation {
             expression: Integer, relation: Integer, relation_type: Text, start: Integer,
             end: Integer,
         } = relations
-            not matching (v.chain.relation_types rename {type as relation_type})
+            not matching related
             join (f.expression_spans rename {expression as relation});
 
         const unlike: Relation {
             expression: Integer, element_type: Text, relation_type: Text, start: Integer,
             end: Integer,
         } = join{
-            elements matching tupled project {expression, element_type},
-            relations
-                matching (v.chain.relation_types rename {type as relation_type})
-                project {expression, relation_type},
+            elements project {expression, element_type},
+            relations matching related project {expression, relation_type},
         }
             not matching membership_types{f, types: v.expression_types}
             join f.expression_spans;
@@ -2140,23 +2132,8 @@ fn memberships(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
         &v.expression_types
             .rename_all(&[("expression", "relation"), ("type", "relation_type")])?,
     )?;
-    let tupled = tuple_types(
-        &elements
-            .project(&["element_type"])?
-            .rename("element_type", "type")?,
-    )?
-    .rename("type", "element_type")?;
     let related = v.chain.relation_types.rename("type", "relation_type")?;
 
-    let untupled = elements
-        .and_not(&tupled)?
-        .and(&f.expression_spans.rename("expression", "element")?)?;
-    report(found, &untupled, |row| {
-        format!(
-            "`in` takes a tuple on its left, but this is `{}`",
-            row.text("element_type")
-        )
-    });
     let unrelated = relations
         .and_not(&related)?
         .and(&f.expression_spans.rename("expression", "relation")?)?;
@@ -2167,7 +2144,6 @@ fn memberships(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
         )
     });
     let unlike = elements
-        .and(&tupled)?
         .project(&["expression", "element_type"])?
         .and(
             &relations
@@ -2178,8 +2154,8 @@ fn memberships(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
         .and(&f.expression_spans)?;
     report(found, &unlike, |row| {
         format!(
-            "`in` takes a tuple and a relation with the same attributes, but these are `{}` and \
-             `{}`",
+            "`in` takes a tuple with the relation's attributes, or a value of the type of its \
+             only attribute, but these are `{}` and `{}`",
             row.text("element_type"),
             row.text("relation_type")
         )
@@ -2188,32 +2164,70 @@ fn memberships(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
 }
 
 /// `{expression, type}`: the type of each `in` whose tuple is of the tuple type of its
-/// relation's heading, Boolean.
+/// relation's heading, or whose value fits the relation's only attribute, Boolean. The two can't
+/// both hold, since an attribute's type would have to be a tuple type with that attribute.
 fn membership_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
     /*
+        const elements: Relation {expression: Integer, type: Text} =
+            f.memberships join (types rename {expression as element}) project {expression, type};
+
+        const relations: Relation {expression: Integer, type: Text} =
+            f.memberships join (types rename {expression as relation}) project {expression, type};
+
+        const tuples: Relation {expression: Integer} =
+            relation_types_of_tuple_types{elements} join relations project {expression};
+
+        const headings: Relation {type: Text, attribute: Text, attribute_type: Text} =
+            headings_of_types{relations project {type}};
+
+        const only: Relation {type: Text, attribute_type: Text} =
+            headings
+            not matching (headings
+                join (headings rename {attribute as other, attribute_type as other_type})
+                where attribute <> other)
+            project {type, attribute_type};
+
+        const values: Relation {expression: Integer} =
+            relations
+            join only
+            project {expression, attribute_type}
+            join (elements rename {type as value})
+            where value = attribute_type
+                or {type: value, supertype: attribute_type} in proper_supertypes{f}
+            project {expression};
+
         const membership_types: Relation {expression: Integer, type: Text} =
-            relation_types_of_tuple_types{
-                f.memberships join (types rename {expression as element}) project {expression, type}
-            }
-            join (f.memberships
-                join (types rename {expression as relation})
-                project {expression, type})
-            project {expression}
-            times Relation{ {type: "Boolean"} };
+            (tuples union values) times Relation{ {type: "Boolean"} };
     */
-    let lifted = relation_types_of_tuple_types(
-        &f.memberships
-            .and(&types.rename("expression", "element")?)?
-            .project(&["expression", "type"])?,
-    )?;
-    lifted
-        .and(
-            &f.memberships
-                .and(&types.rename("expression", "relation")?)?
-                .project(&["expression", "type"])?,
-        )?
-        .project(&["expression"])?
-        .and(&constant("type", "Boolean"))
+    let elements = f
+        .memberships
+        .and(&types.rename("expression", "element")?)?
+        .project(&["expression", "type"])?;
+    let relations = f
+        .memberships
+        .and(&types.rename("expression", "relation")?)?
+        .project(&["expression", "type"])?;
+    let tuples = relation_types_of_tuple_types(&elements)?
+        .and(&relations)?
+        .project(&["expression"])?;
+
+    let headings = headings_of_types(&relations.project(&["type"])?)?;
+    let others = headings
+        .and(&headings.rename_all(&[("attribute", "other"), ("attribute_type", "other_type")])?)?
+        .and_relconst(&Relconst::not_equal("attribute", "other"))?
+        .project(&["type", "attribute"])?;
+    let only = headings
+        .and_not(&others)?
+        .project(&["type", "attribute_type"])?;
+    let offered = relations
+        .and(&only)?
+        .project(&["expression", "attribute_type"])?
+        .and(&elements.rename("type", "value")?)?;
+    let values = offered
+        .and_not(&unfitting(f, &offered, "value", "attribute_type")?)?
+        .project(&["expression"])?;
+
+    tuples.or(&values)?.and(&constant("type", "Boolean"))
 }
 
 /// `{expression, type}`: the type of each extraction whose operand is a tuple with the

@@ -622,6 +622,10 @@ fn a_relation_contains_its_tuples() {
     let reordered = rel!({legs: Integer, name: Text} [2, "Tweety"]);
     assert!(reordered.contains(tweety));
     assert!(!rel!({legs: Integer, name: Text} [3, "Tweety"]).contains(tweety));
+
+    // A tuple of values is found in the order of the layout.
+    assert!(reordered.has(&[&Value::from(2), &Value::from("Tweety")]));
+    assert!(!reordered.has(&[&Value::from("Tweety"), &Value::from(2)]));
 }
 
 #[test]

@@ -1010,16 +1010,26 @@ count{owners extend {total := sum{qty * price per image owned}} where total = 10
     to="procedure-types"/>). They take tuples too, of the same type, and two are equal when
     they have equal values (see <ref to="tuple-types"/>).</p>
 
-    <p><var>t</var> <code>in</code> <var>r</var> holds when the relation <var>r</var> has the
-    tuple <var>t</var>, which must have <var>r</var>'s attributes, of the same types: it is
-    <code>Relation{</code><var>t</var><code>} &lt;= </code><var>r</var> (see
-    <ref to="relation-literals"/>). It doesn't chain with the comparisons, or with itself.</p>
+    <p><code>in</code> asks whether a relation has a tuple, and has two forms, which the type of
+    its left operand chooses between. <var>t</var> <code>in</code> <var>r</var>, where
+    <var>t</var> is a tuple with <var>r</var>'s attributes, of the same types, holds when
+    <var>r</var> has <var>t</var>: it is <code>Relation{</code><var>t</var><code>} &lt;=
+    </code><var>r</var> (see <ref to="relation-literals"/>). <var>v</var> <code>in</code>
+    <var>r</var>, where <var>r</var> has one attribute, <var>a</var>, and <var>v</var> is a value
+    of its type, holds when a tuple of <var>r</var> has <var>v</var>: it is
+    <code>Relation{ {</code><var>a</var><code>:</code> <var>v</var><code>} } &lt;=
+    </code><var>r</var>. The two can't both apply, since <var>a</var>'s type would have to be a
+    tuple type with an attribute <var>a</var> of that same type. Neither form converts a value
+    into a tuple: they are two operations, as an operator's overloads are. <code>in</code>
+    doesn't chain with the comparisons, or with itself.</p>
 
     <example kind="expressions" given='const pets = Relation{ {name: "Rex", legs: 4}, {name: "Tweety", legs: 2} };'>
 {name: "Rex", legs: 4} in pets                   -- true
 {name: "Rex", legs: 3} in pets                   -- false
 {name: "Tweety", legs: 2} in pets where legs &lt; 3  -- true
 {} in true                                       -- true
+4 in pets project {legs}                         -- true
+"Cy" in pets project {name}                      -- false
     </example>
 
     <example kind="expressions">

@@ -647,6 +647,27 @@ program {var exit_code: Integer, const output: WriteStream} [
     let output = detour(&["run", &file]);
     assert_eq!(output.status.code(), Some(63), "{}", stderr(&output));
 
+    // A value is in a relation with one attribute when a tuple has it, a value of a subtype of
+    // the attribute's type included.
+    let file = program(
+        "value_membership.detour",
+        r#"program {var exit_code: Integer, const output: WriteStream, const input: ReadStream} [
+    const pets = Relation{ {name: "Rex", legs: 4}, {name: "Tweety", legs: 2} };
+    var bits := 0;
+    if 4 in pets project {legs} then [ bits := bits + 1; ];
+    if not ("Cy" in pets project {name}) then [ bits := bits + 2; ];
+    const streams = Relation {s: Stream} { {s: output} };
+    if output in streams and not (input in streams) then [ bits := bits + 4; ];
+    const at = Relation{ {t: {a: 1}} };
+    if {a: 1} in at and not ({a: 2} in at) then [ bits := bits + 8; ];
+    if count{pets where name in Relation{ {n: "Rex"} }} = 1 then [ bits := bits + 16; ];
+    exit_code := bits;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(31), "{}", stderr(&output));
+
     // A relation literal's tuples can be any tuples, not only literals.
     let file = program(
         "tuples_in_relations.detour",

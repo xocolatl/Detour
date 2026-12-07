@@ -121,16 +121,19 @@ impl Relation {
     }
 
     /// Whether the relation has `tuple`, which has the relation's attributes, with values of their
-    /// types. Its tuples are in order, so it is found by halving them.
+    /// types.
     pub fn contains(&self, tuple: &TupleValue) -> bool {
         let values: Option<Vec<&Value>> = self
             .layout()
             .iter()
             .map(|attribute| tuple.value(&attribute.name))
             .collect();
-        let Some(values) = values else {
-            return false;
-        };
+        values.is_some_and(|values| self.has(&values))
+    }
+
+    /// Whether the relation has the tuple of `values`, one for each attribute, in the order of
+    /// its layout. Its tuples are in order, so it is found by halving them.
+    pub fn has(&self, values: &[&Value]) -> bool {
         self.tuples()
             .binary_search_by(|candidate| candidate.iter().cmp(values.iter().copied()))
             .is_ok()

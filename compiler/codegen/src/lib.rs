@@ -2804,9 +2804,10 @@ impl<'c> Generator<'c> {
         ))
     }
 
-    /// A membership, `tuple in relation`, as a Rust expression whose value is whether the relation
-    /// has the tuple, with the operands evaluated from left to right. A relation with no
-    /// attributes, a Boolean, can only have the tuple with none, which it has if it has a tuple.
+    /// A membership, `tuple in relation` or `value in relation`, as a Rust expression whose value
+    /// is whether the relation has the tuple, or a tuple whose only attribute has the value, with
+    /// the operands evaluated from left to right. A relation with no attributes, a Boolean, can
+    /// only have the tuple with none, which it has if it has a tuple.
     fn membership(&self, scope: &Scope, membership: &Expression) -> Result<String, InternalError> {
         let Expression::Membership {
             element, relation, ..
@@ -2824,11 +2825,30 @@ impl<'c> Generator<'c> {
             return self.argument(scope, relation, "Boolean");
         }
 
-        Ok(format!(
-            "::detour_runtime::is_in({}, {})",
-            self.argument(scope, element, &element_type)?,
-            self.argument(scope, relation, &relation_type)?
-        ))
+        // A tuple of the relation's tuple type is one of its tuples, and anything else is the
+        // value of its only attribute; the checker makes sure one of the two holds.
+        let tuple = match parse_type(&element_type) {
+            Some(TypeExpression::Tuple { heading, .. }) => {
+                let attributes = heading
+                    .iter()
+                    .map(|attribute| (attribute.name.text.clone(), attribute.ty.text()));
+                relation_type == detour_syntax::ast::relation_type(attributes)
+            }
+            _ => false,
+        };
+        Ok(if tuple {
+            format!(
+                "::detour_runtime::is_in({}, {})",
+                self.argument(scope, element, &element_type)?,
+                self.argument(scope, relation, &relation_type)?
+            )
+        } else {
+            format!(
+                "::detour_runtime::is_value_in(::detour_runtime::Value::from({}), {})",
+                self.value(scope, element, &element_type)?,
+                self.argument(scope, relation, &relation_type)?
+            )
+        })
     }
 
     /// An extraction, `tuple.attribute`, as a Rust expression whose value is the attribute's value,
@@ -3793,6 +3813,12 @@ mod program {
              &r);",
         );
         contains(&rust, "let mut y: ::core::primitive::bool = x;");
+        let rust = generated("program {} [ const r = Relation{ {a: 1} }; var x := 1 in r; ];");
+        contains(
+            &rust,
+            "::detour_runtime::is_value_in(::detour_runtime::Value::from(\
+             ::detour_runtime::Integer::from(1_i64)), &r)",
+        );
 
         // `wrap` and `unwrap` are the runtime's.
         let rust = generated(

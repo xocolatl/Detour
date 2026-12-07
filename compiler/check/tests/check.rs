@@ -3628,35 +3628,53 @@ fn a_tuples_attribute_is_read_with_a_point() {
 }
 
 #[test]
-fn in_asks_whether_a_relation_has_a_tuple() {
-    let src = in_program(
-        r#"const pets = Relation{ {name: "Rex", legs: 4} };
-           var has := {legs: 4, name: "Rex"} in pets;
-           var empty := {} in true;
-           const a = 3 in pets;
-           const b = {name: "Rex"} in 3;
-           const c = {name: "Rex"} in pets;"#,
+fn in_asks_whether_a_relation_has_a_tuple_or_a_value() {
+    // A tuple with the relation's attributes, or a value of the type of its only attribute, or
+    // of a subtype of it.
+    let src = format!(
+        "{}\nprocedure p{{const output: WriteStream}} [ var stream := output in Relation {{s: Stream}} {{}}; ];",
+        in_program(
+            r#"const pets = Relation{ {name: "Rex", legs: 4} };
+               var has := {legs: 4, name: "Rex"} in pets;
+               var empty := {} in true;
+               var legs := 4 in pets project {legs};
+               var at := {a: 1} in Relation{ {t: {a: 1}} };
+               const a = 3 in pets;
+               const b = {name: "Rex"} in 3;
+               const c = {name: "Rex"} in pets;
+               const d = "x" in pets project {legs};"#
+        )
     );
     let checked = check(&src);
-    for local in ["has :=", "empty :="] {
+    for local in ["has :=", "empty :=", "legs :=", "at :=", "stream :="] {
         assert_eq!(
             checked.local_type(position(&src, local, 0)).as_deref(),
             Some("Boolean"),
             "{local}"
         );
     }
+    let either = "`in` takes a tuple with the relation's attributes, or a value of the type of its \
+                  only attribute, but these are";
     assert_eq!(
         found(checked, &src),
         [
-            problem("`in` takes a tuple on its left, but this is `Integer`", "3"),
+            problem(
+                &format!("{either} `Integer` and `Relation {{legs: Integer, name: Text}}`"),
+                "3 in pets"
+            ),
             problem(
                 "`in` takes a relation on its right, but this is `Integer`",
                 "3"
             ),
             problem(
-                "`in` takes a tuple and a relation with the same attributes, but these are \
-                 `Tuple {name: Text}` and `Relation {legs: Integer, name: Text}`",
+                &format!(
+                    "{either} `Tuple {{name: Text}}` and `Relation {{legs: Integer, name: Text}}`"
+                ),
                 r#"{name: "Rex"} in pets"#
+            ),
+            problem(
+                &format!("{either} `Text` and `Relation {{legs: Integer}}`"),
+                r#""x" in pets project {legs}"#
             ),
         ]
     );

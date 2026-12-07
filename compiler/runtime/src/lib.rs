@@ -731,6 +731,12 @@ pub fn is_in(tuple: &TupleValue, relation: &Relation) -> bool {
     relation.contains(tuple)
 }
 
+/// `value in relation`: whether `relation`, which the checker makes sure has one attribute, of
+/// `value`'s type or a supertype of it, has a tuple whose value it is.
+pub fn is_value_in(value: Value, relation: &Relation) -> bool {
+    relation.has(&[&value])
+}
+
 /// `left < right`: whether every tuple of `left` is in `right`, which has others too.
 pub fn proper_subset(left: &Relation, right: &Relation) -> bool {
     left.cardinality() < right.cardinality() && subset(left, right)
