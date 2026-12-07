@@ -104,6 +104,9 @@ pub enum TypeExpression {
         others: Option<Span>,
         span: Span,
     },
+    /// `type T`, a type variable: in a built-in's heading, whatever type its argument gives it,
+    /// the same type wherever `type T` appears there.
+    Variable { name: Name, span: Span },
 }
 
 /// An attribute that a projection or a renaming names, and the name it has in the result:
@@ -122,7 +125,8 @@ pub struct Computed {
     pub value: Expression,
 }
 
-/// One attribute of a heading that has types: `name: Type`.
+/// One attribute of a heading that has types: `name: Type`. In a built-in's heading, the name
+/// can be `_`, for the heading's only attribute, whatever its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttributeType {
     pub name: Name,
@@ -134,16 +138,20 @@ impl TypeExpression {
     pub fn span(&self) -> Span {
         match self {
             TypeExpression::Named(name) => name.span.clone(),
-            TypeExpression::Relation { span, .. } => span.clone(),
+            TypeExpression::Relation { span, .. } | TypeExpression::Variable { span, .. } => {
+                span.clone()
+            }
         }
     }
 
     /// The type's canonical text, the same however the type is written: a declared type's
-    /// name, or `Relation {a: A, b: B}`, with the attributes in the order of their names and any
-    /// `...` last, or for the relations with no attributes, `Boolean`, which they are.
+    /// name, `Relation {a: A, b: B}`, with the attributes in the order of their names and any
+    /// `...` last, or for the relations with no attributes, `Boolean`, which they are, or a type
+    /// variable's `type T`.
     pub fn text(&self) -> String {
         match self {
             TypeExpression::Named(name) => name.text.clone(),
+            TypeExpression::Variable { name, .. } => format!("type {}", name.text),
             TypeExpression::Relation {
                 heading, others, ..
             } => {
@@ -160,10 +168,11 @@ impl TypeExpression {
     }
 
     /// The names of the declared types it is written with, a relation type's attributes'
-    /// included.
+    /// included. A type variable's name isn't one.
     pub fn names(&self) -> Vec<&Name> {
         match self {
             TypeExpression::Named(name) => vec![name],
+            TypeExpression::Variable { .. } => Vec::new(),
             TypeExpression::Relation { heading, .. } => heading
                 .iter()
                 .flat_map(|attribute| attribute.ty.names())

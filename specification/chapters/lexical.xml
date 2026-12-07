@@ -110,6 +110,13 @@ call writeln{"hi"};  -- It can follow code.
     names <code>true</code> and <code>false</code> are reserved, and using any of them as a name
     is an error. A name that starts with a single underscore is an ordinary name.</p>
 
+    <grammar>
+      <production name="any-name"><t>_</t></production>
+    </grammar>
+
+    <p>An underscore alone, which is no name, stands for an attribute of any name in a heading
+    (see <ref to="relation-types"/>).</p>
+
     <note>
       <p>Normalization makes a name the same however it was typed. <code>café</code> written
       with <code>é</code> as one character, and written as <code>e</code> followed by a

@@ -503,8 +503,19 @@ impl<'s> Parser<'s> {
         self.type_with(Others::Allowed)
     }
 
-    /// A type, where `others` says whether its heading can have `...`.
+    /// A type, where `others` says whether its heading can have `...` and `_`. `type` is a
+    /// keyword only before a name, as in `type T`, a type variable.
     fn type_with(&mut self, others: Others) -> Option<TypeExpression> {
+        if self.word_at(0) == Some("type")
+            && self.tokens.get(self.pos + 1).map(|t| t.kind) == Some(TokenKind::Word)
+        {
+            let start = self.keyword().start;
+            let name = self.name("a type variable", Highlight::Type)?;
+            return Some(TypeExpression::Variable {
+                span: start..name.span.end,
+                name,
+            });
+        }
         if self.word_at(0) != Some("Relation") {
             return self
                 .name("a type", Highlight::Type)
@@ -536,9 +547,10 @@ impl<'s> Parser<'s> {
 
     /// `{name: Type, ...}`, the heading of a relation type, where a trailing comma is allowed,
     /// and where its closing `}` ends. Where `others` allows it, one of its attributes can be
-    /// `...`, for any others. An attribute's type can be a relation type, whose heading has
-    /// every attribute, since an attribute holds relations of one type. Returns the attributes,
-    /// where the `...` is, and where the heading ends.
+    /// `...`, for any others, or its only attribute can be named `_`, for an attribute of any
+    /// name. An attribute's type can be a relation type, whose heading has every attribute,
+    /// named, since an attribute holds relations of one type. Returns the attributes, where the
+    /// `...` is, and where the heading ends.
     fn attribute_types(
         &mut self,
         others: Others,
@@ -574,7 +586,11 @@ impl<'s> Parser<'s> {
                 }
                 continue;
             }
-            let name = self.name("an attribute name", Highlight::Parameter)?;
+            let name = if self.word_at(0) == Some("_") {
+                self.any_name(others)
+            } else {
+                self.name("an attribute name", Highlight::Parameter)?
+            };
             self.expect_symbol(":")?;
             let ty = self.type_with(Others::Nested)?;
             if attributes.iter().any(|other| other.name.text == name.text) {
@@ -595,7 +611,44 @@ impl<'s> Parser<'s> {
         }
         let end = self.expect_symbol("}")?.end;
 
+        // `_` is the heading's only attribute, whatever its name, so the heading can't have
+        // others, named or `...`.
+        if let Some(any) = attributes
+            .iter()
+            .find(|attribute| attribute.name.text == "_")
+            && (attributes.len() > 1 || rest.is_some())
+        {
+            self.error(
+                any.name.span.clone(),
+                "`_` stands for a heading's only attribute, so this heading can't have others"
+                    .to_owned(),
+            );
+        }
+
         Some((attributes, rest, end))
+    }
+
+    /// `_` as an attribute's name in a heading, for an attribute of any name, which only a
+    /// heading that can have `...` can have.
+    fn any_name(&mut self, others: Others) -> Name {
+        let span = self.bump();
+        self.mark(&span, Highlight::Parameter);
+        let message = match others {
+            Others::Allowed => None,
+            Others::Nested => {
+                Some("an attribute's relation type names every attribute, so it can't have `_`")
+            }
+            Others::Literal => {
+                Some("a relation literal's heading names every attribute, so it can't have `_`")
+            }
+        };
+        if let Some(message) = message {
+            self.error(span.clone(), message.to_owned());
+        }
+        Name {
+            text: "_".to_owned(),
+            span,
+        }
     }
 
     /// An optional mode. A mode word is a keyword only when what follows it can't be read any
@@ -3420,6 +3473,56 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["Text", "r"]);
+    }
+
+    #[test]
+    fn headings_can_have_type_variables_and_an_attribute_of_any_name() {
+        let src = "function value_from{r: Relation {_: type T}} -> type T;";
+        assert_eq!(problems(src), []);
+        let file = parse(src).file;
+        let operator = operators(&file)[0];
+        assert_eq!(operator.parameters[0].ty.text(), "Relation {_: type T}");
+        assert_eq!(operator.result.as_ref().unwrap().text(), "type T");
+        assert!(operator.parameters[0].ty.names().is_empty());
+
+        // `type` is a keyword only before a name: elsewhere it is a name, of an attribute or of
+        // a type, which the checker finds isn't declared.
+        let src = "function f{type: Relation {a: type}} -> Integer;";
+        assert_eq!(problems(src), []);
+        let file = parse(src).file;
+        let parameter = &operators(&file)[0].parameters[0];
+        assert_eq!(parameter.name.text, "type");
+        assert_eq!(parameter.ty.text(), "Relation {a: type}");
+
+        // `_` is the only attribute, of a heading that can have `...`.
+        assert_eq!(
+            problems("function f{r: Relation {_: Integer, a: Text}} -> Integer;"),
+            [problem(
+                "`_` stands for a heading's only attribute, so this heading can't have others",
+                "_"
+            )]
+        );
+        assert_eq!(
+            problems("function f{r: Relation {_: Integer, ...}} -> Integer;"),
+            [problem(
+                "`_` stands for a heading's only attribute, so this heading can't have others",
+                "_"
+            )]
+        );
+        assert_eq!(
+            problems("function f{r: Relation {s: Relation {_: Integer}}} -> Integer;"),
+            [problem(
+                "an attribute's relation type names every attribute, so it can't have `_`",
+                "_"
+            )]
+        );
+        assert_eq!(
+            problems("procedure p{} [ x := Relation {_: Integer} {}; ];"),
+            [problem(
+                "a relation literal's heading names every attribute, so it can't have `_`",
+                "_"
+            )]
+        );
     }
 
     #[test]

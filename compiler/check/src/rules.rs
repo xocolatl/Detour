@@ -62,7 +62,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use detour_algebra::{Attribute, Error, Relation, Relconst, Tuple, Type, Value};
-use detour_syntax::ast::{Span, TypeExpression, relation_type};
+use detour_syntax::ast::{Span, TypeExpression, open_relation_type, relation_type};
 use detour_syntax::parser::{Diagnostic, parse_type};
 
 use crate::facts::{Facts, PRELUDE, PROGRAM};
@@ -95,6 +95,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     let v = Variables::work_out(f, &catalog, &bindings)?;
     builtins(f, &mut found)?;
     open_headings(f, &mut found)?;
+    holes(f, &mut found)?;
     types(f, &mut found)?;
     parameters(f, &mut found)?;
     program(f, &mut found)?;
@@ -314,6 +315,319 @@ fn open_headings(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         "`...` is only for the parameters of the prelude's functions, for now".to_owned()
     });
     Ok(())
+}
+
+/// Type variables, `type T`, are for the signatures of the prelude's functions, and an attribute
+/// named `_`, for one of any name, for their parameters, for now. Only the checked file's are
+/// gathered. A variable in a function's result must be in one of its parameters too, since the
+/// arguments are what give it a type.
+fn holes(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const signature: Relation {place: Text} =
+            Relation{ {place: "function parameter"}, {place: "result"} };
+
+        const misplaced_variables: Relation {
+            use: Integer, variable: Text, place: Text, start: Integer, end: Integer,
+        } = if f.checked = "prelude"
+            then f.type_variables not matching signature join f.use_spans
+            else f.type_variables join f.use_spans;
+
+        const misplaced_names: Relation {use: Integer, place: Text, start: Integer, end: Integer} =
+            if f.checked = "prelude"
+            then f.any_names where place <> "function parameter" join f.use_spans
+            else f.any_names join f.use_spans;
+    */
+    let (variables, names) = if f.checked == PRELUDE {
+        let signature = constant("place", "function parameter").or(&constant("place", "result"))?;
+        (
+            f.type_variables.and_not(&signature)?,
+            f.any_names
+                .and_not(&constant("place", "function parameter"))?,
+        )
+    } else {
+        (f.type_variables.clone(), f.any_names.clone())
+    };
+    report(found, &variables.and(&f.use_spans)?, |_| {
+        "type variables are only for the signatures of the prelude's functions, for now".to_owned()
+    });
+    report(found, &names.and(&f.use_spans)?, |_| {
+        "`_` is only for the parameters of the prelude's functions, for now".to_owned()
+    });
+
+    /*
+        const given: Relation {routine: Integer, variable: Text} =
+            f.parameters join variables_of_types{f.parameters project {type}}
+            project {routine, variable};
+
+        const unbound: Relation {
+            declaration: Integer, variable: Text, file: Text, start: Integer, end: Integer,
+        } = f.results join variables_of_types{f.results project {type}}
+            project {routine as declaration, variable}
+            not matching (given rename {routine as declaration})
+            join f.declarations
+            where file = f.checked;
+    */
+    let given = f
+        .parameters
+        .and(&variables_of_types(&f.parameters.project(&["type"])?)?)?
+        .project(&["routine", "variable"])?;
+    let unbound = f
+        .results
+        .and(&variables_of_types(&f.results.project(&["type"])?)?)?
+        .project(&["routine", "variable"])?
+        .and_not(&given)?
+        .rename("routine", "declaration")?;
+    report(found, &in_checked(&unbound, f)?, |row| {
+        format!(
+            "`type {}` must be in a parameter's type too, which gives it its type",
+            row.text("variable")
+        )
+    });
+
+    Ok(())
+}
+
+/// Whether `ty` has type variables or attributes named `_` in it, at any depth: holes, which an
+/// argument fills.
+fn has_holes(ty: &TypeExpression) -> bool {
+    match ty {
+        TypeExpression::Named(_) => false,
+        TypeExpression::Variable { .. } => true,
+        TypeExpression::Relation { heading, .. } => heading
+            .iter()
+            .any(|attribute| attribute.name.text == "_" || has_holes(&attribute.ty)),
+    }
+}
+
+/// `{type}`: those of the `type`s of `types` that have holes (see [`has_holes`]).
+fn holed_types(types: &Relation) -> Result<Relation, Error> {
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    for tuple in types.tuples() {
+        let row = Row {
+            relation: types,
+            tuple,
+        };
+        let ty = row.text("type");
+        if parse_type(ty).is_some_and(|parsed| has_holes(&parsed)) {
+            rows.push(vec![ty.into()]);
+        }
+    }
+    Relation::new(vec![Attribute::new("type", Type::Text)], rows)
+}
+
+/// What [`matched_types`] finds.
+struct Matched {
+    /// `{parameter_type, type}`: the pairs whose parameter type has type variables or `_`.
+    patterned: Relation,
+    /// `{parameter_type, type}`: those whose argument type matches the parameter type.
+    matching: Relation,
+    /// `{parameter_type, type, variable, given}`: the type each matching argument type gives
+    /// each type variable in its parameter type.
+    given: Relation,
+}
+
+/// Matches each argument type, `type`, of `pairs` (`{parameter_type, type}`) against its
+/// parameter type, where that has type variables or `_` in it. A type variable matches any type,
+/// and is given it; an attribute named `_` matches a heading's only attribute, whatever its
+/// name; `...` matches any other attributes; and anything else must be the same. One variable
+/// must be given one type wherever it is in a parameter type.
+fn matched_types(pairs: &Relation) -> Result<Matched, Error> {
+    /// Whether `actual` matches `pattern`, adding to `given` what it gives the variables.
+    fn matches(
+        pattern: &TypeExpression,
+        actual: &str,
+        given: &mut BTreeMap<String, String>,
+    ) -> bool {
+        match pattern {
+            TypeExpression::Named(name) => name.text == actual,
+            TypeExpression::Variable { name, .. } => match given.get(&name.text) {
+                Some(earlier) => earlier == actual,
+                None => {
+                    given.insert(name.text.clone(), actual.to_owned());
+                    true
+                }
+            },
+            TypeExpression::Relation {
+                heading, others, ..
+            } => {
+                // The relations with no attributes are written `Boolean`.
+                let attributes = match parse_type(actual) {
+                    Some(TypeExpression::Relation {
+                        heading,
+                        others: None,
+                        ..
+                    }) => heading,
+                    _ if actual == "Boolean" => Vec::new(),
+                    _ => return false,
+                };
+                if let [only] = heading.as_slice()
+                    && only.name.text == "_"
+                {
+                    return match attributes.as_slice() {
+                        [sole] => matches(&only.ty, &sole.ty.text(), given),
+                        _ => false,
+                    };
+                }
+                if others.is_none() && attributes.len() != heading.len() {
+                    return false;
+                }
+                heading.iter().all(|wanted| {
+                    attributes
+                        .iter()
+                        .find(|attribute| attribute.name.text == wanted.name.text)
+                        .is_some_and(|attribute| matches(&wanted.ty, &attribute.ty.text(), given))
+                })
+            }
+        }
+    }
+
+    let mut patterned: Vec<Vec<Value>> = Vec::new();
+    let mut matching: Vec<Vec<Value>> = Vec::new();
+    let mut given_rows: Vec<Vec<Value>> = Vec::new();
+    for tuple in pairs.tuples() {
+        let row = Row {
+            relation: pairs,
+            tuple,
+        };
+        let (parameter_type, ty) = (row.text("parameter_type"), row.text("type"));
+        let Some(pattern) = parse_type(parameter_type).filter(has_holes) else {
+            continue;
+        };
+        patterned.push(vec![parameter_type.into(), ty.into()]);
+        let mut given = BTreeMap::new();
+        if matches(&pattern, ty, &mut given) {
+            matching.push(vec![parameter_type.into(), ty.into()]);
+            for (variable, bound) in given {
+                given_rows.push(vec![
+                    parameter_type.into(),
+                    ty.into(),
+                    variable.into(),
+                    bound.into(),
+                ]);
+            }
+        }
+    }
+
+    let pair = || {
+        vec![
+            Attribute::new("parameter_type", Type::Text),
+            Attribute::new("type", Type::Text),
+        ]
+    };
+    let mut given_heading = pair();
+    given_heading.push(Attribute::new("variable", Type::Text));
+    given_heading.push(Attribute::new("given", Type::Text));
+    Ok(Matched {
+        patterned: Relation::new(pair(), patterned)?,
+        matching: Relation::new(pair(), matching)?,
+        given: Relation::new(given_heading, given_rows)?,
+    })
+}
+
+/// `{expression, type}`: the type of each of `results` (`{call, candidate, expression, type}`),
+/// whose types have type variables, with each variable replaced by the type `given`
+/// (`{call, candidate, variable, given}`) gives it in that call. A result whose variables aren't
+/// each given one type has none.
+fn instantiated(results: &Relation, given: &Relation) -> Result<Relation, Error> {
+    fn replaced(ty: &TypeExpression, given: &BTreeMap<String, Vec<String>>) -> Option<String> {
+        match ty {
+            TypeExpression::Named(name) => Some(name.text.clone()),
+            TypeExpression::Variable { name, .. } => match given.get(&name.text)?.as_slice() {
+                [only] => Some(only.clone()),
+                _ => None,
+            },
+            TypeExpression::Relation {
+                heading, others, ..
+            } => {
+                let attributes = heading
+                    .iter()
+                    .map(|attribute| {
+                        Some((attribute.name.text.clone(), replaced(&attribute.ty, given)?))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(if others.is_some() {
+                    open_relation_type(attributes)
+                } else {
+                    relation_type(attributes)
+                })
+            }
+        }
+    }
+
+    let mut by_call: BTreeMap<(i64, i64), BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    for tuple in given.tuples() {
+        let row = Row {
+            relation: given,
+            tuple,
+        };
+        by_call
+            .entry((row.integer("call"), row.integer("candidate")))
+            .or_default()
+            .entry(row.text("variable").to_owned())
+            .or_default()
+            .push(row.text("given").to_owned());
+    }
+
+    let none = BTreeMap::new();
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    for tuple in results.tuples() {
+        let row = Row {
+            relation: results,
+            tuple,
+        };
+        let variables = by_call
+            .get(&(row.integer("call"), row.integer("candidate")))
+            .unwrap_or(&none);
+        if let Some(ty) = parse_type(row.text("type")).and_then(|ty| replaced(&ty, variables)) {
+            rows.push(vec![row.integer("expression").into(), ty.into()]);
+        }
+    }
+    Relation::new(
+        vec![
+            Attribute::new("expression", Type::Integer),
+            Attribute::new("type", Type::Text),
+        ],
+        rows,
+    )
+}
+
+/// `{type, variable}`: the type variables that each of the `type`s of `types` is written with,
+/// at any depth.
+fn variables_of_types(types: &Relation) -> Result<Relation, Error> {
+    fn collect(ty: &TypeExpression, found: &mut Vec<String>) {
+        match ty {
+            TypeExpression::Named(_) => {}
+            TypeExpression::Variable { name, .. } => found.push(name.text.clone()),
+            TypeExpression::Relation { heading, .. } => {
+                for attribute in heading {
+                    collect(&attribute.ty, found);
+                }
+            }
+        }
+    }
+
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    for tuple in types.tuples() {
+        let row = Row {
+            relation: types,
+            tuple,
+        };
+        let ty = row.text("type");
+        let mut variables = Vec::new();
+        if let Some(parsed) = parse_type(ty) {
+            collect(&parsed, &mut variables);
+        }
+        for variable in variables {
+            rows.push(vec![ty.into(), variable.into()]);
+        }
+    }
+    Relation::new(
+        vec![
+            Attribute::new("type", Type::Text),
+            Attribute::new("variable", Type::Text),
+        ],
+        rows,
+    )
 }
 
 /// Unknown types in headings, and types declared more than once.
@@ -1972,7 +2286,7 @@ fn restrictions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result
 /// parameters it gives a result for, so its parameters are its key. A name that more than one
 /// function has stands for none of them, and a function stands for no relation if it has a
 /// parameter named like itself, which its result would clash with, or if a parameter or its
-/// result can be of any relation type.
+/// result can be of any relation type, or has type variables or `_` in it.
 struct FunctionValues {
     /// `{expression, routine, name}`: each name that only one function has, with the function,
     /// where it stands for a relation.
@@ -1982,7 +2296,7 @@ struct FunctionValues {
     /// `{expression, name}`: each name of a function with a parameter named like it.
     clashing: Relation,
     /// `{expression, name}`: each name of a function with a parameter or a result of any
-    /// relation type.
+    /// relation type, or with type variables or `_` in it.
     generic: Relation,
     /// `{expression, type}`: the relation type of each of the others.
     types: Relation,
@@ -2006,10 +2320,16 @@ impl FunctionValues {
                 join (f.parameters project {routine, parameter as name})
                 project {expression, name};
 
+            const signatures: Relation {routine: Integer, type: Text} =
+                union{f.parameters project {routine, type}, f.results};
+
             const generic: Relation {expression: Integer, name: Text} =
                 single
-                join union{f.parameters project {routine, type}, f.results}
-                matching open_types{f.parameters project {type}}.types
+                join signatures
+                matching union{
+                    open_types{f.parameters project {type}}.types,
+                    holed_types{signatures project {type}},
+                }
                 project {expression, name};
 
             const resolved: Relation {expression: Integer, routine: Integer, name: Text} =
@@ -2032,10 +2352,11 @@ impl FunctionValues {
                     .rename("parameter", "name")?,
             )?
             .project(&["expression", "name"])?;
+        let signatures = f.parameters.project(&["routine", "type"])?.or(&f.results)?;
         let (_, open) = open_types(&f.parameters.project(&["type"])?)?;
         let generic = single
-            .and(&f.parameters.project(&["routine", "type"])?.or(&f.results)?)?
-            .and(&open)?
+            .and(&signatures)?
+            .and(&open.or(&holed_types(&signatures.project(&["type"])?)?)?)?
             .project(&["expression", "name"])?;
         let resolved = single.and_not(&clashing)?.and_not(&generic)?;
         let attributes = resolved
@@ -4260,6 +4581,11 @@ fn calls(
             call: Integer, candidate: Integer, parameter: Text, name: Text, kind: Text,
             start: Integer, end: Integer,
         } = b.missing join explained join f.call_spans;
+
+        const conflicting: Relation {
+            call: Integer, candidate: Integer, variable: Text, name: Text, kind: Text,
+            start: Integer, end: Integer,
+        } = b.conflicting{f, v.expression_types} join explained join f.call_spans;
     */
     let at_argument = |reason: &Relation| -> Result<Relation, Error> {
         reason.and(&explained)?.and(&f.argument_spans)
@@ -4308,6 +4634,17 @@ fn calls(
             "`{}` needs an argument for `{}`",
             row.text("name"),
             row.text("parameter")
+        )
+    });
+    let conflicting = b
+        .conflicting(f, &v.expression_types)?
+        .and(&explained)?
+        .and(&f.call_spans)?;
+    report(found, &conflicting, |row| {
+        format!(
+            "the arguments of `{}` give `type {}` more than one type",
+            row.text("name"),
+            row.text("variable")
         )
     });
 
@@ -4627,6 +4964,64 @@ impl Bindings {
         })
     }
 
+    /// `{argument, call, candidate, parameter, parameter_type, parameter_mode, type}`: each
+    /// argument whose type is known, as `types` (`{expression, type}`) has it, and its parameter
+    /// in each candidate.
+    fn typed(&self, f: &Facts, types: &Relation) -> Result<Relation, Error> {
+        /*
+            const typed: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+                parameter_type: Text, parameter_mode: Text, type: Text,
+            } = self.bound
+                join self.parameters
+                join (f.arguments join types project {argument, type});
+        */
+        let argument_types = f
+            .arguments
+            .project(&["argument", "expression"])?
+            .and(types)?
+            .project(&["argument", "type"])?;
+        self.bound.and(&self.parameters)?.and(&argument_types)
+    }
+
+    /// `{call, candidate, variable, given}`: the type that each argument of each call gives each
+    /// type variable in its parameter's type, in each candidate whose parameter's type it
+    /// matches. Two arguments can give one variable different types.
+    fn given(&self, f: &Facts, types: &Relation) -> Result<Relation, Error> {
+        /*
+            const typed: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+                parameter_type: Text, parameter_mode: Text, type: Text,
+            } = typed{self, f, types};
+
+            const given: Relation {call: Integer, candidate: Integer, variable: Text, given: Text} =
+                typed
+                join matched_types{typed project {parameter_type, type}}.given
+                project {call, candidate, variable, given};
+        */
+        let typed = self.typed(f, types)?;
+        let matched = matched_types(&typed.project(&["parameter_type", "type"])?)?;
+        typed
+            .and(&matched.given)?
+            .project(&["call", "candidate", "variable", "given"])
+    }
+
+    /// `{call, candidate, variable}`: the calls whose arguments give a type variable of a
+    /// candidate more than one type.
+    fn conflicting(&self, f: &Facts, types: &Relation) -> Result<Relation, Error> {
+        /*
+            const given: Relation {call: Integer, candidate: Integer, variable: Text, given: Text} =
+                given{self, f, types};
+
+            const conflicting: Relation {call: Integer, candidate: Integer, variable: Text} =
+                given
+                where count{given{call, candidate, variable}} > 1
+                project {call, candidate, variable};
+        */
+        let given = self.given(f, types)?;
+        more_than_one(&given, "given", &["call", "candidate", "variable"])
+    }
+
     /// `{argument, call, candidate, parameter, type, parameter_type}`: the arguments whose type,
     /// as `types` (`{expression, type}`) has it, isn't their parameter's.
     fn wrong_type(&self, f: &Facts, types: &Relation) -> Result<Relation, Error> {
@@ -4634,21 +5029,38 @@ impl Bindings {
         // takes any relation type that has the attributes it names, of the same types: Boolean,
         // the type of the relations with no attributes, where it names none, and types that
         // aren't declared types' names.
+        // A parameter whose type has type variables or `_` in it, which only built-ins have,
+        // takes any argument whose type matches it, giving each variable a type.
         /*
-            const argument_types: Relation {argument: Integer, type: Text} =
-                f.arguments join types project {argument, type};
-
-            const unequal: Relation {
+            const differing: Relation {
                 argument: Integer, call: Integer, candidate: Integer, parameter: Text,
-                type: Text, parameter_type: Text,
-            } = self.bound
-                join self.parameters
-                join argument_types
+                parameter_type: Text, parameter_mode: Text, type: Text,
+            } = typed{self, f, types}
                 where type <> parameter_type
                 not matching (
                     proper_supertypes{f} rename {supertype as parameter_type}
                     times Relation{ {parameter_mode: "const"} }
-                )
+                );
+
+            const matched: Tuple {
+                patterned: Relation {parameter_type: Text, type: Text},
+                matching: Relation {parameter_type: Text, type: Text},
+                given: Relation {parameter_type: Text, type: Text, variable: Text, given: Text},
+            } = matched_types{differing project {parameter_type, type}};
+
+            const unmatched: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+                type: Text, parameter_type: Text,
+            } = differing
+                matching matched.patterned
+                not matching matched.matching
+                project {argument, call, candidate, parameter, type, parameter_type};
+
+            const unequal: Relation {
+                argument: Integer, call: Integer, candidate: Integer, parameter: Text,
+                type: Text, parameter_type: Text,
+            } = differing
+                not matching matched.patterned
                 project {argument, call, candidate, parameter, type, parameter_type};
 
             const open: Tuple {
@@ -4672,29 +5084,28 @@ impl Bindings {
             const wrong_type: Relation {
                 argument: Integer, call: Integer, candidate: Integer, parameter: Text,
                 type: Text, parameter_type: Text,
-            } = unequal minus (generic not matching lacking);
+            } = union{unequal minus (generic not matching lacking), unmatched};
         */
-        let argument_types = f
-            .arguments
-            .project(&["argument", "expression"])?
-            .and(types)?
-            .project(&["argument", "type"])?;
+        let row = [
+            "argument",
+            "call",
+            "candidate",
+            "parameter",
+            "type",
+            "parameter_type",
+        ];
         let substitutable = constant("parameter_mode", "const")
             .and(&proper_supertypes(f)?.rename("supertype", "parameter_type")?)?;
-        let unequal = self
-            .bound
-            .and(&self.parameters)?
-            .and(&argument_types)?
+        let differing = self
+            .typed(f, types)?
             .and_relconst(&Relconst::not_equal("type", "parameter_type"))?
-            .and_not(&substitutable)?
-            .project(&[
-                "argument",
-                "call",
-                "candidate",
-                "parameter",
-                "type",
-                "parameter_type",
-            ])?;
+            .and_not(&substitutable)?;
+        let matched = matched_types(&differing.project(&["parameter_type", "type"])?)?;
+        let unmatched = differing
+            .and(&matched.patterned)?
+            .and_not(&matched.matching)?
+            .project(&row)?;
+        let unequal = differing.and_not(&matched.patterned)?.project(&row)?;
         let (required, open) = open_types(
             &unequal
                 .project(&["parameter_type"])?
@@ -4711,7 +5122,7 @@ impl Bindings {
             .and(&required.rename("type", "parameter_type")?)?
             .and_not(&headings_of_types(&generic.project(&["type"])?)?)?
             .project(&["argument", "candidate"])?;
-        unequal.and_not(&generic.and_not(&lacking)?)
+        unequal.and_not(&generic.and_not(&lacking)?)?.or(&unmatched)
     }
 
     /// `{call, candidate}`: the operators whose headings each call's arguments fit, with the
@@ -4725,6 +5136,7 @@ impl Bindings {
                 self.doubled project {call, candidate},
                 self.wrong_mode project {call, candidate},
                 wrong_type{self, f, types} project {call, candidate},
+                conflicting{self, f, types} project {call, candidate},
             };
 
             const fits: Relation {call: Integer, candidate: Integer} = self.pairs minus failed;
@@ -4736,6 +5148,7 @@ impl Bindings {
             &self.doubled,
             &self.wrong_mode,
             &self.wrong_type(f, types)?,
+            &self.conflicting(f, types)?,
         ] {
             failed = failed.or(&reason.project(&["call", "candidate"])?)?;
         }
@@ -5646,22 +6059,38 @@ fn call_types(f: &Facts, bindings: &Bindings, types: &Relation) -> Result<Relati
         const only_fit: Relation {call: Integer, candidate: Integer} =
             fits where count{fits{call}} = 1;
 
-        const typed: Relation {expression: Integer, type: Text} =
+        const results: Relation {call: Integer, candidate: Integer, expression: Integer, type: Text} =
             union{sole, only_fit}
             join f.function_calls
-            join (f.results rename {routine as candidate})
-            project {expression, type};
+            join (f.results rename {routine as candidate});
+
+        const generic: Relation {type: Text} =
+            variables_of_types{results project {type}} project {type};
+
+        const typed: Relation {expression: Integer, type: Text} = union{
+            results not matching generic project {expression, type},
+            instantiated{results matching generic, given{bindings, f, types}},
+        };
     */
     let pairs = &bindings.pairs;
     let sole = pairs.and_not(&more_than_one(pairs, "candidate", &["call"])?)?;
     let fits = bindings.fits(f, types)?;
     let only_fit = fits.and_not(&more_than_one(&fits, "candidate", &["call"])?)?;
 
-    let typed = sole
+    // A result whose type has type variables has the type the arguments give it, if they give
+    // each variable one.
+    let results = sole
         .or(&only_fit)?
         .and(&f.function_calls)?
-        .and(&f.results.rename("routine", "candidate")?)?
-        .project(&["expression", "type"])?;
+        .and(&f.results.rename("routine", "candidate")?)?;
+    let generic = variables_of_types(&results.project(&["type"])?)?.project(&["type"])?;
+    let typed = results
+        .and_not(&generic)?
+        .project(&["expression", "type"])?
+        .or(&instantiated(
+            &results.and(&generic)?,
+            &bindings.given(f, types)?,
+        )?)?;
     Ok(typed)
 }
 

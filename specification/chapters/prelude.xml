@@ -53,6 +53,8 @@ function concatenate{left: Text, right: Text} -> Text;
 
 function count{relation: Relation {...}} -> Integer;
 
+function value_from{relation: Relation {_: type T}} -> type T;
+
 function sum{relation: Relation {sum: Integer, ...}} -> Integer;
 function sum{relation: Relation {sum: Approximate, ...}} -> Approximate;
 function avg{relation: Relation {avg: Approximate, ...}} -> Approximate;
@@ -80,6 +82,17 @@ program {var exit_code: Integer};
 
   <p><code>count</code> gives the number of tuples in a relation of any type, a Boolean
   included (see <ref to="relation-types"/>).</p>
+
+  <p><code>value_from</code> gives the value of the only attribute of the only tuple of a
+  relation with one attribute, of any name and any type, and its result is of that type (see
+  <ref to="relation-types"/>). A relation with no tuples, or more than one, has no such value,
+  which is a runtime error (see <ref to="errors"/>).</p>
+
+  <example kind="statements">
+const line = value_from{Relation{ {line: "hi"} }};
+const n = value_from{Relation{ {n: 41} }} + 1;
+if line = "hi" and n = 42 then [ ];
+  </example>
 
   <p><code>writeln</code> writes the characters of <code>line</code> to standard output,
   followed by a line feed, U+000A. A failure to write is a runtime error (see

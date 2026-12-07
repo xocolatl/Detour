@@ -544,6 +544,58 @@ program {var exit_code: Integer} [ exit_code := count{half}; ];
 }
 
 #[test]
+fn value_from_takes_the_value_out_of_a_relation() {
+    let file = program(
+        "value_from.detour",
+        r#"program {var exit_code: Integer} [
+    const t = value_from{Relation{ {line: "hi"} }};
+    const n = value_from{Relation{ {n: 40} }} + 1;
+    const r = value_from{Relation{ {inner: Relation{ {a: 1}, {a: 2} }} }};
+    const same = value_from{Relation{ {x: 1} }} = value_from{Relation{ {y: 1} }};
+    const flag = value_from{Relation{ {b: true} }};
+    var bits := 0;
+    if t = "hi" then [ bits := bits + 1; ];
+    if n = 41 then [ bits := bits + 2; ];
+    if count{r} = 2 then [ bits := bits + 4; ];
+    if same and flag then [ bits := bits + 8; ];
+    exit_code := bits;
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(15), "{}", stderr(&output));
+
+    // A relation with more than one tuple, or none, has no single value.
+    let file = program(
+        "value_from_two.detour",
+        r#"program {var exit_code: Integer} [
+    const pets = Relation{ {name: "Ann"}, {name: "Bo"} };
+    exit_code := count{Relation{ {n: value_from{pets}} }};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "error: `value_from` of a relation with more than one tuple has no single value\n"
+    );
+    let file = program(
+        "value_from_none.detour",
+        r#"program {var exit_code: Integer} [
+    exit_code := value_from{Relation{ {n: 1} } where n = 2};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "error: `value_from` of a relation with no tuples has no value\n"
+    );
+}
+
+#[test]
 fn relations_compare_as_sets_of_tuples() {
     let file = program(
         "comparisons.detour",

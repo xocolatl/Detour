@@ -89,12 +89,16 @@ use detour_syntax::parser::parse_type;
 /// How each built-in operator the prelude declares is written in Rust, by its heading as
 /// [`heading`] writes it. The functions are the ones the operator symbols call.
 const BUILTINS: &[(&str, Builtin)] = {
-    use Builtin::{Function, Infix, Operand};
+    use Builtin::{Function, Generic, Infix, Operand};
     &[
         ("writeln{line: Text}", Function("::detour_runtime::writeln")),
         (
             "count{relation: Relation {...}}",
             Function("::detour_runtime::count"),
+        ),
+        (
+            "value_from{relation: Relation {_: type T}}",
+            Generic("::detour_runtime::value_from"),
         ),
         (
             "sum{relation: Relation {sum: Integer, ...}}",
@@ -257,11 +261,18 @@ fn call(
     function: &Operator,
     written: &Written,
     passed: &[String],
+    result: Option<&str>,
 ) -> Result<String, InternalError> {
     Ok(match (written, passed) {
         (Written::Program(name), _) => format!("self::{name}({})", passed.join(", ")),
         (Written::Builtin(Builtin::Function(path)), _) => {
             format!("{path}({})", passed.join(", "))
+        }
+        (Written::Builtin(Builtin::Generic(path)), _) => {
+            let Some(result) = result else {
+                return internal(format!("`{}` without a result type", heading(function)));
+            };
+            format!("{path}::<{}>({})", rust_type(result)?, passed.join(", "))
         }
         (Written::Builtin(Builtin::Infix(rust)), [left, right]) => {
             format!("({left} {rust} {right})")
@@ -276,6 +287,10 @@ fn call(
 enum Builtin {
     /// A call of this runtime function, with the arguments in the order of the parameters.
     Function(&'static str),
+    /// A call of this generic runtime function, like a [`Builtin::Function`], given the Rust
+    /// type of the call's result, which the arguments decide, since the function's result type
+    /// has type variables in it.
+    Generic(&'static str),
     /// This Rust operator, between the two operands.
     Infix(&'static str),
     /// The operand itself.
@@ -1677,7 +1692,7 @@ impl<'c> Generator<'c> {
             name.text,
             engine_type(&result_type)?,
             tuple_bindings(&reads).join(" "),
-            call(function, &written, &passed)?
+            call(function, &written, &passed, None)?
         )));
         plan.heading.insert(name.text.clone(), result_type);
         Ok(plan)
@@ -1928,7 +1943,8 @@ impl<'c> Generator<'c> {
                 };
                 arguments.push((written, parameter, &argument.value));
             }
-            return self.invoke(scope, &declaration, &arguments);
+            let result = self.checked.expression_type(&operation.span());
+            return self.invoke(scope, &declaration, &arguments, result.as_deref());
         }
 
         let operands: Vec<(&str, &Expression)> = match operation {
@@ -2070,7 +2086,7 @@ impl<'c> Generator<'c> {
             .enumerate()
             .map(|(written, (role, operand))| (written, role.to_owned(), operand))
             .collect();
-        self.invoke(scope, &declaration, &arguments)
+        self.invoke(scope, &declaration, &arguments, None)
     }
 
     /// `left operator right` for a comparison of relations with the same attributes, as a Rust
@@ -2165,7 +2181,7 @@ impl<'c> Generator<'c> {
                     _ => format!("__operand{i}"),
                 });
             }
-            folded = call(function, &written, &passed)?;
+            folded = call(function, &written, &passed, None)?;
             left = if is_copy(&ty) {
                 folded.clone()
             } else {
@@ -2191,16 +2207,17 @@ impl<'c> Generator<'c> {
     }
 
     /// A call of the function declared at `declaration`, as a Rust expression whose value is its
-    /// result. Each argument is given with its position as written, the parameter it goes to,
-    /// and its value. The arguments are passed in the order the function's heading declares its
-    /// parameters, the way `const` arguments are, but evaluated in the order they are written:
-    /// where that order is different, they are evaluated first, in a block, into locals of
-    /// their own, as a call statement's are.
+    /// result, of the type `result`, where the checker knows it. Each argument is given with its
+    /// position as written, the parameter it goes to, and its value. The arguments are passed in
+    /// the order the function's heading declares its parameters, the way `const` arguments are,
+    /// but evaluated in the order they are written: where that order is different, they are
+    /// evaluated first, in a block, into locals of their own, as a call statement's are.
     fn invoke(
         &self,
         scope: &Scope,
         declaration: &Declaration,
         arguments: &[(usize, String, &Expression)],
+        result: Option<&str>,
     ) -> Result<String, InternalError> {
         let (function, written) = self.callee(declaration)?;
 
@@ -2247,7 +2264,7 @@ impl<'c> Generator<'c> {
                 }
             })
             .collect();
-        let invocation = call(function, &written, &passed)?;
+        let invocation = call(function, &written, &passed, result)?;
         if in_order {
             return Ok(invocation);
         }
@@ -3272,6 +3289,27 @@ mod program {
         contains(
             &rust,
             "let mut b: ::core::primitive::bool = (true && (!false));",
+        );
+    }
+
+    #[test]
+    fn value_from_is_given_its_result_type() {
+        // The runtime's function is generic, and Rust can't always tell which type it gives, as
+        // between two calls, so the call says.
+        let rust = generated(
+            "program {} [
+                 var same := value_from{Relation{ {x: 1} }} = value_from{Relation{ {y: 1} }};
+                 var line := value_from{Relation{ {line: \"hi\"} }};
+             ];",
+        );
+        contains(
+            &rust,
+            "::detour_runtime::value_from::<::detour_runtime::Integer>(",
+        );
+        contains(
+            &rust,
+            "let mut line: ::detour_runtime::Text = \
+             ::detour_runtime::value_from::<::detour_runtime::Text>(",
         );
     }
 

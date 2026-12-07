@@ -512,6 +512,53 @@ pub mod attribute {
     }
 }
 
+/// A Rust type that holds the values of a Detour type, read from the engine's values as
+/// [`attribute`] reads them, for a built-in whose result can be of any type.
+pub trait FromValue {
+    fn from_value(value: &Value) -> Self;
+}
+
+impl FromValue for Integer {
+    fn from_value(value: &Value) -> Self {
+        attribute::integer(value)
+    }
+}
+
+impl FromValue for Text {
+    fn from_value(value: &Value) -> Self {
+        attribute::text(value).clone()
+    }
+}
+
+impl FromValue for bool {
+    fn from_value(value: &Value) -> Self {
+        *attribute::boolean(value)
+    }
+}
+
+impl FromValue for Approximate {
+    fn from_value(value: &Value) -> Self {
+        *attribute::approximate(value)
+    }
+}
+
+impl FromValue for Relation {
+    fn from_value(value: &Value) -> Self {
+        attribute::relation(value).clone()
+    }
+}
+
+/// `value_from{relation}`: the value of the only attribute of `relation`'s only tuple. The
+/// checker makes sure `relation` has one attribute, of the type `T` holds. A relation with no
+/// tuples, or more than one, has no such value, which is an error.
+pub fn value_from<T: FromValue>(relation: &Relation) -> T {
+    match relation.tuples() {
+        [tuple] => T::from_value(&tuple[0]),
+        [] => fail("`value_from` of a relation with no tuples has no value"),
+        _ => fail("`value_from` of a relation with more than one tuple has no single value"),
+    }
+}
+
 /// The Boolean that a relation with no attributes is: `true` for TABLE_DEE, whose one tuple has
 /// no attributes, and `false` for TABLE_DUM, with no tuples.
 pub fn as_boolean(relation: &Relation) -> bool {

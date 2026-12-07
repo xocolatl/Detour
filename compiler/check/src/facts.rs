@@ -150,6 +150,12 @@ pub(crate) struct Facts {
     /// `"function parameter"`, `"other parameter"`, `"result"`, or `"local"`. The span of its
     /// `...` is in `use_spans`.
     pub open_headings: Relation,
+    /// `{use, variable, place}`: each use of a type variable, `type T`, in the checked file,
+    /// where `place` is as for `open_headings`.
+    pub type_variables: Relation,
+    /// `{use, place}`: each attribute named `_`, for an attribute of any name, in a heading of
+    /// the checked file, where `place` is as for `open_headings`.
+    pub any_names: Relation,
     /// `{routine}`: the program's routines that have a body.
     pub bodies: Relation,
     /// `{statement, routine, block, position}`: every statement in the program, the routine
@@ -374,6 +380,11 @@ impl Facts {
             type_uses: relation(&[("use", Integer), ("type", Text)], rows.type_uses)?,
             use_spans: relation(&spans("use"), rows.use_spans)?,
             open_headings: relation(&[("use", Integer), ("place", Text)], rows.open_headings)?,
+            type_variables: relation(
+                &[("use", Integer), ("variable", Text), ("place", Text)],
+                rows.type_variables,
+            )?,
+            any_names: relation(&[("use", Integer), ("place", Text)], rows.any_names)?,
             bodies: relation(&[("routine", Integer)], rows.bodies)?,
             statements: relation(
                 &[
@@ -677,6 +688,8 @@ struct Rows {
     type_uses: Vec<Vec<Value>>,
     use_spans: Vec<Vec<Value>>,
     open_headings: Vec<Vec<Value>>,
+    type_variables: Vec<Vec<Value>>,
+    any_names: Vec<Vec<Value>>,
     bodies: Vec<Vec<Value>>,
     statements: Vec<Vec<Value>>,
     ancestors: Vec<Vec<Value>>,
@@ -1028,7 +1041,8 @@ impl Rows {
     }
 
     /// The uses of declared types in a type as written, which is at `place` (see
-    /// [`Facts::open_headings`]), and of a heading with `...` among its attributes.
+    /// [`Facts::open_headings`]), of a heading with `...` among its attributes, and of type
+    /// variables and attributes named `_`, at any depth.
     fn type_uses_in(&mut self, ty: &TypeExpression, place: &str) {
         for name in ty.names() {
             self.type_use(name);
@@ -1041,6 +1055,32 @@ impl Rows {
             self.open_headings.push(vec![number.into(), place.into()]);
             let [start, end] = span(at);
             self.use_spans.push(vec![number.into(), start, end]);
+        }
+        self.holes_in(ty, place);
+    }
+
+    /// The type variables in `ty`, and the attributes named `_` in its headings, at any depth.
+    fn holes_in(&mut self, ty: &TypeExpression, place: &str) {
+        match ty {
+            TypeExpression::Named(_) => {}
+            TypeExpression::Variable { name, span: at } => {
+                let number = self.number();
+                self.type_variables
+                    .push(vec![number.into(), text(name), place.into()]);
+                let [start, end] = span(at);
+                self.use_spans.push(vec![number.into(), start, end]);
+            }
+            TypeExpression::Relation { heading, .. } => {
+                for attribute in heading {
+                    if attribute.name.text == "_" {
+                        let number = self.number();
+                        self.any_names.push(vec![number.into(), place.into()]);
+                        let [start, end] = span(&attribute.name.span);
+                        self.use_spans.push(vec![number.into(), start, end]);
+                    }
+                    self.holes_in(&attribute.ty, place);
+                }
+            }
         }
     }
 

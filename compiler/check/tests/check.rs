@@ -3078,3 +3078,113 @@ fn supertypes_are_types_and_never_lead_back() {
         )]
     );
 }
+
+#[test]
+fn value_from_gives_the_type_of_the_only_attribute() {
+    let src = in_program(
+        r#"const t = value_from{Relation{ {line: "hi"} }};
+           const n = value_from{Relation{ {n: 1} }} + 1;
+           const r = value_from{Relation{ {inner: Relation{ {a: 1} }} }};"#,
+    );
+    assert_eq!(problems(&src), []);
+    let checked = check(&src);
+    for (local, ty) in [
+        ("t =", "Text"),
+        ("n =", "Integer"),
+        ("r =", "Relation {a: Integer}"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+
+    // Its argument must be a relation with one attribute, and it can't stand for a relation.
+    let src = in_program(
+        "const two = value_from{Relation{ {a: 1, b: 2} }};
+         const scalar = value_from{3};
+         const none = value_from{true};
+         const g = value_from;",
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "`relation` takes `Relation {_: type T}`, but this argument is \
+                 `Relation {a: Integer, b: Integer}`",
+                "Relation{ {a: 1, b: 2} }"
+            ),
+            problem(
+                "`relation` takes `Relation {_: type T}`, but this argument is `Integer`",
+                "3"
+            ),
+            problem(
+                "`relation` takes `Relation {_: type T}`, but this argument is `Boolean`",
+                "true"
+            ),
+            problem(
+                "`value_from` can't be a relation, since it works on relations of any type",
+                "value_from"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_type_variable_has_one_type_in_each_call() {
+    let prelude = format!("{PRELUDE}function pick{{a: type T, b: type T}} -> type T;\n");
+    let src = in_program(r#"const same = pick{a: 1, b: 2}; const mixed = pick{a: 1, b: "x"};"#);
+    let checked = check_with(&prelude, &src);
+    assert_eq!(
+        checked.local_type(position(&src, "same", 0)).as_deref(),
+        Some("Integer")
+    );
+    assert_eq!(
+        found(checked, &src),
+        [problem(
+            "the arguments of `pick` give `type T` more than one type",
+            "pick"
+        )]
+    );
+}
+
+#[test]
+fn type_variables_and_any_name_are_for_the_preludes_functions() {
+    let src = format!(
+        "{PROGRAM}function f{{r: Relation {{_: type T}}}} -> type T [ value_from{{r}} ];
+         procedure p{{x: type U}} [ ];"
+    );
+    let misplaced =
+        "type variables are only for the signatures of the prelude's functions, for now";
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "`_` is only for the parameters of the prelude's functions, for now",
+                "_"
+            ),
+            problem(misplaced, "type T"),
+            problem(misplaced, "type T"),
+            problem(misplaced, "type U"),
+        ]
+    );
+
+    // In the prelude, a variable in a function's result must be in a parameter's type too, and
+    // `_` is only for parameters.
+    assert_eq!(
+        prelude_problems(
+            "type Integer; function f{x: Integer} -> type T; procedure p{r: Relation {_: Integer}};"
+        ),
+        [
+            problem(
+                "`type T` must be in a parameter's type too, which gives it its type",
+                "f"
+            ),
+            problem(
+                "`_` is only for the parameters of the prelude's functions, for now",
+                "_"
+            ),
+        ]
+    );
+}
