@@ -1,12 +1,14 @@
 -- The prelude: what every Detour program can use without declaring it.
 --
--- Everything here is provided by the compiler and the runtime rather than written in Detour:
--- a type declared without a definition, or an operator declared without a body, is built in.
--- The prelude still declares each of them, so that uses are checked against these
+-- Most of what is here is provided by the compiler and the runtime rather than written in
+-- Detour: a type declared without a definition, or an operator declared without a body, is
+-- built in. The prelude still declares each of them, so that uses are checked against these
 -- declarations exactly like uses of a program's own types and operators, and so that the
--- editor can show their headings.
+-- editor can show their headings. An operator declared with a body, such as `exists`, is
+-- written in Detour, as a program's own are.
 --
--- The prelude grows with the language: it holds only what the examples so far need.
+-- The prelude grows with the language: it holds only what the examples so far need. The
+-- streams, at the end, aren't part of it proper: they will be a library of their own.
 
 -- The types of the literals: `3` is an Integer, `3e0` an Approximate, and `"three"` a Text.
 -- Boolean is the type of every condition. An Approximate is a binary floating-point number,
@@ -21,15 +23,6 @@ type Approximate;
 -- given it, so these types have no literals, and a value of one can't be stored to outlive the
 -- program, since it would name nothing afterwards.
 type Ephemeral;
-
--- Streams, which a program reads text from or writes text to: a ReadStream can be read from, a
--- WriteStream written to, and a ReadWriteStream is both, so it is a value of each. Reading from
--- a stream or writing to one can't be undone: what is written is gone, and what is read can't
--- be put back.
-type Stream is Ephemeral;
-type ReadStream is Stream;
-type WriteStream is Stream;
-type ReadWriteStream is {ReadStream, WriteStream};
 
 -- The functions the operators call. The language's table of symbols says which one each
 -- operator calls: `a + b` calls `add{left: a, right: b}`, and `-a` calls `negate{operand: a}`.
@@ -122,6 +115,38 @@ function min{relation: Relation {min: Text, ...}} -> Text;
 function all{relation: Relation {all: Boolean, ...}} -> Boolean;
 function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 
+-- What the runtime supplies to a program: a program's own `program` declaration may ask for
+-- any of these, declared as here, though a constant can be of a supertype of its type.
+-- `exit_code` is the status the program ends with, starting at 0; it must be from 0 to 255 by
+-- the time the program ends. `input`, `output`, and `error` are standard input, standard
+-- output, and standard error, whose types are the streams', at the end.
+program {
+    var exit_code: Integer,
+    const input: ReadStream,
+    const output: WriteStream,
+    const error: WriteStream,
+};
+
+
+/*-------------------------------------------------------------------------------------------------
+ *
+ * Streams
+ *
+ * Not part of the prelude proper: this will be a library of its own once Detour has modules,
+ * which a program will ask for. Until then it is declared here, so that every program has it.
+ *
+ *-------------------------------------------------------------------------------------------------
+ */
+
+-- Streams, which a program reads text from or writes text to: a ReadStream can be read from, a
+-- WriteStream written to, and a ReadWriteStream is both, so it is a value of each. Reading from
+-- a stream or writing to one can't be undone: what is written is gone, and what is read can't
+-- be put back.
+type Stream is Ephemeral;
+type ReadStream is Stream;
+type WriteStream is Stream;
+type ReadWriteStream is {ReadStream, WriteStream};
+
 -- Writing to streams and reading from them. `write` writes `text` as it is, and `write_line`
 -- writes `line` followed by a line break. `read_line` reads the next line, without its line
 -- break, and gives it as the one tuple of `line`, or gives `line` no tuples at the end of the
@@ -129,15 +154,3 @@ function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 procedure write{stream: WriteStream, text: Text};
 procedure write_line{stream: WriteStream, line: Text};
 procedure read_line{stream: ReadStream, out line: Relation {line: Text}};
-
--- What the runtime supplies to a program: a program's own `program` declaration may ask for
--- any of these, declared as here, though a constant can be of a supertype of its type.
--- `exit_code` is the status the program ends with, starting at 0; it must be from 0 to 255 by
--- the time the program ends. `input`, `output`, and `error` are standard input, standard
--- output, and standard error.
-program {
-    var exit_code: Integer,
-    const input: ReadStream,
-    const output: WriteStream,
-    const error: WriteStream,
-};

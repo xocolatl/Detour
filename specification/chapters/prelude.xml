@@ -16,11 +16,6 @@ type Approximate;
 
 type Ephemeral;
 
-type Stream is Ephemeral;
-type ReadStream is Stream;
-type WriteStream is Stream;
-type ReadWriteStream is {ReadStream, WriteStream};
-
 function equal{left: Boolean, right: Boolean} -> Boolean;
 function equal{left: Integer, right: Integer} -> Boolean;
 function equal{left: Text, right: Text} -> Boolean;
@@ -83,17 +78,26 @@ function min{relation: Relation {min: Text, ...}} -> Text;
 function all{relation: Relation {all: Boolean, ...}} -> Boolean;
 function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 
-procedure write{stream: WriteStream, text: Text};
-procedure write_line{stream: WriteStream, line: Text};
-procedure read_line{stream: ReadStream, out line: Relation {line: Text}};
-
 program {
     var exit_code: Integer,
     const input: ReadStream,
     const output: WriteStream,
     const error: WriteStream,
 };
+
+type Stream is Ephemeral;
+type ReadStream is Stream;
+type WriteStream is Stream;
+type ReadWriteStream is {ReadStream, WriteStream};
+
+procedure write{stream: WriteStream, text: Text};
+procedure write_line{stream: WriteStream, line: Text};
+procedure read_line{stream: ReadStream, out line: Relation {line: Text}};
   </example>
+
+  <p>The stream types and the procedures that read and write streams, listed last, aren't part
+  of the prelude proper: they will be a library of their own once there are modules, and until
+  then every program has them as it has the rest.</p>
 
   <p>The types are the built-in types (see <ref to="built-in-types"/>).</p>
 
@@ -136,17 +140,6 @@ const rex = tuple_from{Relation{ {name: "Rex", legs: 4} }};
 if rex.legs = 4 and tuple_from{true} = {} then [ ];
   </example>
 
-  <p><code>write</code> writes the characters of <code>text</code> to a stream, and
-  <code>write_line</code> those of <code>line</code> followed by a line feed, U+000A.
-  <code>read_line</code>
-  reads the next line of a stream, the characters up to a line feed or the end of the stream,
-  without the line feed, or a carriage return, U+000D, before it. It gives the line as the
-  one tuple of <code>line</code>, or <code>line</code> with no tuples at the end of the
-  stream. Before reading, whatever has been written to standard output is written out, so that
-  a prompt without a line feed shows before the program waits for the answer. What is written
-  to a stream and what is read from one can't be taken back. A failure to read or write is a
-  runtime error (see <ref to="errors"/>).</p>
-
   <p>The prelude's program declaration has no block, since the program doesn't start there.
   Its heading lists what a program can ask for in its own program declaration (see
   <ref to="program-declarations"/>):</p>
@@ -178,6 +171,17 @@ if rex.legs = 4 and tuple_from{true} = {} then [ ];
   <p>A program asks for each in the mode the prelude's heading has it in, and of its type,
   though a constant can be asked for as a supertype of its type (see
   <ref to="subtypes"/>).</p>
+
+  <p><code>write</code> writes the characters of <code>text</code> to a stream, and
+  <code>write_line</code> those of <code>line</code> followed by a line feed, U+000A.
+  <code>read_line</code>
+  reads the next line of a stream, the characters up to a line feed or the end of the stream,
+  without the line feed, or a carriage return, U+000D, before it. It gives the line as the
+  one tuple of <code>line</code>, or <code>line</code> with no tuples at the end of the
+  stream. Before reading, whatever has been written to standard output is written out, so that
+  a prompt without a line feed shows before the program waits for the answer. What is written
+  to a stream and what is read from one can't be taken back. A failure to read or write is a
+  runtime error (see <ref to="errors"/>).</p>
 
   <example kind="program" input="Ann&#10;" output="What is your name? Hello, Ann.&#10;">
 program {const input: ReadStream, const output: WriteStream} [
