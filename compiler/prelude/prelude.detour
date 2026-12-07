@@ -16,12 +16,17 @@ type Integer;
 type Text;
 type Approximate;
 
+-- The ephemeral types, whose values name what exists only while the program runs, such as an
+-- open stream: two are equal when they name the same thing. A program gets one only by being
+-- given it, so these types have no literals, and a value of one can't be stored to outlive the
+-- program, since it would name nothing afterwards.
+type Ephemeral;
+
 -- Streams, which a program reads text from or writes text to: a ReadStream can be read from, a
--- WriteStream written to, and a ReadWriteStream is both, so it is a value of each. A stream
--- value names a stream, and two are equal when they name the same one. Reading from a stream
--- or writing to one can't be undone: what is written is gone, and what is read can't be put
--- back.
-type Stream;
+-- WriteStream written to, and a ReadWriteStream is both, so it is a value of each. Reading from
+-- a stream or writing to one can't be undone: what is written is gone, and what is read can't
+-- be put back.
+type Stream is Ephemeral;
 type ReadStream is Stream;
 type WriteStream is Stream;
 type ReadWriteStream is {ReadStream, WriteStream};
@@ -38,12 +43,12 @@ function equal{left: Boolean, right: Boolean} -> Boolean;
 function equal{left: Integer, right: Integer} -> Boolean;
 function equal{left: Text, right: Text} -> Boolean;
 function equal{left: Approximate, right: Approximate} -> Boolean;
-function equal{left: Stream, right: Stream} -> Boolean;
+function equal{left: Ephemeral, right: Ephemeral} -> Boolean;
 function not_equal{left: Boolean, right: Boolean} -> Boolean;
 function not_equal{left: Integer, right: Integer} -> Boolean;
 function not_equal{left: Text, right: Text} -> Boolean;
 function not_equal{left: Approximate, right: Approximate} -> Boolean;
-function not_equal{left: Stream, right: Stream} -> Boolean;
+function not_equal{left: Ephemeral, right: Ephemeral} -> Boolean;
 function less{left: Integer, right: Integer} -> Boolean;
 function less{left: Text, right: Text} -> Boolean;
 function less{left: Approximate, right: Approximate} -> Boolean;

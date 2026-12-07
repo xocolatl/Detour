@@ -3239,3 +3239,27 @@ fn streams_are_read_from_and_written_to_as_their_types_allow() {
         Some("Boolean")
     );
 }
+
+#[test]
+fn streams_are_ephemeral_values() {
+    // A stream is a value of Ephemeral, which has equality, so any two ephemeral values compare,
+    // and a relation holds them like any other values: streams of either kind in one whose
+    // heading says Stream.
+    let src = "program {const input: ReadStream, const output: WriteStream} [
+        var some: Ephemeral := input;
+        var same := some = output;
+        const streams = Relation {stream: Stream} { {stream: input}, {stream: output} };
+        var input_again: ReadStream := some;
+    ];";
+    assert_eq!(
+        problems(src),
+        [problem(
+            "`input_again` takes `ReadStream`, but this value is `Ephemeral`",
+            "some"
+        )]
+    );
+    assert_eq!(
+        check(src).local_type(position(src, "same", 0)).as_deref(),
+        Some("Boolean")
+    );
+}

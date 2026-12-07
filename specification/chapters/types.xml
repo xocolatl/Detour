@@ -87,6 +87,12 @@
         <cell><ref to="text-literals"/>, <ref to="text-operations"/></cell>
       </row>
       <row>
+        <cell>Ephemeral</cell>
+        <cell>the values that name what exists only while the program runs, each of one of
+        its subtypes; so far, Stream</cell>
+        <cell><ref to="ephemeral-types"/></cell>
+      </row>
+      <row>
         <cell>Stream</cell>
         <cell>the streams a program reads text from or writes text to, each value naming one;
         its subtypes are ReadStream, the streams that can be read from, WriteStream, those
@@ -96,8 +102,8 @@
       </row>
     </table>
 
-    <p>Boolean and Approximate have finitely many values, while Integer, Text, and Stream have
-    infinitely many. A relation type has finitely many values when all its attributes' types
+    <p>Boolean and Approximate have finitely many values, while Integer, Text, and Ephemeral
+    have infinitely many. A relation type has finitely many values when all its attributes' types
     do (see <ref to="relation-types"/>). Whether a type has finitely many values matters to
     the relations that may have infinitely many tuples (see <ref to="infinite-relations"/>).</p>
 
@@ -105,6 +111,29 @@
     <code>0</code> to <code>10FFFF</code> except the surrogates, from <code>D800</code> to
     <code>DFFF</code>. Two Texts are equal when they have the same characters in the same order.
     Texts aren't normalized, so two Texts that look alike can be different values.</p>
+  </section>
+
+  <section id="ephemeral-types">
+    <title>Ephemeral types</title>
+
+    <p>The <term>ephemeral</term> types are Ephemeral and its subtypes. A value of one names
+    something that exists only while the program runs, such as an open stream, and two are
+    equal when they name the same thing. A program gets such a value only by being given it:
+    from what the runtime supplies to the program declaration (see <ref to="prelude"/>), or
+    from a procedure or function it calls. So the ephemeral types have no literals. A relation
+    can hold ephemeral values, like any others, as attribute values computed by expressions.</p>
+
+    <example kind="statements">
+const streams = Relation{ {stream: output} };
+var some: Ephemeral := output;
+if some = value_from{streams} then [ ];
+    </example>
+
+    <note>
+      <p>A value of an ephemeral type would name nothing after the program ends, so a relation
+      with an attribute of one can't be kept beyond the program, once there is anywhere to
+      keep relations.</p>
+    </note>
   </section>
 
   <section id="relation-types">

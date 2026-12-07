@@ -13,7 +13,9 @@ type Integer;
 type Text;
 type Approximate;
 
-type Stream;
+type Ephemeral;
+
+type Stream is Ephemeral;
 type ReadStream is Stream;
 type WriteStream is Stream;
 type ReadWriteStream is {ReadStream, WriteStream};
@@ -22,12 +24,12 @@ function equal{left: Boolean, right: Boolean} -> Boolean;
 function equal{left: Integer, right: Integer} -> Boolean;
 function equal{left: Text, right: Text} -> Boolean;
 function equal{left: Approximate, right: Approximate} -> Boolean;
-function equal{left: Stream, right: Stream} -> Boolean;
+function equal{left: Ephemeral, right: Ephemeral} -> Boolean;
 function not_equal{left: Boolean, right: Boolean} -> Boolean;
 function not_equal{left: Integer, right: Integer} -> Boolean;
 function not_equal{left: Text, right: Text} -> Boolean;
 function not_equal{left: Approximate, right: Approximate} -> Boolean;
-function not_equal{left: Stream, right: Stream} -> Boolean;
+function not_equal{left: Ephemeral, right: Ephemeral} -> Boolean;
 function less{left: Integer, right: Integer} -> Boolean;
 function less{left: Text, right: Text} -> Boolean;
 function less{left: Approximate, right: Approximate} -> Boolean;
@@ -86,8 +88,7 @@ program {
 };
   </example>
 
-  <p>The types are the built-in types (see <ref to="built-in-types"/>). A value of a stream
-  type names a stream, and two are equal when they name the same stream.</p>
+  <p>The types are the built-in types (see <ref to="built-in-types"/>).</p>
 
   <p>The functions are the ones the operators call (see <ref to="operator-functions"/>), with
   an overload for each type an operator takes. What each computes is what its operator does,

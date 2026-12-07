@@ -159,7 +159,7 @@ const BUILTINS: &[(&str, Builtin)] = {
         ("equal{left: Integer, right: Integer}", Infix("==")),
         ("equal{left: Text, right: Text}", Infix("==")),
         ("equal{left: Approximate, right: Approximate}", Infix("==")),
-        ("equal{left: Stream, right: Stream}", Infix("==")),
+        ("equal{left: Ephemeral, right: Ephemeral}", Infix("==")),
         ("not_equal{left: Boolean, right: Boolean}", Infix("!=")),
         ("not_equal{left: Integer, right: Integer}", Infix("!=")),
         ("not_equal{left: Text, right: Text}", Infix("!=")),
@@ -167,7 +167,7 @@ const BUILTINS: &[(&str, Builtin)] = {
             "not_equal{left: Approximate, right: Approximate}",
             Infix("!="),
         ),
-        ("not_equal{left: Stream, right: Stream}", Infix("!=")),
+        ("not_equal{left: Ephemeral, right: Ephemeral}", Infix("!=")),
         ("less{left: Integer, right: Integer}", Infix("<")),
         ("less{left: Text, right: Text}", Infix("<")),
         ("less{left: Approximate, right: Approximate}", Infix("<")),
@@ -321,9 +321,16 @@ const SUPPLIED: &[(&str, &str)] = &[
     ("error", "error"),
 ];
 
-/// The stream types, which are all held as a `::detour_runtime::Stream`, the number of a
-/// stream: which modes a stream has is the checker's concern.
-const STREAMS: &[&str] = &["Stream", "ReadStream", "WriteStream", "ReadWriteStream"];
+/// The ephemeral types, whose values are all held as a `::detour_runtime::Ephemeral`, the number
+/// of what the runtime has open: which kind of thing each is, and what can be done with it, is
+/// the checker's concern.
+const EPHEMERAL: &[&str] = &[
+    "Ephemeral",
+    "Stream",
+    "ReadStream",
+    "WriteStream",
+    "ReadWriteStream",
+];
 
 /// The Rust name of the `program` declaration's function.
 const PROGRAM: &str = "__program";
@@ -2588,7 +2595,7 @@ fn tuple_bindings(reads: &[(String, String)]) -> Vec<String> {
                 "Text" => ("text", ""),
                 "Boolean" => ("boolean", "*"),
                 "Approximate" => ("approximate", "*"),
-                stream if STREAMS.contains(&stream) => ("stream", ""),
+                ephemeral if EPHEMERAL.contains(&ephemeral) => ("ephemeral", ""),
                 _ => ("relation", ""),
             };
             format!(
@@ -2686,8 +2693,8 @@ fn rust_type(name: &str) -> Result<String, InternalError> {
     if name.starts_with("Relation {") {
         return Ok("::detour_runtime::Relation".to_owned());
     }
-    if STREAMS.contains(&name) {
-        return Ok("::detour_runtime::Stream".to_owned());
+    if EPHEMERAL.contains(&name) {
+        return Ok("::detour_runtime::Ephemeral".to_owned());
     }
     match name {
         "Boolean" => Ok("::core::primitive::bool".to_owned()),
@@ -2708,7 +2715,7 @@ fn engine_type(name: &str) -> Result<String, InternalError> {
         "Integer" => "Integer",
         "Text" => "Text",
         "Approximate" => "Approximate",
-        _ if STREAMS.contains(&name) => "Stream",
+        _ if EPHEMERAL.contains(&name) => "Ephemeral",
         _ => {
             let Some(TypeExpression::Relation {
                 heading,
@@ -2762,7 +2769,7 @@ fn empty_relation(ty: &str) -> Result<String, InternalError> {
 }
 
 fn is_copy(name: &str) -> bool {
-    matches!(name, "Boolean" | "Approximate") || STREAMS.contains(&name)
+    matches!(name, "Boolean" | "Approximate") || EPHEMERAL.contains(&name)
 }
 
 /// A Detour name as a Rust identifier.
@@ -2823,7 +2830,7 @@ fn main() -> ::std::process::ExitCode {
 
 /// The program's routines.
 mod program {
-    pub(super) fn __program(output: ::detour_runtime::Stream) {
+    pub(super) fn __program(output: ::detour_runtime::Ephemeral) {
         ::detour_runtime::write_line(output, &::detour_runtime::Text::literal("Hello, world!"));
     }
 }
@@ -3364,7 +3371,7 @@ mod program {
 
     #[test]
     fn streams_are_supplied_and_passed_by_value() {
-        // A stream is a number, which is cheap to copy.
+        // A stream is ephemeral, a number, which is cheap to copy.
         let rust = generated(
             "program {const input: ReadStream, const output: WriteStream} [
                  var line: Relation {line: Text};
@@ -3378,8 +3385,8 @@ mod program {
         );
         contains(
             &rust,
-            "pub(super) fn __program(input: ::detour_runtime::Stream, \
-             output: ::detour_runtime::Stream)",
+            "pub(super) fn __program(input: ::detour_runtime::Ephemeral, \
+             output: ::detour_runtime::Ephemeral)",
         );
         contains(&rust, "line = ::detour_runtime::read_line(input);");
         contains(

@@ -41,7 +41,7 @@ pub use ops::{
 };
 pub use relation::{Attribute, Relation, Tuple};
 pub use relconst::{Relconst, and_not_relconst, and_relconst};
-pub use value::{Approximate, BigInteger, Heading, RelationValue, Stream, Text, Type, Value};
+pub use value::{Approximate, BigInteger, Ephemeral, Heading, RelationValue, Text, Type, Value};
 
 /// An attribute name.
 pub type Name = Arc<str>;

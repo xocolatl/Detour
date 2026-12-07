@@ -1,8 +1,8 @@
 //! Types and values.
 //!
 //! A value is a scalar, of one of a few built-in types, or a relation, whose type is its heading.
-//! A stream is a scalar too: a value that names a stream the runtime has open, so that streams
-//! can be held in relations like any other value.
+//! An ephemeral value is a scalar too: the number of something the runtime has open while the
+//! program runs, such as a stream, so that it can be held in relations like any other value.
 //! User-defined types with possreps, and tuple-valued attributes, will come later. Values of
 //! different types are never compared with each other, because every attribute has a single
 //! type; the derived ordering across variants exists only so that tuples can be sorted.
@@ -34,8 +34,9 @@ pub enum Type {
     Integer,
     Text,
     Approximate,
-    /// The streams, of every mode: which modes a stream has is the checker's concern.
-    Stream,
+    /// The ephemeral values, the numbers of what the runtime has open, such as streams: which
+    /// kind of thing each is, and what can be done with it, is the checker's concern.
+    Ephemeral,
     /// The relations with this heading.
     Relation(Heading),
 }
@@ -48,12 +49,12 @@ impl Type {
     /// Boolean has two, and Approximate one for each binary64 bit pattern but the infinities,
     /// the NaNs, and negative zero. A relation of a relation type is any set of its tuples, of
     /// which there are as many as combinations of its attributes' values. Integer and Text
-    /// have infinitely many, and so do streams, whose names aren't bounded.
+    /// have infinitely many, and so do ephemeral values, whose numbers aren't bounded.
     pub fn count(&self) -> Option<u128> {
         match self {
             Type::Boolean => Some(2),
             Type::Approximate => Some((1 << 64) - (1 << 53) - 1),
-            Type::Integer | Type::Text | Type::Stream => None,
+            Type::Integer | Type::Text | Type::Ephemeral => None,
             Type::Relation(heading) => {
                 let mut tuples: u128 = 1;
                 for attribute in heading.attributes() {
@@ -115,9 +116,9 @@ impl Type {
                     })
                     .collect()
             }
-            // Integer, Text, and streams have infinitely many values, and Approximate more than
-            // the limit.
-            Type::Integer | Type::Text | Type::Stream | Type::Approximate => {
+            // Integer, Text, and ephemeral values have infinitely many values, and Approximate
+            // more than the limit.
+            Type::Integer | Type::Text | Type::Ephemeral | Type::Approximate => {
                 unreachable!("a type with more values than the limit")
             }
         })
@@ -132,7 +133,7 @@ impl fmt::Display for Type {
             Type::Integer => f.write_str("Integer"),
             Type::Text => f.write_str("Text"),
             Type::Approximate => f.write_str("Approximate"),
-            Type::Stream => f.write_str("Stream"),
+            Type::Ephemeral => f.write_str("Ephemeral"),
             Type::Relation(heading) => {
                 f.write_str("Relation {")?;
                 for (i, attribute) in heading.attributes().iter().enumerate() {
@@ -189,23 +190,23 @@ pub enum Value {
     Text(Text),
     Approximate(Approximate),
     Relation(RelationValue),
-    Stream(Stream),
+    Ephemeral(Ephemeral),
 }
 
-/// A stream, by the number the runtime knows it by. Two are equal when they name the same
-/// stream.
+/// Something the runtime has open while the program runs, such as a stream, by the number the
+/// runtime knows it by. Two are equal when they are the same thing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Stream(pub u64);
+pub struct Ephemeral(pub u64);
 
-impl fmt::Display for Stream {
+impl fmt::Display for Ephemeral {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "stream {}", self.0)
+        write!(f, "<ephemeral {}>", self.0)
     }
 }
 
-impl From<Stream> for Value {
-    fn from(stream: Stream) -> Value {
-        Value::Stream(stream)
+impl From<Ephemeral> for Value {
+    fn from(ephemeral: Ephemeral) -> Value {
+        Value::Ephemeral(ephemeral)
     }
 }
 
@@ -222,7 +223,7 @@ impl Value {
             | (Value::Integer(_) | Value::BigInteger(_), Type::Integer)
             | (Value::Text(_), Type::Text)
             | (Value::Approximate(_), Type::Approximate)
-            | (Value::Stream(_), Type::Stream) => true,
+            | (Value::Ephemeral(_), Type::Ephemeral) => true,
             (Value::Relation(relation), Type::Relation(heading)) => {
                 relation.relation().layout() == heading.attributes()
             }
@@ -237,7 +238,7 @@ impl Value {
             Value::Text(_) => Type::Text,
             Value::Approximate(_) => Type::Approximate,
             Value::Relation(relation) => Type::Relation(relation.heading()),
-            Value::Stream(_) => Type::Stream,
+            Value::Ephemeral(_) => Type::Ephemeral,
         }
     }
 
@@ -260,7 +261,7 @@ impl Value {
             Value::Text(_) => 2,
             Value::Approximate(_) => 3,
             Value::Relation(_) => 4,
-            Value::Stream(_) => 5,
+            Value::Ephemeral(_) => 5,
         }
     }
 
@@ -288,7 +289,7 @@ impl Ord for Value {
             (Value::Boolean(left), Value::Boolean(right)) => left.cmp(right),
             (Value::Approximate(left), Value::Approximate(right)) => left.cmp(right),
             (Value::Relation(left), Value::Relation(right)) => left.cmp(right),
-            (Value::Stream(left), Value::Stream(right)) => left.cmp(right),
+            (Value::Ephemeral(left), Value::Ephemeral(right)) => left.cmp(right),
             _ => self.compare_forms(other),
         }
     }
@@ -507,7 +508,7 @@ impl fmt::Display for Value {
             Value::Text(text) => write!(f, "{text:?}"),
             Value::Approximate(approximate) => write!(f, "{approximate}"),
             Value::Relation(relation) => write!(f, "{}", relation.relation()),
-            Value::Stream(stream) => write!(f, "{stream}"),
+            Value::Ephemeral(ephemeral) => write!(f, "{ephemeral}"),
         }
     }
 }

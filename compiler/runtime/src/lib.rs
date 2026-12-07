@@ -3,12 +3,14 @@
 //! The compiler turns a program into Rust that calls into this crate: for the operators the
 //! prelude declares without a body, and to start the program, handing it what the prelude's
 //! `program` declaration says the runtime supplies (see [`run`]). The values a program works
-//! with are the relational engine's own (see [`Integer`], [`Text`], [`Approximate`], [`Stream`],
-//! and [`Relation`]), so they move between a program and its relations without being converted.
+//! with are the relational engine's own (see [`Integer`], [`Text`], [`Approximate`],
+//! [`Ephemeral`], and [`Relation`]), so they move between a program and its relations without
+//! being converted.
 //!
-//! A stream is a number that names a stream the runtime has open. The standard streams are
-//! numbered as the operating system numbers them: 0 for standard input, 1 for standard output,
-//! and 2 for standard error.
+//! A value of an ephemeral type, such as a stream, is the number of something the runtime has
+//! open while the program runs. Programs never see the numbers, since an ephemeral value has
+//! no literal. The standard streams are numbered as the operating system numbers them: 0 for
+//! standard input, 1 for standard output, and 2 for standard error.
 //!
 //! A parameter the prelude declares as `const` is taken by reference, since the operator never
 //! changes it: a call passes what it already has, and a literal costs nothing.
@@ -21,7 +23,7 @@ use std::process::{self, ExitCode};
 
 use detour_algebra::{Attribute, Relconst, Undefined, operators};
 
-pub use detour_algebra::{Approximate, Heading, Integer, Relation, Stream, Text, Type, Value};
+pub use detour_algebra::{Approximate, Ephemeral, Heading, Integer, Relation, Text, Type, Value};
 
 /// What the runtime supplies to a program: one field for each attribute of the heading of the
 /// prelude's `program` declaration. A program's own `program` takes whichever of them it asks
@@ -31,17 +33,17 @@ pub struct Supplied {
     /// `var exit_code: Integer`: the status the process ends with.
     pub exit_code: Integer,
     /// `const input: ReadStream`: standard input.
-    pub input: Stream,
+    pub input: Ephemeral,
     /// `const output: WriteStream`: standard output.
-    pub output: Stream,
+    pub output: Ephemeral,
     /// `const error: WriteStream`: standard error.
-    pub error: Stream,
+    pub error: Ephemeral,
 }
 
 /// The standard streams, numbered as the operating system numbers them.
-const INPUT: Stream = Stream(0);
-const OUTPUT: Stream = Stream(1);
-const ERROR: Stream = Stream(2);
+const INPUT: Ephemeral = Ephemeral(0);
+const OUTPUT: Ephemeral = Ephemeral(1);
+const ERROR: Ephemeral = Ephemeral(2);
 
 /// Runs a program, given its `program` declaration as a function of what the runtime supplies,
 /// and returns the status the process should end with. The generated `main` function of every
@@ -74,13 +76,13 @@ pub fn run(program: impl FnOnce(&mut Supplied)) -> ExitCode {
 }
 
 /// `procedure write{stream: WriteStream, text: Text}`: writes `text` to `stream`.
-pub fn write(stream: Stream, text: &Text) {
+pub fn write(stream: Ephemeral, text: &Text) {
     written(stream, |out| out.write_all(text.as_bytes()));
 }
 
 /// `procedure write_line{stream: WriteStream, line: Text}`: writes `line` to `stream`, followed
 /// by a line break.
-pub fn write_line(stream: Stream, line: &Text) {
+pub fn write_line(stream: Ephemeral, line: &Text) {
     // Holding the stream's lock for both writes keeps the line in one piece when several
     // threads write at once: otherwise another thread's output could land between the text
     // and the line break.
@@ -88,12 +90,14 @@ pub fn write_line(stream: Stream, line: &Text) {
 }
 
 /// Writes to `stream`, the standard output or the standard error, with `write`, holding the
-/// stream's lock throughout. A failure to write is an error.
-fn written(stream: Stream, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) {
+/// stream's lock throughout. A failure to write is an error. Only the runtime makes ephemeral
+/// values, and the checker passes only streams that can be written to, so no other value can
+/// get here.
+fn written(stream: Ephemeral, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) {
     let (result, name) = match stream {
         OUTPUT => (write(&mut io::stdout().lock()), "standard output"),
         ERROR => (write(&mut io::stderr().lock()), "standard error"),
-        other => fail(&format!("there is no {other} to write to")),
+        other => unreachable!("{other} isn't a stream that can be written to"),
     };
     if let Err(error) = result {
         fail(&format!("couldn't write to {name}: {error}"));
@@ -105,10 +109,11 @@ fn written(stream: Stream, write: impl FnOnce(&mut dyn Write) -> io::Result<()>)
 /// the stream. A line ends with a line feed, or a carriage return and a line feed. Whatever has
 /// been written to standard output is written out first, so that a prompt written without a
 /// line break shows before the program waits for the answer.
-pub fn read_line(stream: Stream) -> Relation {
-    if stream != INPUT {
-        fail(&format!("there is no {stream} to read from"));
-    }
+pub fn read_line(stream: Ephemeral) -> Relation {
+    assert_eq!(
+        stream, INPUT,
+        "only standard input can be read from, so far"
+    );
     if let Err(error) = io::stdout().flush() {
         fail(&format!("couldn't write to standard output: {error}"));
     }
@@ -538,7 +543,7 @@ fn attributes(heading: &[(&str, Type)]) -> Vec<Attribute> {
 /// The values of a tuple's attributes, of each type, as the values that `extend` and `replace`
 /// compute read them. The checker makes sure each attribute is read as its own type.
 pub mod attribute {
-    use detour_algebra::{Approximate, Integer, Relation, Stream, Text, Value};
+    use detour_algebra::{Approximate, Ephemeral, Integer, Relation, Text, Value};
 
     /// An Integer, which a value holds in one of two forms (see [`Value`]), so it is given
     /// here as one Integer, of its own.
@@ -576,10 +581,10 @@ pub mod attribute {
         }
     }
 
-    pub fn stream(value: &Value) -> Stream {
+    pub fn ephemeral(value: &Value) -> Ephemeral {
         match value {
-            Value::Stream(stream) => *stream,
-            other => unreachable!("{other} read as a stream"),
+            Value::Ephemeral(ephemeral) => *ephemeral,
+            other => unreachable!("{other} read as an ephemeral value"),
         }
     }
 }
@@ -620,9 +625,9 @@ impl FromValue for Relation {
     }
 }
 
-impl FromValue for Stream {
+impl FromValue for Ephemeral {
     fn from_value(value: &Value) -> Self {
-        attribute::stream(value)
+        attribute::ephemeral(value)
     }
 }
 
