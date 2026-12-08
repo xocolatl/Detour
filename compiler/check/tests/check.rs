@@ -3984,7 +3984,7 @@ const POINT: &str = "type Point {\n\
     {r: Approximate, theta: Approximate}\n\
         constraint r >= 0e0,\n\
 };\n\
-implementation for type Point = {\n\
+implementation for type Point {\n\
     x = r * cos{theta},\n\
     y = r * sin{theta},\n\
     r = sqrt{x * x + y * y},\n\
@@ -4033,7 +4033,7 @@ fn a_definition_is_worked_out_backwards_where_its_operators_allow() {
              {{start: Integer, stop: Integer}} constraint start < stop,\n\
              {{first: Integer, count: Integer}} constraint count > 0,\n\
          }};\n\
-         implementation for type Range = {{\n\
+         implementation for type Range {{\n\
              start = low,\n\
              stop = high + 1,\n\
              first = low,\n\
@@ -4053,13 +4053,13 @@ fn an_implementation_says_how_the_representations_correspond() {
     let src = format!(
         "{PROGRAM}\
          type Scaled {{ {{unit: Integer}}, {{double: Integer}} }};\n\
-         implementation for type Scaled = {{ double = unit * 2 }} canonical {{unit}};\n\
+         implementation for type Scaled {{ double = unit * 2 }} canonical {{unit}};\n\
          type Twice {{ {{unit: Integer}}, {{double: Integer}} }};\n\
-         implementation for type Twice = {{ double = unit + unit }} canonical {{unit}};\n\
+         implementation for type Twice {{ double = unit + unit }} canonical {{unit}};\n\
          type Pair {{ {{a: Integer, b: Integer}}, {{c: Integer, a: Integer}} }};\n\
          type Two {{ {{n: Integer}}, {{m: Integer}} }};\n\
-         implementation for type Integer = {{}} canonical {{n}};\n\
-         implementation for type Two = {{ n = m, m = n, m = 1, z = 2, n = \"one\" }} canonical {{n, m}};"
+         implementation for type Integer {{}} canonical {{n}};\n\
+         implementation for type Two {{ n = m, m = n, m = 1, z = 2, n = \"one\" }} canonical {{n, m}};"
     );
     assert_eq!(
         problems(&src),
@@ -4093,7 +4093,7 @@ fn an_implementation_says_how_the_representations_correspond() {
     // A program can't implement the prelude's types.
     assert_eq!(
         problems_with_builtins(&format!(
-            "{PROGRAM}implementation for type Text = {{}} canonical {{t}};"
+            "{PROGRAM}implementation for type Text {{}} canonical {{t}};"
         )),
         [problem(
             "`Text` has no definition, so it has no implementation",

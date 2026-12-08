@@ -50,7 +50,7 @@ pub enum Item {
     /// `const name = value;` or `const name: Type = value;`: a global constant, written as a
     /// local constant is.
     Constant(Constant),
-    /// `implementation for type T = {...} canonical {...};`: how the possible representations of
+    /// `implementation for type T {...} canonical {...};`: how the possible representations of
     /// a type correspond.
     Implementation(Implementation),
 }
@@ -75,7 +75,7 @@ pub struct TypeDefinition {
     pub span: Span,
 }
 
-/// `implementation for type T = { name = value, ... } canonical {name, ...};`: how the possible
+/// `implementation for type T { name = value, ... } canonical {name, ...};`: how the possible
 /// representations of the type `T` correspond, which its declaration doesn't say. It defines
 /// components from others, in no order, and names the canonical components, those of one
 /// possible representation, whose values decide whether two values of the type are equal, and

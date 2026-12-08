@@ -397,7 +397,7 @@ fn a_point_is_selected_and_read_by_either_of_its_representations() {
         constraint r >= 0e0,
 };
 
-implementation for type Point = {
+implementation for type Point {
     x = r * cos{theta},
     y = r * sin{theta},
     r = sqrt{x * x + y * y},
@@ -427,7 +427,7 @@ program {var exit_code} [
         constraint r >= 0e0,
 };
 
-implementation for type Point = {
+implementation for type Point {
     x = r * cos{theta},
     y = r * sin{theta},
     r = sqrt{x * x + y * y},
@@ -463,7 +463,7 @@ fn a_range_works_out_its_canonical_components_backwards() {
         constraint count > 0,
 };
 
-implementation for type Range = {
+implementation for type Range {
     start = low,
     stop = high + 1,
     first = low,

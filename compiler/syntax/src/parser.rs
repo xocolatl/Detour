@@ -481,7 +481,7 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `implementation for type T = { name = value, ... } canonical {name, ...};`, where
+    /// `implementation for type T { name = value, ... } canonical {name, ...};`, where
     /// `implementation`, `for`, and `type` are keywords, as is `canonical` where it follows the
     /// definitions. A trailing comma is allowed in either list.
     fn implementation(&mut self) -> Option<Item> {
@@ -494,7 +494,6 @@ impl<'s> Parser<'s> {
             self.keyword();
         }
         let ty = self.name("a type name", Highlight::Type)?;
-        self.expect_symbol("=")?;
 
         // How components are worked out from others, which have no order.
         self.expect_symbol("{")?;
@@ -4366,9 +4365,9 @@ mod tests {
     #[test]
     fn an_implementation_defines_components_and_names_the_canonical_ones() {
         let src = "type Point {\n    {x: Approximate, y: Approximate},\n    {r: Approximate},\n};\n\
-                   implementation for type Point = {\n    r = sqrt{x * x + y * y},\n}\n\
+                   implementation for type Point {\n    r = sqrt{x * x + y * y},\n}\n\
                    canonical {x, y};\n\
-                   implementation for type Empty = {} canonical {only,};";
+                   implementation for type Empty {} canonical {only,};";
         assert_eq!(problems(src), []);
         let file = parse(src).file;
         let Some(Item::Type(point)) = file.items.first() else {
@@ -4409,11 +4408,11 @@ mod tests {
 
         // The canonical components are a set, and an implementation says which they are.
         assert_eq!(
-            problems("implementation for type T = {} canonical {a, a};"),
+            problems("implementation for type T {} canonical {a, a};"),
             [problem("`a` is named as canonical more than once", "a")]
         );
         assert_eq!(
-            problems("implementation for type T = {};"),
+            problems("implementation for type T {};"),
             [problem("expected `canonical`, found `;`", ";")]
         );
     }

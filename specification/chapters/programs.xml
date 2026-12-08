@@ -267,7 +267,7 @@ function area{width: Integer, height: Integer} -> Integer;
     <title>Type implementations</title>
 
     <grammar>
-      <production name="type-implementation"><t>implementation</t> <t>for</t> <t>type</t> <nt>type-name</nt> <t>=</t> <t>{</t> ( <nt>component-definition</nt> ( <t>,</t> <nt>component-definition</nt> )* <t>,</t>? )? <t>}</t> <t>canonical</t> <t>{</t> <nt>name</nt> ( <t>,</t> <nt>name</nt> )* <t>,</t>? <t>}</t> <t>;</t></production>
+      <production name="type-implementation"><t>implementation</t> <t>for</t> <t>type</t> <nt>type-name</nt> <t>{</t> ( <nt>component-definition</nt> ( <t>,</t> <nt>component-definition</nt> )* <t>,</t>? )? <t>}</t> <t>canonical</t> <t>{</t> <nt>name</nt> ( <t>,</t> <nt>name</nt> )* <t>,</t>? <t>}</t> <t>;</t></production>
       <production name="component-definition"><nt>name</nt> <t>=</t> <nt>expression</nt></production>
     </grammar>
 
@@ -302,7 +302,7 @@ type Point {
         constraint r >= 0e0,
 };
 
-implementation for type Point = {
+implementation for type Point {
     x = r * cos{theta},
     y = r * sin{theta},
     r = sqrt{x * x + y * y},
@@ -334,7 +334,7 @@ type Range {
         constraint count > 0,
 };
 
-implementation for type Range = {
+implementation for type Range {
     start = low,
     stop = high + 1,
     first = low,
