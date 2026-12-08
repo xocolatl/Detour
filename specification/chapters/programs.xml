@@ -46,13 +46,19 @@
     <title>Type declarations</title>
 
     <grammar>
-      <production name="type-declaration"><t>type</t> <nt>name</nt> ( <t>is</t> <nt>supertypes</nt> )? <t>;</t></production>
+      <production name="type-declaration"><t>type</t> <nt>name</nt> ( <t>is</t> <nt>supertypes</nt> | <nt>type-definition</nt> )? <t>;</t></production>
       <production name="supertypes"><nt>type-name</nt> | <t>{</t> <nt>type-name</nt> ( <t>,</t> <nt>type-name</nt> )* <t>,</t>? <t>}</t></production>
       <production name="type-name"><nt>name</nt></production>
+      <production name="type-definition"><t>{</t> <nt>possible-representation</nt> <t>,</t>? <t>}</t></production>
+      <production name="possible-representation"><t>{</t> <nt>name</nt> <t>:</t> <nt>type</nt> ( <t>,</t> <nt>name</nt> <t>:</t> <nt>type</nt> )* <t>,</t>? <t>}</t> ( <t>constraint</t> <nt>expression</nt> )?</production>
     </grammar>
 
     <p>A type declaration declares a type of that name. No two types can have the same name. A
     type name, wherever it is used, must name a declared type.</p>
+
+    <p>A type declared with a definition has the values its definition gives it (see <ref
+    to="defined-types"/>), and a program can declare one. A type declared without one is built
+    in, which only the prelude can declare.</p>
 
     <p>After <code>is</code>, a type declaration names the types it is an <term>immediate
     subtype</term> of: one, or several in braces, in no particular order, none of them more than
@@ -64,16 +70,16 @@
     to="subtypes"/>).</p>
 
     <note>
-      <p>Type definitions aren't specified yet, so a type declaration has none, and only the
-      prelude can declare types for now, with supertypes or without.</p>
+      <p>Definitions of subtypes aren't specified yet, so a subtype has none, and only the
+      prelude can declare one for now.</p>
     </note>
 
     <example kind="declarations" valid="no">
 type Name is Text;
     </example>
 
-    <p>A program can't declare <code>Name</code>, a subtype of Text, until types can have
-    definitions.</p>
+    <p>A program can't declare <code>Name</code>, a subtype of Text without a definition,
+    which would be built in.</p>
   </section>
 
   <section id="aliases">

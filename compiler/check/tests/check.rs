@@ -3918,17 +3918,107 @@ fn a_tuples_attribute_is_read_with_a_point() {
     assert_eq!(
         found(checked, &src),
         [
-            problem("`.a` takes a tuple, but this is `Integer`", "n"),
+            problem(
+                "`.a` takes a tuple, or a value of a type with components, but this is `Integer`",
+                "n"
+            ),
             problem(
                 "there is no `b` in `Tuple {at: Tuple {x: Integer, y: Integer}, name: Text}`",
                 "b"
             ),
             problem(
-                "`.who` takes a tuple, but this is \
+                "`.who` takes a tuple, or a value of a type with components, but this is \
                  `Relation {who: Tuple {at: Tuple {x: Integer, y: Integer}, name: Text}}`",
                 "pets"
             ),
             problem("there is no `a` in `Tuple {}`", "a"),
+        ]
+    );
+}
+
+/// A type with a definition, as the tests below declare it.
+const LENGTH: &str =
+    "type Length {\n    {value: Approximate}\n        constraint value >= 0e0,\n};\n";
+
+#[test]
+fn a_type_with_a_definition_has_a_selector_and_components() {
+    // The selector is a function named after the type, whose parameters are the components,
+    // `.` reads a component, `=` and `<>` are the language's own, and a program can give the
+    // type other operators with functions of its own.
+    let src = format!(
+        "{PROGRAM}{LENGTH}\
+         function greater_or_equal{{left: Length, right: Length}} -> Boolean [\n\
+             left.value >= right.value\n\
+         ];\n\
+         procedure p{{}} [\n\
+             const a = Length{{3e0}};\n\
+             const b = Length{{value: 4e0}};\n\
+             var longer := b >= a;\n\
+             var same := a = b;\n\
+             var size := a.value;\n\
+             const lengths = Relation{{ {{l: a}}, {{l: b}} }};\n\
+         ];"
+    );
+    assert_eq!(problems(&src), []);
+    let checked = check(&src);
+    for (local, ty) in [
+        ("a =", "Length"),
+        ("b =", "Length"),
+        ("longer :=", "Boolean"),
+        ("same :=", "Boolean"),
+        ("size :=", "Approximate"),
+        ("lengths =", "Relation {l: Length}"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+}
+
+#[test]
+fn types_with_definitions_are_checked() {
+    // A constraint is a Boolean over its representation's components; a type isn't recursive;
+    // `=` is the language's own; `.` names a component the type has; a selector takes its
+    // components' types; and values of different types aren't compared.
+    let src = format!(
+        "{PROGRAM}{LENGTH}\
+         type Odd {{ {{n: Integer}} constraint n mod 2 }};\n\
+         type Big {{ {{n: Integer}} constraint size > 0 }};\n\
+         type Node {{ {{next: Relation {{n: Node}}}} }};\n\
+         function equal{{left: Length, right: Length}} -> Boolean [ true ];\n\
+         procedure p{{}} [\n\
+             const a = Length{{3e0}};\n\
+             const c = a.size;\n\
+             const d = Length{{3}};\n\
+             var e := a = 3e0;\n\
+         ];"
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "a constraint is a condition, so it must be a Boolean, but this is `Integer`",
+                "n mod 2"
+            ),
+            problem("there is no `size` here", "size"),
+            problem(
+                "`Node` can't have a component of its own type, directly or through other \
+                 types' components, since types aren't recursive",
+                "Node"
+            ),
+            problem(
+                "`=` and `<>` compare the values of every type, so a program can't declare \
+                 `equal`",
+                "equal"
+            ),
+            problem("there is no `size` in `Length`", "size"),
+            problem(
+                "`value` takes `Approximate`, but this argument is `Integer`",
+                "3"
+            ),
+            problem("`=` doesn't take `Length` and `Approximate`", "a = 3e0"),
         ]
     );
 }

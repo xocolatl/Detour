@@ -35,9 +35,9 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 use crate::ast::{
     Alias, Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed,
     Constant, Expression, File, Generator, IfStatement, Item, Jump, Local, Loop, Mode, Name,
-    Operator, OperatorKind, Parameter, Program, ProgramParameter, Renaming, Restrictor, Span,
-    Statement, Test, Transaction, TupleAttribute, TupleLiteral, TypeDeclaration, TypeExpression,
-    UnaryOperator,
+    Operator, OperatorKind, Parameter, Program, ProgramParameter, Renaming, Representation,
+    Restrictor, Span, Statement, Test, Transaction, TupleAttribute, TupleLiteral, TypeDeclaration,
+    TypeDefinition, TypeExpression, UnaryOperator,
 };
 
 /// What a block holds: a statement, or the value it ends with.
@@ -95,7 +95,8 @@ const DISJUNCTIONS: &[BinaryOperator] = &[BinaryOperator::Or, BinaryOperator::Xo
 
 /// Whether a heading can have `...` among its attributes, for any others: only a relation type's
 /// own heading can, which the checker allows only in the prelude's functions' parameters, and not
-/// an attribute's relation type, a relation literal's heading, a procedure type, or a tuple type.
+/// an attribute's relation type, a relation literal's heading, a procedure type, a tuple type, or
+/// a type's possible representation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Others {
     Allowed,
@@ -103,6 +104,7 @@ enum Others {
     Literal,
     Procedure,
     Tuple,
+    Representation,
 }
 
 /// Whether an attribute that a relational operator names can be given a new name with `as`.
@@ -401,21 +403,83 @@ impl<'s> Parser<'s> {
             }
         }
 
-        // A type with a definition, such as `type Square is Rectangle { ... }`, is valid Detour
+        // A definition of a subtype, such as `type Square is Rectangle { ... }`, is valid Detour
         // that isn't handled yet.
-        if self.at_symbol("{") {
-            let span = self.here();
-            self.unsupported(span, "type definitions");
-            return None;
-        }
-
+        let definition = if self.at_symbol("{") {
+            if !supertypes.is_empty() {
+                let span = self.here();
+                self.unsupported(span, "definitions of subtypes");
+                return None;
+            }
+            Some(self.type_definition()?)
+        } else {
+            None
+        };
         let end = self.expect_symbol(";")?.end;
 
         Some(Item::Type(TypeDeclaration {
             name,
             supertypes,
+            definition,
             span: start..end,
         }))
+    }
+
+    /// `{ {name: Type, ...} constraint condition, ... }`: a type's possible representations, each
+    /// followed by its constraint, if it has one, the condition its components must meet, where
+    /// `constraint` is a keyword. A trailing comma is allowed. A type with several possible
+    /// representations is valid Detour that isn't handled yet.
+    fn type_definition(&mut self) -> Option<TypeDefinition> {
+        let start = self.expect_symbol("{")?.start;
+        let mut representations: Vec<Representation> = Vec::new();
+        loop {
+            if !self.at_symbol("{") {
+                if representations.is_empty() {
+                    self.expected("a possible representation");
+                    return None;
+                }
+                break;
+            }
+            if !representations.is_empty() {
+                let span = self.here();
+                self.unsupported(span, "types with several possible representations");
+                return None;
+            }
+            let first = self.here().start;
+            let (components, _, mut end) = self.attribute_types(Others::Representation)?;
+            let constraint = if self.word_at(0) == Some("constraint") {
+                self.keyword();
+                let condition = self.expression()?;
+                end = condition.span().end;
+                if self.word_at(0) == Some("constraint") {
+                    let span = self.here();
+                    self.error(
+                        span,
+                        "a possible representation has one constraint, whose conditions are \
+                         joined with `and`"
+                            .to_owned(),
+                    );
+                    return None;
+                }
+                Some(condition)
+            } else {
+                None
+            };
+            representations.push(Representation {
+                components,
+                constraint,
+                span: first..end,
+            });
+            if !self.eat_symbol(",") {
+                break;
+            }
+        }
+        let end = self.expect_symbol("}")?.end;
+
+        Some(TypeDefinition {
+            representations,
+            span: start..end,
+        })
     }
 
     /// `function name{heading} -> Type [ ... ];` or `procedure name{heading} [ ... ];`. Like
@@ -684,6 +748,12 @@ impl<'s> Parser<'s> {
                         at,
                         "a tuple type names every attribute, so it can't have `...`".to_owned(),
                     ),
+                    (Others::Representation, _) => self.error(
+                        at,
+                        "a possible representation names every component, so it can't have \
+                         `...`"
+                            .to_owned(),
+                    ),
                 }
                 if !self.eat_symbol(",") {
                     break;
@@ -749,6 +819,9 @@ impl<'s> Parser<'s> {
                 Some("a procedure type names every parameter, so it can't have `_`")
             }
             Others::Tuple => Some("a tuple type names every attribute, so it can't have `_`"),
+            Others::Representation => {
+                Some("a possible representation names every component, so it can't have `_`")
+            }
         };
         if let Some(message) = message {
             self.error(span.clone(), message.to_owned());
@@ -3459,8 +3532,15 @@ mod tests {
     #[test]
     fn valid_detour_not_handled_yet_is_reported_as_such() {
         assert_eq!(
-            problems("type Square is Rectangle { {side: Approximate := width}, }"),
-            [problem("type definitions aren't supported yet", "{")]
+            problems("type Square is Rectangle { {side: Approximate := width}, };"),
+            [problem("definitions of subtypes aren't supported yet", "{")]
+        );
+        assert_eq!(
+            problems("type Point { {x: Approximate} constraint x > 0e0, {r: Approximate} };"),
+            [problem(
+                "types with several possible representations aren't supported yet",
+                "{"
+            )]
         );
         assert_eq!(
             problems("procedure p{} [ call q{3.0}; ];"),
@@ -4138,6 +4218,76 @@ mod tests {
             parse("type alias;").file.items.as_slice(),
             [Item::Type(declaration)] if declaration.name.text == "alias"
         ));
+    }
+
+    #[test]
+    fn types_are_defined_by_possible_representations_and_their_constraints() {
+        let src = "type Length {\n    {value: Approximate} constraint value >= 0e0,\n};\n\
+                   type Point { {x: Approximate, y: Approximate} };\n\
+                   type Range {{low: Integer, high: Integer} constraint low <= high and high < 9};";
+        assert_eq!(problems(src), []);
+        let definitions: Vec<(String, Vec<String>, bool)> = parse(src)
+            .file
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Type(ty) => {
+                    let representations = &ty.definition.as_ref().unwrap().representations;
+                    assert_eq!(representations.len(), 1, "{}", ty.name.text);
+                    (
+                        ty.name.text.clone(),
+                        representations[0]
+                            .components
+                            .iter()
+                            .map(|component| component.name.text.clone())
+                            .collect(),
+                        representations[0].constraint.is_some(),
+                    )
+                }
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            definitions,
+            [
+                ("Length".to_owned(), vec!["value".to_owned()], true),
+                (
+                    "Point".to_owned(),
+                    vec!["x".to_owned(), "y".to_owned()],
+                    false
+                ),
+                (
+                    "Range".to_owned(),
+                    vec!["low".to_owned(), "high".to_owned()],
+                    true
+                ),
+            ]
+        );
+
+        // A definition starts with a possible representation, which names every component, and
+        // has one constraint after it, at most.
+        assert_eq!(
+            problems("type T { constraint true };"),
+            [problem(
+                "expected a possible representation, found `constraint`",
+                "constraint"
+            )]
+        );
+        assert_eq!(
+            problems("type T { {n: Integer, ...} };"),
+            [problem(
+                "a possible representation names every component, so it can't have `...`",
+                "..."
+            )]
+        );
+        assert_eq!(
+            problems("type T { {n: Integer} constraint n > 0 constraint n < 9 };"),
+            [problem(
+                "a possible representation has one constraint, whose conditions are joined with \
+                 `and`",
+                "constraint"
+            )]
+        );
     }
 
     #[test]

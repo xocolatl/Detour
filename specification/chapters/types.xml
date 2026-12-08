@@ -21,8 +21,8 @@
   is wanted.</p>
 
   <p>Two values are equal when they are the same value, and only then: no operator can tell
-  equal values apart. The comparison <code>=</code> takes two values of the same built-in type,
-  and is <code>true</code> exactly when they are equal (see <ref to="boolean-operations"/>).</p>
+  equal values apart. The comparison <code>=</code> takes two values of the same type, and is
+  <code>true</code> exactly when they are equal (see <ref to="boolean-operations"/>).</p>
 
   <section id="subtypes">
     <title>Subtypes</title>
@@ -113,6 +113,64 @@
     <code>0</code> to <code>10FFFF</code> except the surrogates, from <code>D800</code> to
     <code>DFFF</code>. Two Texts are equal when they have the same characters in the same order.
     Texts aren't normalized, so two Texts that look alike can be different values.</p>
+  </section>
+
+  <section id="defined-types">
+    <title>Types with definitions</title>
+
+    <p>A type declared with a definition (see <ref to="type-declarations"/>) is a type of its
+    own, whose definition gives it a <term>possible representation</term>: a heading of
+    <term>components</term>, each with its name and its type, so that a value of the type is
+    selected by a value of each component. It is how a program sees the type's values, not
+    how they are held, which is the implementation's choice. The representation can have a
+    <term>constraint</term>, written after it: a condition on its components, a Boolean, as a
+    function's body is, with the components in scope as its parameters are, and several
+    conditions joined with <code>and</code>. It can't read a global variable, since no
+    transaction is around it.</p>
+
+    <p>The definition declares the type's <term>selector</term>, a function named after the
+    type, whose parameters are the components, of their types, and whose result is the value
+    they select, as in <code>Length{value: 3e0}</code>, or <code>Length{3e0}</code>, since a
+    call's only argument goes to a heading's only parameter (see <ref to="calls"/>). The
+    selector checks the representation's constraint, and where it doesn't hold, the components
+    select no value of the type, which is a runtime error (see <ref to="errors"/>). <code>.</code> reads a value's component, as it reads a tuple's
+    attribute: <code>l.value</code> (see <ref to="tuple-attributes"/>).</p>
+
+    <p>Two values of a type with a definition are equal when their components are, and a value
+    is never equal to a value of another type, whatever their components. <code>=</code> and
+    <code>&lt;></code> are the only operators such a type has, unless the program declares more
+    overloads of the functions the operators call, for the type (see
+    <ref to="operator-functions"/>), but for <code>equal</code> and <code>not_equal</code>,
+    which no program can declare, since <code>=</code> and <code>&lt;></code> compare the values
+    of every type. A type can't have a component of its own type, directly or through other
+    types' components.</p>
+
+    <example kind="program" exit="3">
+type Length {
+    {value: Approximate}
+        constraint value >= 0e0,
+};
+
+function greater_or_equal{left: Length, right: Length} -> Boolean [
+    left.value >= right.value
+];
+
+program {var exit_code} [
+    const a = Length{3e0};
+    const b = Length{value: 4e0};
+    if b >= a and a = Length{3e0} and a &lt;> b then [ exit_code := 1; ];
+    if count{Relation{ {l: a}, {l: b}, {l: Length{3e0}} }} = 2 then [
+        exit_code := exit_code + 2;
+    ];
+];
+    </example>
+
+    <p><code>Length{-1e0}</code> would be a runtime error, since a negative value doesn't meet
+    the constraint. The relation has two tuples, since two of the Lengths in it are one.</p>
+
+    <note>
+      <p>A type with several possible representations isn't specified yet.</p>
+    </note>
   </section>
 
   <section id="procedure-types">

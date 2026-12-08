@@ -113,6 +113,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     function_bodies(f, &v, &mut found)?;
     relation_literals(f, &v, &mut found)?;
     extractions(f, &v, &mut found)?;
+    definitions(f, &v, &mut found)?;
     memberships(f, &v, &mut found)?;
     relational_chain(f, &v, &mut found)?;
     combinations(f, &v, &mut found)?;
@@ -285,7 +286,9 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
 
         const bodiless: Relation {
             declaration: Integer, name: Text, file: Text, start: Integer, end: Integer,
-        } = operators not matching (f.bodies rename {routine as declaration});
+        } = operators
+            not matching (f.bodies rename {routine as declaration})
+            not matching (f.selectors project {routine as declaration});
     */
     let operators = in_checked(
         &f.operators
@@ -293,7 +296,13 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             .rename("routine", "declaration")?,
         f,
     )?;
-    let bodiless = operators.and_not(&f.bodies.rename("routine", "declaration")?)?;
+    let bodiless = operators
+        .and_not(&f.bodies.rename("routine", "declaration")?)?
+        .and_not(
+            &f.selectors
+                .project(&["routine"])?
+                .rename("routine", "declaration")?,
+        )?;
     report(found, &bodiless, |row| {
         format!(
             "`{}` has no body; only the prelude declares built-in operators",
@@ -301,13 +310,16 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         )
     });
 
-    // Type definitions can't be written yet, so every type a program declares is built in.
+    // A type a program declares without a definition would be built in.
     /*
         const declared_types: Relation {
             type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
-        } = f.types join f.declarations where file = f.checked;
+        } = f.types
+            not matching f.selectors
+            join f.declarations
+            where file = f.checked;
     */
-    let declared_types = in_checked(&f.types, f)?;
+    let declared_types = in_checked(&f.types.and_not(&f.selectors.project(&["type"])?)?, f)?;
     report(found, &declared_types, |row| {
         format!(
             "`{}` has no definition; only the prelude declares built-in types",
@@ -2251,48 +2263,50 @@ fn relation_literals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> R
     Ok(())
 }
 
-/// An extraction takes a tuple, and the attribute it names must be the tuple's.
+/// An extraction takes a tuple, and names one of its attributes, or a value of a type with a
+/// definition, and names one of its components.
 fn extractions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     /*
         const typed: Relation {
             expression: Integer, operand: Integer, attribute: Text, type: Text,
         } = f.extractions join (v.expression_types rename {expression as operand});
 
+        const extractable: Relation {type: Text} =
+            tuple_types{typed project {type}} union (f.selectors project {type});
+
         const untupled: Relation {
             expression: Integer, operand: Integer, attribute: Text, type: Text, start: Integer,
             end: Integer,
         } = typed
-            not matching tuple_types{typed project {type}}
+            not matching extractable
             join (f.expression_spans rename {expression as operand});
 
         const missing: Relation {
             expression: Integer, operand: Integer, attribute: Text, type: Text, start: Integer,
             end: Integer,
         } = typed
-            matching tuple_types{typed project {type}}
-            not matching (headings_of_tuple_types{typed project {type}} project {type, attribute})
+            matching extractable
+            not matching (parts{f, types: typed project {type}} project {type, attribute})
             join f.extraction_spans;
     */
     let typed = f
         .extractions
         .and(&v.expression_types.rename("expression", "operand")?)?;
-    let tuples = tuple_types(&typed.project(&["type"])?)?;
+    let extractable =
+        tuple_types(&typed.project(&["type"])?)?.or(&f.selectors.project(&["type"])?)?;
     let untupled = typed
-        .and_not(&tuples)?
+        .and_not(&extractable)?
         .and(&f.expression_spans.rename("expression", "operand")?)?;
     report(found, &untupled, |row| {
         format!(
-            "`.{}` takes a tuple, but this is `{}`",
+            "`.{}` takes a tuple, or a value of a type with components, but this is `{}`",
             row.text("attribute"),
             row.text("type")
         )
     });
     let missing = typed
-        .and(&tuples)?
-        .and_not(
-            &headings_of_tuple_types(&typed.project(&["type"])?)?
-                .project(&["type", "attribute"])?,
-        )?
+        .and(&extractable)?
+        .and_not(&parts(f, &typed.project(&["type"])?)?.project(&["type", "attribute"])?)?
         .and(&f.extraction_spans)?;
     report(found, &missing, |row| {
         format!(
@@ -2301,6 +2315,88 @@ fn extractions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
             row.text("type")
         )
     });
+    Ok(())
+}
+
+/// Types with definitions. A constraint is a condition, so a Boolean. A type can't have a
+/// component of its own type, directly or through the components of other types, since types
+/// aren't recursive. `=` and `<>` are the language's own for every type a program declares, so a
+/// program can't declare the functions the prelude's types have them call.
+fn definitions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const unconditional: Relation {
+            routine: Integer, defined: Text, expression: Integer, type: Text, start: Integer,
+            end: Integer,
+        } = f.constraints
+            project {routine, type as defined}
+            join f.returned
+            join v.expression_types
+            where type <> "Boolean"
+            join f.expression_spans;
+    */
+    let unconditional = f
+        .constraints
+        .project(&["routine", "type"])?
+        .rename("type", "defined")?
+        .and(&f.returned)?
+        .and(&v.expression_types)?
+        .and_not(&constant("type", "Boolean"))?
+        .and(&f.expression_spans)?;
+    report(found, &unconditional, |row| {
+        format!(
+            "a constraint is a condition, so it must be a Boolean, but this is `{}`",
+            row.text("type")
+        )
+    });
+
+    /*
+        const recursive: Relation {
+            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+        } = f.component_uses
+            tclose
+            where type = uses
+            project {type}
+            join f.types
+            join f.declarations
+            where file = f.checked;
+    */
+    let recursive = f
+        .component_uses
+        .tclose()?
+        .and_relconst(&Relconst::equal("type", "uses"))?
+        .project(&["type"])?
+        .and(&f.types)?;
+    report(found, &in_checked(&recursive, f)?, |row| {
+        format!(
+            "`{}` can't have a component of its own type, directly or through other types' \
+             components, since types aren't recursive",
+            row.text("type")
+        )
+    });
+
+    /*
+        const redefined: Relation {
+            declaration: Integer, name: Text, file: Text, start: Integer, end: Integer,
+        } = f.operators
+            where name = "equal" or name = "not_equal"
+            project {routine as declaration, name}
+            join f.declarations
+            where file = f.checked and file <> "prelude";
+    */
+    if f.checked != PRELUDE {
+        let redefined = f
+            .operators
+            .and(&constant("name", "equal").or(&constant("name", "not_equal"))?)?
+            .project(&["routine", "name"])?
+            .rename("routine", "declaration")?;
+        report(found, &in_checked(&redefined, f)?, |row| {
+            format!(
+                "`=` and `<>` compare the values of every type, so a program can't declare `{}`",
+                row.text("name")
+            )
+        });
+    }
+
     Ok(())
 }
 
@@ -2445,20 +2541,39 @@ fn membership_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
 }
 
 /// `{expression, type}`: the type of each extraction whose operand is a tuple with the
-/// attribute it names, which is that attribute's type.
+/// attribute it names, or a value of a type with the component it names, which is that
+/// attribute's or that component's type.
 fn extraction_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
     /*
         const extraction_types: Relation {expression: Integer, type: Text} =
             f.extractions
             join (types rename {expression as operand})
-            join headings_of_tuple_types{types project {type}}
+            join parts{f, types: types project {type}}
             project {expression, attribute_type as type};
     */
     f.extractions
         .and(&types.rename("expression", "operand")?)?
-        .and(&headings_of_tuple_types(&types.project(&["type"])?)?)?
+        .and(&parts(f, &types.project(&["type"])?)?)?
         .project(&["expression", "attribute_type"])?
         .rename("attribute_type", "type")
+}
+
+/// `{type, attribute, attribute_type}`: the attributes of each tuple type among the `type`s of
+/// `types`, as [`headings_of_tuple_types`] has them, and the components of each type with a
+/// definition, which `.` reads as it reads a tuple's attributes.
+fn parts(f: &Facts, types: &Relation) -> Result<Relation, Error> {
+    /*
+        const parts: Relation {type: Text, attribute: Text, attribute_type: Text} = union{
+            headings_of_tuple_types{types},
+            f.components
+                matching types
+                rename {component as attribute, component_type as attribute_type},
+        };
+    */
+    headings_of_tuple_types(types)?.or(&f.components.and(types)?.rename_all(&[
+        ("component", "attribute"),
+        ("component_type", "attribute_type"),
+    ])?)
 }
 
 /// The operations of the relational chain take relations, and the attributes they name must be
@@ -4814,7 +4929,7 @@ fn equality_comparisons(f: &Facts, types: &Relation) -> Result<Relation, Error> 
         .operands
         .and(&comparisons)?
         .and(&types.rename("expression", "operand")?)?
-        .and(&equality_types(&types.project(&["type"])?)?)?
+        .and(&equality_types(f, &types.project(&["type"])?)?)?
         .project(&["expression", "role", "type", "values"])?;
     let left = typed
         .and(&constant("role", "left"))?
@@ -5780,10 +5895,12 @@ fn types_where(types: &Relation, form: fn(&TypeExpression) -> bool) -> Result<Re
     Relation::new(vec![Attribute::new("type", Type::Text)], rows)
 }
 
-/// `{type, values}`: those of the `type`s of `types` whose values are compared only for equality,
-/// the procedure types and the tuple types, with what messages call their values:
-/// `"procedure values"` or `"tuples"`.
-fn equality_types(types: &Relation) -> Result<Relation, Error> {
+/// `{type, values}`: those of the `type`s of `types` whose `=` and `<>` are the language's own,
+/// the procedure types, the tuple types, and the types with definitions, with what messages call
+/// their values: `"procedure values"`, `"tuples"`, or `"values"`. A type with a definition can
+/// have other operators too, by functions of the program's own.
+fn equality_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
+    let defined = types.and(&f.selectors.project(&["type"])?)?;
     let mut rows: Vec<Vec<Value>> = Vec::new();
     for tuple in types.tuples() {
         let row = Row {
@@ -5804,7 +5921,8 @@ fn equality_types(types: &Relation) -> Result<Relation, Error> {
             Attribute::new("values", Type::Text),
         ],
         rows,
-    )
+    )?
+    .or(&defined.and(&constant("values", "values"))?)
 }
 
 /// `{type, parameter, parameter_type}`: the parameters of each of the procedure types among the

@@ -30,8 +30,8 @@ use crate::integer::Form as IntegerForm;
 use crate::relation::fits;
 use crate::{Attribute, Error, Integer, Relation};
 
-/// The types the algebra knows: the built-in scalar types, the tuple types, and the relation
-/// types.
+/// The types the algebra knows: the built-in scalar types, the types with definitions, the tuple
+/// types, and the relation types.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Type {
     Boolean,
@@ -47,6 +47,9 @@ pub enum Type {
     Relation(Heading),
     /// The tuples with this heading.
     Tuple(Heading),
+    /// The values of the type with a definition of this name, whose values and constraints are
+    /// the checker's and the selectors' concern.
+    Defined(Arc<str>),
 }
 
 impl Type {
@@ -58,12 +61,15 @@ impl Type {
     /// the NaNs, and negative zero. There are as many tuples of a tuple type as combinations of
     /// its attributes' values, and a relation of a relation type is any set of its tuples.
     /// Integer and Text have infinitely many, and so do ephemeral values, whose numbers aren't
-    /// bounded.
+    /// bounded. A type with a definition is taken to have infinitely many, since which of its
+    /// components' values its constraints allow isn't the engine's to know.
     pub fn count(&self) -> Option<u128> {
         match self {
             Type::Boolean => Some(2),
             Type::Approximate => Some((1 << 64) - (1 << 53) - 1),
-            Type::Integer | Type::Text | Type::Ephemeral | Type::Procedure => None,
+            Type::Integer | Type::Text | Type::Ephemeral | Type::Procedure | Type::Defined(_) => {
+                None
+            }
             Type::Tuple(heading) => combinations(heading),
             Type::Relation(heading) => {
                 let tuples = combinations(heading)?;
@@ -117,11 +123,14 @@ impl Type {
                     })
                     .collect()
             }
-            // Integer, Text, ephemeral values, and procedure values have infinitely many
-            // values, and Approximate more than the limit.
-            Type::Integer | Type::Text | Type::Ephemeral | Type::Procedure | Type::Approximate => {
-                unreachable!("a type with more values than the limit")
-            }
+            // Integer, Text, ephemeral values, procedure values, and the values of types with
+            // definitions have infinitely many values, and Approximate more than the limit.
+            Type::Integer
+            | Type::Text
+            | Type::Ephemeral
+            | Type::Procedure
+            | Type::Approximate
+            | Type::Defined(_) => unreachable!("a type with more values than the limit"),
         })
     }
 }
@@ -169,6 +178,7 @@ impl fmt::Display for Type {
             Type::Procedure => f.write_str("Procedure"),
             Type::Tuple(heading) => write!(f, "Tuple {heading}"),
             Type::Relation(heading) => write!(f, "Relation {heading}"),
+            Type::Defined(name) => f.write_str(name),
         }
     }
 }
@@ -232,6 +242,7 @@ pub enum Value {
     Ephemeral(Ephemeral),
     Procedure(Procedure),
     Tuple(TupleValue),
+    Defined(DefinedValue),
 }
 
 /// Something the runtime has open while the program runs, such as a stream, by the number the
@@ -378,6 +389,74 @@ impl From<TupleValue> for Value {
     }
 }
 
+/// A value of a type with a definition: the type's name, and the values of the components of
+/// the possible representation it was selected by, in the order of their names. It carries its
+/// type, so it is never equal to a value of another type with the same components. Which values
+/// the type has, its constraints say, which the selectors check before they make one.
+///
+/// It is held behind one shared pointer, as a tuple value is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DefinedValue(Arc<Defined>);
+
+/// What a value of a type with a definition is made of.
+#[derive(Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Defined {
+    ty: Arc<str>,
+    components: Attributed,
+}
+
+impl DefinedValue {
+    /// The value of the type called `ty` whose components are `components`, by name, each
+    /// with its value.
+    pub fn new(ty: &str, components: Vec<(&str, Value)>) -> Result<DefinedValue, Error> {
+        let mut components = components;
+        components.sort_by(|a, b| a.0.cmp(b.0));
+        let heading = Heading::new(
+            components
+                .iter()
+                .map(|(name, value)| Attribute::new(name, value.ty()))
+                .collect(),
+        )?;
+        let values = components.into_iter().map(|(_, value)| value).collect();
+        Ok(DefinedValue(Arc::new(Defined {
+            ty: Arc::from(ty),
+            components: Attributed { heading, values },
+        })))
+    }
+
+    /// The name of the value's type.
+    pub fn ty(&self) -> &str {
+        &self.0.ty
+    }
+
+    /// The values of the value's components, in the order of their names.
+    pub fn values(&self) -> &[Value] {
+        &self.0.components.values
+    }
+}
+
+/// Written as Detour selects one: `Length{value: 3e0}`.
+impl fmt::Display for DefinedValue {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.ty())?;
+        f.write_str("{")?;
+        let attributes = self.0.components.heading.attributes();
+        for (i, (attribute, value)) in attributes.iter().zip(self.values()).enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{}: {value}", attribute.name)?;
+        }
+        f.write_str("}")
+    }
+}
+
+impl From<DefinedValue> for Value {
+    fn from(defined: DefinedValue) -> Value {
+        Value::Defined(defined)
+    }
+}
+
 /// An Integer too large for an `i64`, as a value holds one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BigInteger(Arc<BigInt>);
@@ -397,6 +476,7 @@ impl Value {
                 relation.relation().layout() == heading.attributes()
             }
             (Value::Tuple(tuple), Type::Tuple(heading)) => tuple.heading() == heading,
+            (Value::Defined(defined), Type::Defined(name)) => defined.ty() == &**name,
             _ => false,
         }
     }
@@ -411,6 +491,7 @@ impl Value {
             Value::Ephemeral(_) => Type::Ephemeral,
             Value::Procedure(_) => Type::Procedure,
             Value::Tuple(tuple) => Type::Tuple(tuple.heading().clone()),
+            Value::Defined(defined) => Type::Defined(Arc::from(defined.ty())),
         }
     }
 
@@ -436,6 +517,7 @@ impl Value {
             Value::Ephemeral(_) => 5,
             Value::Procedure(_) => 6,
             Value::Tuple(_) => 7,
+            Value::Defined(_) => 8,
         }
     }
 
@@ -466,6 +548,7 @@ impl Ord for Value {
             (Value::Ephemeral(left), Value::Ephemeral(right)) => left.cmp(right),
             (Value::Procedure(left), Value::Procedure(right)) => left.cmp(right),
             (Value::Tuple(left), Value::Tuple(right)) => left.cmp(right),
+            (Value::Defined(left), Value::Defined(right)) => left.cmp(right),
             _ => self.compare_forms(other),
         }
     }
@@ -687,6 +770,7 @@ impl fmt::Display for Value {
             Value::Ephemeral(ephemeral) => write!(f, "{ephemeral}"),
             Value::Procedure(procedure) => write!(f, "{procedure}"),
             Value::Tuple(tuple) => write!(f, "{tuple}"),
+            Value::Defined(defined) => write!(f, "{defined}"),
         }
     }
 }

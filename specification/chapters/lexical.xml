@@ -133,7 +133,7 @@ call write_line{stream: output, line: "hi"};  -- It can follow code.
     it, and only there; anywhere else it is an ordinary name. In the grammar, keywords appear
     as terminals. The keywords so far are <code>alias</code>, <code>and</code>, <code>as</code>,
     <code>break</code>,
-    <code>call</code>, <code>commit</code>, <code>compose</code>, <code>const</code>,
+    <code>call</code>, <code>commit</code>, <code>compose</code>, <code>const</code>, <code>constraint</code>,
     <code>continue</code>,
     <code>d_union</code>, <code>div</code>, <code>else</code>, <code>extend</code>, <code>function</code>,
     <code>group</code>, <code>heading</code>, <code>i_minus</code>, <code>if</code>,

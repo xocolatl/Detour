@@ -105,9 +105,8 @@ x + 1 &lt; y and not done    -- as ((x + 1) &lt; y) and (not done)
     A program can declare more overloads of them, to give an operator a meaning for its own
     types, but not for any other: an overload a program declares of a function that an
     operator calls, with the operator's operands as its parameters, must take a type the
-    program declares, and it is an error if it doesn't. Programs can't declare types yet (see
-    <ref to="type-declarations"/>), so for now no program can. Every overload must also obey
-    its operator's laws (see <ref to="operator-laws"/>).</p>
+    program declares, and it is an error if it doesn't (see <ref to="defined-types"/>). Every
+    overload must also obey its operator's laws (see <ref to="operator-laws"/>).</p>
   </section>
 
   <section id="operator-laws">
@@ -355,7 +354,7 @@ program {output} [
   </section>
 
   <section id="tuple-attributes">
-    <title>Tuple attributes</title>
+    <title>Attributes and components</title>
 
     <p><var>t</var><code>.</code><var>a</var> is the value of the attribute <var>a</var> of the
     tuple <var>t</var>, which must have one, and its type is that attribute's type. It is the
@@ -371,6 +370,10 @@ t.name                  -- "Rex"
 t.at.y - t.at.x         -- 1
 {a: 5}.a                -- 5
     </example>
+
+    <p><var>v</var><code>.</code><var>c</var> is likewise the component <var>c</var> of
+    <var>v</var>, a value of a type with a definition, which must have one, and its type is that
+    component's type (see <ref to="defined-types"/>).</p>
   </section>
 
   <section id="relation-literals">

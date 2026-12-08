@@ -52,12 +52,35 @@ pub enum Item {
     Constant(Constant),
 }
 
-/// `type Name;`, `type Name is Supertype;`, or `type Name is {Supertype, ...};`: a type with no
-/// definition, which is built in, and the types it is an immediate subtype of, if any.
+/// `type Name;`, `type Name is Supertype;`, `type Name is {Supertype, ...};`, or
+/// `type Name {...};`: a type, with its definition, or with none, which makes it built in, and
+/// the types it is an immediate subtype of, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeDeclaration {
     pub name: Name,
     pub supertypes: Vec<Name>,
+    /// The type's definition, which only a type without supertypes has, for now.
+    pub definition: Option<TypeDefinition>,
+    pub span: Span,
+}
+
+/// `{ {name: Type, ...} constraint condition, ... }`: the definition of a type, by its possible
+/// representations, which have no order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeDefinition {
+    pub representations: Vec<Representation>,
+    pub span: Span,
+}
+
+/// `{name: Type, ...} constraint condition`, a type's possible representation, whose components
+/// are the values a value of the type can be selected by, and its constraint, if it has one: the
+/// condition they must meet. Its selector is a function named after the type, whose parameters
+/// are the components, and which checks its constraint, and no other: a type's representations
+/// are written by its designer to agree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Representation {
+    pub components: Vec<AttributeType>,
+    pub constraint: Option<Expression>,
     pub span: Span,
 }
 

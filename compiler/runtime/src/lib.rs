@@ -25,7 +25,8 @@ use std::process::{self, ExitCode};
 use detour_algebra::{Attribute, Relconst, Undefined, operators};
 
 pub use detour_algebra::{
-    Approximate, Ephemeral, Heading, Integer, Procedure, Relation, Text, TupleValue, Type, Value,
+    Approximate, DefinedValue, Ephemeral, Heading, Integer, Procedure, Relation, Text, TupleValue,
+    Type, Value,
 };
 
 /// What the runtime supplies to a program: one field for each attribute of the heading of the
@@ -239,6 +240,21 @@ pub fn tuple(heading: &[(&str, Type)], values: Vec<Value>) -> TupleValue {
     // The checker makes sure the tuple has a value of each attribute's type, and no attribute
     // twice, which is all the engine requires of a tuple.
     TupleValue::new(self::heading(heading), values).expect("a tuple literal the checker accepted")
+}
+
+/// The value of the type called `ty` that a selector makes, with `components`, each by name.
+pub fn select(ty: &str, components: Vec<(&str, Value)>) -> DefinedValue {
+    // The checker makes sure each component is given once, with a value of its type.
+    DefinedValue::new(ty, components).expect("a selection the checker accepted")
+}
+
+/// Halts the program because a selector was given components that don't meet one of the
+/// constraints of its possible representation, so that they select no value of the type.
+pub fn unmet(selected: &DefinedValue) -> ! {
+    fail(&format!(
+        "{selected} doesn't meet a constraint of `{}`",
+        selected.ty()
+    ))
 }
 
 /// The values of `tuple`'s attributes, in the order of their names, as a tuple of a relation
@@ -602,7 +618,7 @@ fn attributes(heading: &[(&str, Type)]) -> Vec<Attribute> {
 /// compute read them. The checker makes sure each attribute is read as its own type.
 pub mod attribute {
     use detour_algebra::{
-        Approximate, Ephemeral, Integer, Procedure, Relation, Text, TupleValue, Value,
+        Approximate, DefinedValue, Ephemeral, Integer, Procedure, Relation, Text, TupleValue, Value,
     };
 
     /// An Integer, which a value holds in one of two forms (see [`Value`]), so it is given
@@ -661,6 +677,13 @@ pub mod attribute {
             other => unreachable!("{other} read as a tuple"),
         }
     }
+
+    pub fn defined(value: &Value) -> &DefinedValue {
+        match value {
+            Value::Defined(defined) => defined,
+            other => unreachable!("{other} read as a value of a type with a definition"),
+        }
+    }
 }
 
 /// A Rust type that holds the values of a Detour type, read from the engine's values as
@@ -714,6 +737,12 @@ impl FromValue for Procedure {
 impl FromValue for TupleValue {
     fn from_value(value: &Value) -> Self {
         attribute::tuple(value).clone()
+    }
+}
+
+impl FromValue for DefinedValue {
+    fn from_value(value: &Value) -> Self {
+        attribute::defined(value).clone()
     }
 }
 

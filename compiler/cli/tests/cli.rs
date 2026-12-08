@@ -334,6 +334,57 @@ program {output} [
 }
 
 #[test]
+fn a_type_with_a_definition_selects_its_values_by_their_components() {
+    // Each check that holds adds its bit: the selector, with the component named or not, `>=`
+    // by the program's own function, the language's `=` and `<>`, `.value`, and a relation of
+    // Lengths, in which two equal ones are one tuple.
+    let file = program(
+        "length.detour",
+        r#"type Length {
+    {value: Approximate}
+        constraint value >= 0e0,
+};
+
+function greater_or_equal{left: Length, right: Length} -> Boolean [
+    left.value >= right.value
+];
+
+program {var exit_code} [
+    const a = Length{3e0};
+    const b = Length{value: 4e0};
+    if b >= a and a = Length{3e0} and a <> b and b.value = 4e0 then [ exit_code := 1; ];
+    const lengths = Relation{ {l: a}, {l: b}, {l: Length{3e0}} };
+    if count{lengths} = 2 then [ exit_code := exit_code + 2; ];
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+
+    // Components that don't meet a constraint select no value, which halts the program.
+    let file = program(
+        "length-negative.detour",
+        r#"type Length {
+    {value: Approximate}
+        constraint value >= 0e0,
+};
+
+program {output} [
+    call write_line{stream: output, line: "before"};
+    const negative = Length{-1e0};
+];
+"#,
+    );
+    let output = detour(&["run", "--release", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "before\n");
+    assert_eq!(
+        stderr(&output),
+        "error: Length{value: -1e0} doesn't meet a constraint of `Length`\n"
+    );
+}
+
+#[test]
 fn a_const_argument_is_the_value_when_the_call_is_made() {
     // `a` and `b` are both `t`, but changing `b` doesn't change `a`, which keeps the value
     // `t` had when the call was made, for a Text as for an Integer, and also when `a` is an

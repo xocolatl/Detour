@@ -764,9 +764,10 @@ mod tests {
                             Value::from(crate::Ephemeral(0)),
                             Value::from(crate::Ephemeral(1)),
                         ],
-                        Type::Relation(_) | Type::Tuple(_) | Type::Procedure => {
+                        Type::Relation(_) | Type::Tuple(_) | Type::Procedure | Type::Defined(_) => {
                             unreachable!(
-                                "no operator takes a relation, a tuple, or a procedure value"
+                                "no operator takes a relation, a tuple, a procedure value, or a \
+                                 value of a type with a definition"
                             )
                         }
                     }

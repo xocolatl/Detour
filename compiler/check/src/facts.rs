@@ -55,7 +55,7 @@ use detour_algebra::{Approximate, Attribute, Error, Heading, Relation, Type, Val
 use detour_syntax::ast::{
     Assignment, AttributeType, BinaryOperator, Block, Call, Computed, Constant, Expression, File,
     Item, Jump, ListForm, Local, Loop, Mode, Name, OperatorKind, Parameter, Program, Span,
-    Statement, Test, TypeExpression, UnaryOperator, relation_type,
+    Statement, Test, TypeDefinition, TypeExpression, UnaryOperator, relation_type,
 };
 
 /// Where the statements being gathered are: their routine, the file it's in, the statements that
@@ -110,6 +110,19 @@ pub(crate) struct Facts {
     /// `{type, supertype}`: each declared type and each type it is declared an immediate
     /// subtype of.
     pub supertypes: Relation,
+    /// `{type, component, component_type}`: the components of each type's possible
+    /// representation, with their types.
+    pub components: Relation,
+    /// `{type, uses}`: each type with a definition, and each type named in its components'
+    /// types.
+    pub component_uses: Relation,
+    /// `{routine, type}`: the selector of each type with a definition, a function named after
+    /// the type, whose parameters are its components.
+    pub selectors: Relation,
+    /// `{routine, type, selector}`: the constraint of each type's possible representation that
+    /// has one, checked as the body of a function of the components, which ends with the
+    /// condition and has no name, and the selector of the representation, which checks it.
+    pub constraints: Relation,
     /// `{statement, routine, start, end}`: each transaction statement, with its routine and
     /// where its keyword is.
     pub transactions: Relation,
@@ -372,6 +385,20 @@ impl Facts {
             aliases: relation(&[("type", Text), ("declaration", Integer)], rows.aliases)?,
             alias_uses: relation(&[("alias", Text), ("type", Text)], rows.alias_uses)?,
             supertypes: relation(&[("type", Text), ("supertype", Text)], rows.supertypes)?,
+            components: relation(
+                &[
+                    ("type", Text),
+                    ("component", Text),
+                    ("component_type", Text),
+                ],
+                rows.components,
+            )?,
+            component_uses: relation(&[("type", Text), ("uses", Text)], rows.component_uses)?,
+            selectors: relation(&[("routine", Integer), ("type", Text)], rows.selectors)?,
+            constraints: relation(
+                &[("routine", Integer), ("type", Text), ("selector", Integer)],
+                rows.constraints,
+            )?,
             transactions: relation(
                 &[
                     ("statement", Integer),
@@ -855,6 +882,10 @@ struct Rows {
     aliases: Vec<Vec<Value>>,
     alias_uses: Vec<Vec<Value>>,
     supertypes: Vec<Vec<Value>>,
+    components: Vec<Vec<Value>>,
+    component_uses: Vec<Vec<Value>>,
+    selectors: Vec<Vec<Value>>,
+    constraints: Vec<Vec<Value>>,
     transactions: Vec<Vec<Value>>,
     globals: Vec<Vec<Value>>,
     global_types: Vec<Vec<Value>>,
@@ -979,6 +1010,9 @@ impl Rows {
                         if checked {
                             self.type_use(supertype);
                         }
+                    }
+                    if let Some(definition) = &declaration.definition {
+                        self.definition(which, checked, &declaration.name, definition);
                     }
                 }
 
@@ -1121,16 +1155,63 @@ impl Rows {
             .push(vec![number.into(), expression.into()]);
     }
 
-    /// The heading, result type, and body of the routine numbered `number`.
-    fn routine(
-        &mut self,
-        number: i64,
-        which: &str,
-        checked: bool,
-        parameters: &[Parameter],
-        result: Option<&TypeExpression>,
-        body: Option<&Block>,
-    ) {
+    /// The definition of the type called `name`: for each of its possible representations, its
+    /// components, its selector, which is a function named after the type, whose parameters are
+    /// the components, and its constraint, if it has one, checked as the body of a function of
+    /// the components that has no name, and so can't be called.
+    fn definition(&mut self, which: &str, checked: bool, name: &Name, definition: &TypeDefinition) {
+        for representation in &definition.representations {
+            let parameters: Vec<Parameter> = representation
+                .components
+                .iter()
+                .map(|component| Parameter {
+                    mode: Mode::Const,
+                    name: component.name.clone(),
+                    ty: component.ty.clone(),
+                    span: component.span.clone(),
+                })
+                .collect();
+            for component in &representation.components {
+                self.components.push(vec![
+                    text(name),
+                    text(&component.name),
+                    self.alias_types.text(&component.ty).into(),
+                ]);
+                for used in component.ty.names() {
+                    self.component_uses.push(vec![text(name), text(used)]);
+                }
+            }
+
+            let selector = self.declare(&name.span, which);
+            self.operators
+                .push(vec![selector.into(), text(name), "function".into()]);
+            self.selectors.push(vec![selector.into(), text(name)]);
+            self.heading(selector, which, &parameters);
+            self.results.push(vec![selector.into(), text(name)]);
+            if !checked {
+                continue;
+            }
+
+            for component in &representation.components {
+                self.type_uses_in(&component.ty, "component");
+            }
+            if let Some(constraint) = &representation.constraint {
+                let routine = self.declare(&constraint.span(), which);
+                self.constraints
+                    .push(vec![routine.into(), text(name), selector.into()]);
+                self.heading(routine, which, &parameters);
+                let body = Block {
+                    statements: Vec::new(),
+                    value: Some(constraint.clone()),
+                    span: constraint.span(),
+                };
+                self.body(routine, which, &body);
+            }
+        }
+    }
+
+    /// The parameters of the routine numbered `number`.
+    fn heading(&mut self, number: i64, which: &str, parameters: &[Parameter]) {
         for parameter in parameters {
             let declaration = self.declare(&parameter.name.span, which);
             self.parameters.push(vec![
@@ -1141,6 +1222,19 @@ impl Rows {
                 declaration.into(),
             ]);
         }
+    }
+
+    /// The heading, result type, and body of the routine numbered `number`.
+    fn routine(
+        &mut self,
+        number: i64,
+        which: &str,
+        checked: bool,
+        parameters: &[Parameter],
+        result: Option<&TypeExpression>,
+        body: Option<&Block>,
+    ) {
+        self.heading(number, which, parameters);
         if let Some(ty) = result {
             self.results
                 .push(vec![number.into(), self.alias_types.text(ty).into()]);
@@ -1163,21 +1257,26 @@ impl Rows {
         }
 
         if let Some(body) = body {
-            self.bodies.push(vec![number.into()]);
-            let (entry, exit) = (self.number(), self.number());
-            self.entries.push(vec![number.into(), entry.into()]);
-            self.exits.push(vec![number.into(), exit.into()]);
-
-            let place = Place {
-                routine: number,
-                which,
-                enclosing: Vec::new(),
-                loops: Vec::new(),
-                commit: None,
-            };
-            let start = self.block(&place, body, exit);
-            self.edge(entry, start);
+            self.body(number, which, body);
         }
+    }
+
+    /// The body of the routine numbered `number`, from its entry to its exit.
+    fn body(&mut self, number: i64, which: &str, body: &Block) {
+        self.bodies.push(vec![number.into()]);
+        let (entry, exit) = (self.number(), self.number());
+        self.entries.push(vec![number.into(), entry.into()]);
+        self.exits.push(vec![number.into(), exit.into()]);
+
+        let place = Place {
+            routine: number,
+            which,
+            enclosing: Vec::new(),
+            loops: Vec::new(),
+            commit: None,
+        };
+        let start = self.block(&place, body, exit);
+        self.edge(entry, start);
     }
 
     /// The statements of a block at `place`, and the value it ends with, if it has one, which is
