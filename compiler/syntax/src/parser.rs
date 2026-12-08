@@ -36,9 +36,9 @@ use crate::ast::{
     Alias, Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner,
     ComponentDefinition, Computed, Constant, Expression, File, Generator, IfStatement,
     Implementation, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter,
-    Program, ProgramParameter, Renaming, Representation, Restrictor, Span, Statement, Test,
-    Transaction, TupleAttribute, TupleLiteral, TypeDeclaration, TypeDefinition, TypeExpression,
-    UnaryOperator,
+    Program, ProgramParameter, Renaming, Representation, Restrictor, Shorthand, ShorthandKind,
+    Span, Statement, Test, Transaction, TupleAttribute, TupleLiteral, TypeDeclaration,
+    TypeDefinition, TypeExpression, UnaryOperator,
 };
 
 /// What a block holds: a statement, or the value it ends with.
@@ -98,6 +98,10 @@ const DECLARATION_STARTS: [&str; 7] = [
 
 /// Words that start statements the parser doesn't handle yet.
 const UNSUPPORTED_STATEMENTS: [&str; 1] = ["return"];
+
+/// The keywords of Date's shorthands for assignments of relations, which start a statement where
+/// a name follows them.
+const SHORTHANDS: [&str; 5] = ["insert", "d_insert", "delete", "i_delete", "update"];
 
 /// The loosest operators but `implies`, which share their precedence: `or` and `xor`.
 const DISJUNCTIONS: &[BinaryOperator] = &[BinaryOperator::Or, BinaryOperator::Xor];
@@ -1012,6 +1016,9 @@ impl<'s> Parser<'s> {
                 self.transaction().map(Statement::Transaction)
             }
             Some("commit") if self.symbol_at(1, ";") => Some(self.commit()),
+            Some(word) if SHORTHANDS.contains(&word) && self.word_follows() => {
+                self.shorthand(word).map(Statement::Assignment)
+            }
             Some(word) if UNSUPPORTED_STATEMENTS.contains(&word) => {
                 let span = self.here();
                 self.unsupported(span, &format!("`{word}` statements"));
@@ -1033,6 +1040,132 @@ impl<'s> Parser<'s> {
             span: target.span.start..end,
             target,
             value,
+            shorthand: None,
+        })
+    }
+
+    /// One of Date's shorthands for an assignment of a relation, whose keyword, `word`, starts
+    /// it, written as the assignment it stands for: `insert T r;` as `T := T union r;`,
+    /// `d_insert` with `d_union`; `delete T x;`, where `x` is a `where`, `matching`, or `not
+    /// matching`, which picks the tuples to delete, as `T := T minus (T x);`, and `delete T;` as
+    /// `T := T minus T;`; `i_delete T matching r;` as that `delete`; and `update T x replace
+    /// {…};` as `T := (T minus (T x)) union (T x replace {…});`, or, without `x`, `T := T
+    /// replace {…};`. The nodes it makes have spans of their own: the shorthand's from its
+    /// keyword, and, in an `update`, the `minus`'s, its keyword's.
+    fn shorthand(&mut self, word: &str) -> Option<Assignment> {
+        let keyword = self.keyword();
+        let start = keyword.start;
+        let target = self.name("a variable", Highlight::Variable)?;
+        let name = || Expression::Name(target.clone());
+        let picks = |expression: &Expression, matching_only: bool| match expression {
+            Expression::Where { operand, .. } => {
+                !matching_only
+                    && matches!(operand.as_ref(), Expression::Name(n) if n.span == target.span)
+            }
+            Expression::Restriction { operator, left, .. } => {
+                (*operator == Restrictor::Matching
+                    || (!matching_only && *operator == Restrictor::NotMatching))
+                    && matches!(left.as_ref(), Expression::Name(n) if n.span == target.span)
+            }
+            _ => false,
+        };
+        let without = |picked: Expression, keyword: Span, span: Span| Expression::Restriction {
+            operator: Restrictor::Minus,
+            left: Box::new(name()),
+            right: Box::new(picked),
+            keyword,
+            span,
+        };
+
+        let kind = match word {
+            "insert" => ShorthandKind::Insert,
+            "d_insert" => ShorthandKind::DisjointInsert,
+            "delete" => ShorthandKind::Delete,
+            "i_delete" => ShorthandKind::IncludedDelete,
+            _ => ShorthandKind::Update,
+        };
+        let value = match kind {
+            ShorthandKind::Insert | ShorthandKind::DisjointInsert => {
+                let relation = self.expression()?;
+                Expression::Combination {
+                    operator: if kind == ShorthandKind::Insert {
+                        Combiner::Union
+                    } else {
+                        Combiner::DisjointUnion
+                    },
+                    keyword: keyword.clone(),
+                    span: start..relation.span().end,
+                    operands: vec![name(), relation],
+                }
+            }
+            ShorthandKind::Delete if self.at_symbol(";") => {
+                without(name(), keyword.clone(), start..target.span.end)
+            }
+            ShorthandKind::Delete | ShorthandKind::IncludedDelete => {
+                let picked = self.chain_from(name())?;
+                let matching_only = kind == ShorthandKind::IncludedDelete;
+                if !picks(&picked, matching_only) {
+                    self.error(
+                        picked.span(),
+                        if matching_only {
+                            format!("`i_delete` takes `matching` after `{}`", target.text)
+                        } else {
+                            format!(
+                                "`delete` takes `where`, `matching`, or `not matching` after \
+                                 `{}`, or nothing",
+                                target.text
+                            )
+                        },
+                    );
+                    return None;
+                }
+                let span = start..picked.span().end;
+                without(picked, keyword.clone(), span)
+            }
+            ShorthandKind::Update => {
+                let changed = self.chain_from(name())?;
+                let Expression::Replace { operand, .. } = &changed else {
+                    self.error(
+                        changed.span(),
+                        format!("`update` takes `replace` after `{}`", target.text),
+                    );
+                    return None;
+                };
+                match operand.as_ref() {
+                    Expression::Name(n) if n.span == target.span => changed,
+                    picked if picks(picked, false) => {
+                        let picked = picked.clone();
+                        Expression::Combination {
+                            operator: Combiner::Union,
+                            keyword: keyword.clone(),
+                            span: start..changed.span().end,
+                            operands: vec![
+                                without(picked, keyword.clone(), keyword.clone()),
+                                changed,
+                            ],
+                        }
+                    }
+                    other => {
+                        self.error(
+                            other.span(),
+                            format!(
+                                "`update` takes `where`, `matching`, or `not matching` after \
+                                 `{}`, or nothing, before its `replace`",
+                                target.text
+                            ),
+                        );
+                        return None;
+                    }
+                }
+            }
+        };
+        let end = self.expect_symbol(";")?.end;
+
+        Some(Assignment {
+            span: start..end,
+            target,
+            value,
+            shorthand: Some(Shorthand { kind, keyword }),
         })
     }
 
@@ -1107,6 +1240,12 @@ impl<'s> Parser<'s> {
 
     /// Whether a statement other than `if` starts here, by its first word, as [`Parser::element`]
     /// tells them apart.
+    /// Whether the token after the next one is a word, as the target after a shorthand's keyword
+    /// is.
+    fn word_follows(&self) -> bool {
+        self.tokens.get(self.pos + 1).map(|token| token.kind) == Some(TokenKind::Word)
+    }
+
     fn statement_follows(&self) -> bool {
         match self.word_at(0) {
             Some(_) if self.symbol_at(1, ":=") => true,
@@ -1116,6 +1255,7 @@ impl<'s> Parser<'s> {
                     "call" | "var" | "const" | "while" | "loop" | "break" | "continue"
                 ) || (word == "transaction" && self.symbol_at(1, "["))
                     || (word == "commit" && self.symbol_at(1, ";"))
+                    || (SHORTHANDS.contains(&word) && self.word_follows())
                     || UNSUPPORTED_STATEMENTS.contains(&word)
             }
             None => false,
@@ -1623,10 +1763,15 @@ impl<'s> Parser<'s> {
     /// it is the operator wherever it follows an operand. Inside a `where`'s condition, outside
     /// brackets, there is no chain, since an operator of the chain ends the condition.
     fn relational(&mut self) -> Option<Expression> {
-        let mut operand = self.binary(0)?;
+        let operand = self.binary(0)?;
         if !self.chain {
             return Some(operand);
         }
+        self.chain_from(operand)
+    }
+
+    /// The relational chain after `operand`, which is its first operand.
+    fn chain_from(&mut self, mut operand: Expression) -> Option<Expression> {
         loop {
             let start = operand.span().start;
             let braces = self.symbol_at(1, "{");
@@ -4419,6 +4564,103 @@ mod tests {
         assert_eq!(
             problems("implementation for type T {} canonical {};"),
             [problem("expected a component name, found `}`", "}")]
+        );
+    }
+
+    #[test]
+    fn shorthands_are_the_assignments_they_stand_for() {
+        // Each is an assignment to its target, of the relation the shorthand gives, which the
+        // parser writes out, keeping the shorthand and where its keyword is.
+        let src = "procedure p{} [
+            insert names r;
+            d_insert names r;
+            delete names where name = \"Ann\";
+            delete names matching r;
+            delete names not matching r;
+            delete names;
+            i_delete names matching r;
+            update names where name = \"Ann\" replace {name := \"Bo\"};
+            update names replace {name := \"Bo\"};
+            update := 3;
+        ];";
+        assert_eq!(problems(src), []);
+        let file = parse(src).file;
+        let statements = &operators(&file)[0].body.as_ref().unwrap().statements;
+        let shapes: Vec<(Option<ShorthandKind>, String)> = statements
+            .iter()
+            .map(|statement| {
+                let Statement::Assignment(assignment) = statement else {
+                    panic!("an assignment");
+                };
+                let shape = match &assignment.value {
+                    Expression::Combination {
+                        operator, operands, ..
+                    } => format!("{} of {}", operator.keyword(), operands.len()),
+                    Expression::Restriction {
+                        operator, right, ..
+                    } => format!(
+                        "{} of {}",
+                        operator.keyword(),
+                        match right.as_ref() {
+                            Expression::Where { .. } => "where".to_owned(),
+                            Expression::Restriction { operator, .. } =>
+                                operator.keyword().to_owned(),
+                            Expression::Name(name) => name.text.clone(),
+                            _ => "?".to_owned(),
+                        }
+                    ),
+                    Expression::Replace { .. } => "replace".to_owned(),
+                    _ => "other".to_owned(),
+                };
+                (assignment.shorthand.as_ref().map(|s| s.kind), shape)
+            })
+            .collect();
+        use ShorthandKind::*;
+        assert_eq!(
+            shapes,
+            [
+                (Some(Insert), "union of 2".to_owned()),
+                (Some(DisjointInsert), "d_union of 2".to_owned()),
+                (Some(Delete), "minus of where".to_owned()),
+                (Some(Delete), "minus of matching".to_owned()),
+                (Some(Delete), "minus of not matching".to_owned()),
+                (Some(Delete), "minus of names".to_owned()),
+                (Some(IncludedDelete), "minus of matching".to_owned()),
+                (Some(Update), "union of 2".to_owned()),
+                (Some(Update), "replace".to_owned()),
+                (None, "other".to_owned()),
+            ]
+        );
+
+        // What follows the target must be what the shorthand takes.
+        assert_eq!(
+            problems("procedure p{} [ delete names project {name}; ];"),
+            [problem(
+                "`delete` takes `where`, `matching`, or `not matching` after `names`, or nothing",
+                "names project {name}"
+            )]
+        );
+        assert_eq!(
+            problems("procedure p{} [ i_delete names where name = \"A\"; ];"),
+            [problem(
+                "`i_delete` takes `matching` after `names`",
+                "names where name = \"A\""
+            )]
+        );
+        assert_eq!(
+            problems("procedure p{} [ update names where name = \"A\"; ];"),
+            [problem(
+                "`update` takes `replace` after `names`",
+                "names where name = \"A\""
+            )]
+        );
+        assert_eq!(
+            problems("procedure p{} [ update names project {name} replace {name := \"B\"}; ];"),
+            [problem(
+                "`update` takes `where`, `matching`, or `not matching` after `names`, or nothing, \
+                 before its `replace`",
+                "names project {name}"
+            )]
         );
     }
 

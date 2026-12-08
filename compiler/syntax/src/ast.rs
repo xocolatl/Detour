@@ -514,12 +514,56 @@ pub struct Local {
     pub span: Span,
 }
 
-/// `target := value;`
+/// `target := value;`, or one of Date's shorthands for an assignment of a relation, which the
+/// parser writes as the assignment it stands for, as `insert names r;` is `names := names union
+/// r;`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Assignment {
     pub target: Name,
     pub value: Expression,
+    /// The shorthand the assignment was written as, if it was.
+    pub shorthand: Option<Shorthand>,
     pub span: Span,
+}
+
+/// How an assignment was written, where it was written as one of Date's shorthands for it, and
+/// where the shorthand's keyword is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shorthand {
+    pub kind: ShorthandKind,
+    pub keyword: Span,
+}
+
+/// Date's shorthands for assignments of relations, each the assignment of what it gives to its
+/// target, `T`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShorthandKind {
+    /// `insert T r`: `T := T union r`.
+    Insert,
+    /// `d_insert T r`: `T := T d_union r`, an error where a tuple of `r` is in `T` already.
+    DisjointInsert,
+    /// `delete T x`, where `x` is a `where`, `matching`, or `not matching`: `T := T minus (T
+    /// x)`; and `delete T`: `T := T minus T`.
+    Delete,
+    /// `i_delete T matching r`: as `delete`, and an error where a tuple of `r` matches none of
+    /// `T`'s.
+    IncludedDelete,
+    /// `update T x replace {…}`: `T := (T minus (T x)) union (T x replace {…})`; and `update T
+    /// replace {…}`: `T := T replace {…}`.
+    Update,
+}
+
+impl ShorthandKind {
+    /// The shorthand's keyword.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            ShorthandKind::Insert => "insert",
+            ShorthandKind::DisjointInsert => "d_insert",
+            ShorthandKind::Delete => "delete",
+            ShorthandKind::IncludedDelete => "i_delete",
+            ShorthandKind::Update => "update",
+        }
+    }
 }
 
 /// `name{arguments}`: a call of a function, as an expression, or after `call`, of a procedure,

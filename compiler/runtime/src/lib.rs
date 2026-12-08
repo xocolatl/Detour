@@ -524,6 +524,29 @@ pub fn not_matching(left: &Relation, right: &Relation) -> Relation {
         .expect("a restriction that the checker accepted")
 }
 
+/// `d_insert left right`'s new value of `left`: the tuples of both, where none of `right`'s may
+/// be in `left` already, and it is an error if one is, since it says to insert what is there.
+pub fn disjoint_insert(left: &Relation, right: &Relation) -> Relation {
+    let common = left
+        .and(right)
+        .expect("operands with the same attributes, of the same types");
+    if common.cardinality() > 0 {
+        fail("`d_insert` can't insert what is there already, but a tuple it was given is");
+    }
+    left.or(right)
+        .expect("operands with the same attributes, of the same types")
+}
+
+/// `i_delete left matching right`'s new value of `left`: the tuples of `left` that match no tuple
+/// of `right`, where every tuple of `right` must match one of `left`'s, and it is an error if one
+/// doesn't, since it says to delete what isn't there.
+pub fn included_not_matching(left: &Relation, right: &Relation) -> Relation {
+    if not_matching(right, left).cardinality() > 0 {
+        fail("`i_delete` can't delete what isn't there, but a tuple it was given matches none");
+    }
+    not_matching(left, right)
+}
+
 /// `left minus right`: the tuples of `left` that aren't in `right`, which has the same
 /// attributes.
 pub fn minus(left: &Relation, right: &Relation) -> Relation {

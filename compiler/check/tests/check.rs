@@ -4112,6 +4112,53 @@ fn an_implementation_says_how_the_representations_correspond() {
 }
 
 #[test]
+fn shorthands_are_checked_as_the_assignments_they_stand_for() {
+    let src = format!(
+        "{PROGRAM}var names: Relation {{name: Text}};\n\
+         const fixed = Relation{{ {{name: \"Ann\"}} }};\n\
+         procedure p{{out r: Relation {{name: Text}}}} [ insert r Relation{{ {{name: \"Bo\"}} }}; ];\n\
+         procedure q{{}} [\n\
+             insert names Relation{{ {{name: \"Ann\"}} }};\n\
+             transaction [\n\
+                 insert names Relation{{ {{nom: \"Ann\"}} }};\n\
+                 insert fixed Relation{{ {{name: \"Bo\"}} }};\n\
+                 delete names matching Relation{{ {{age: 3}} }};\n\
+                 update names where name = \"Ann\" replace {{age := 3}};\n\
+                 delete names where name = \"Ann\";\n\
+             ];\n\
+         ];"
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem("`r` has no value yet here", "r"),
+            problem(
+                "`names` is in the program's database, so only a transaction can read or change \
+                 it",
+                "names"
+            ),
+            problem(
+                "`union` takes relations with the same attributes, but `name` isn't in every one",
+                "insert"
+            ),
+            problem(
+                "`union` takes relations with the same attributes, but `nom` isn't in every one",
+                "insert"
+            ),
+            problem(
+                "`fixed` can't be changed here, so it can't be assigned",
+                "fixed"
+            ),
+            problem(
+                "`matching` needs its operands to share an attribute",
+                "matching"
+            ),
+            problem("there is no `age` to replace", "age"),
+        ]
+    );
+}
+
+#[test]
 fn a_dummy_type_has_only_its_subtypes_values() {
     // A program's type without a definition is a dummy type: its subtypes' values fit where it
     // is wanted, and it compares them, but it has no selector of its own.

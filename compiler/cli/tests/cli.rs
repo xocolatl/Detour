@@ -726,6 +726,73 @@ fn a_built_in_value_prints_as_its_literal() {
 }
 
 #[test]
+fn insert_delete_and_update_change_relation_variables() {
+    // Each is the assignment it stands for, to a global relvar in a transaction as to a local
+    // relation variable; `matching` deletes and updates by the attributes it is given.
+    let file = program(
+        "shorthands.detour",
+        r#"var names: Relation {name: Text};
+var owners: Relation {name: Text, pet: Text};
+
+program {output} [
+    transaction [
+        insert names Relation{ {name: "Ann"}, {name: "Bo"}, {name: "Cy"} };
+        d_insert names Relation{ {name: "Di"} };
+        call write_line{stream: output, line: to_text{count{names}}};
+        delete names matching Relation{ {name: "Bo"} };
+        i_delete names matching Relation{ {name: "Cy"} };
+        call write_line{stream: output, line: to_text{count{names}}};
+        delete names where name = "Ann";
+        call write_line{stream: output, line: value_from{names}};
+        delete names;
+        call write_line{stream: output, line: to_text{count{names}}};
+        insert owners Relation{ {name: "Ann", pet: "cat"}, {name: "Ann", pet: "dog"}, {name: "Bo", pet: "cat"} };
+        delete owners matching Relation{ {name: "Ann"} };
+        call write_line{stream: output, line: to_text{count{owners}}};
+        update owners where pet = "cat" replace {pet := "lion"};
+        update owners matching Relation{ {name: "Bo"} } replace {name := "Bob"};
+        call write_line{stream: output, line: value_from{owners project {name}} || " " || value_from{owners project {pet}}};
+        update owners replace {name := name || "!"};
+        call write_line{stream: output, line: value_from{owners project {name}}};
+    ];
+    var local := Relation{ {n: 1} };
+    insert local Relation{ {n: 2} };
+    delete local not matching Relation{ {n: 2} };
+    call write_line{stream: output, line: to_text{value_from{local}}};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "4\n2\nDi\n0\n1\nBob lion\nBob!\n2\n");
+
+    // `d_insert` can't insert what is there, nor `i_delete` delete what isn't.
+    for (name, statement, message) in [
+        (
+            "d-insert",
+            "d_insert names Relation{ {name: \"Ann\"} };",
+            "`d_insert` can't insert what is there already, but a tuple it was given is",
+        ),
+        (
+            "i-delete",
+            "i_delete names matching Relation{ {name: \"Zed\"} };",
+            "`i_delete` can't delete what isn't there, but a tuple it was given matches none",
+        ),
+    ] {
+        let file = program(
+            &format!("{name}.detour"),
+            &format!(
+                "var names: Relation {{name: Text}};\n\
+                 program {{}} [ transaction [ insert names Relation{{ {{name: \"Ann\"}} }}; {statement} ]; ];\n"
+            ),
+        );
+        let output = detour(&["run", "--release", &file]);
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        assert_eq!(stderr(&output), format!("error: {message}\n"));
+    }
+}
+
+#[test]
 fn a_const_argument_is_the_value_when_the_call_is_made() {
     // `a` and `b` are both `t`, but changing `b` doesn't change `a`, which keeps the value
     // `t` had when the call was made, for a Text as for an Integer, and also when `a` is an

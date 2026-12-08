@@ -110,8 +110,8 @@ use detour_check::{Checked, Declaration, Source, inherited_components, represent
 use detour_syntax::ast::{
     Argument, Assignment, BinaryOperator, Block, Call, Combiner, ComponentDefinition, Computed,
     Constant, Expression, File, IfStatement, Implementation, Item, Jump, Local, Loop, Mode, Name,
-    Operator, OperatorKind, Parameter, Renaming, Restrictor, Span, Statement, Test, Transaction,
-    TupleLiteral, TypeDeclaration, TypeExpression, UnaryOperator,
+    Operator, OperatorKind, Parameter, Renaming, Restrictor, Shorthand, ShorthandKind, Span,
+    Statement, Test, Transaction, TupleLiteral, TypeDeclaration, TypeExpression, UnaryOperator,
 };
 use detour_syntax::ast::{relation_type, tuple_type};
 use detour_syntax::parser::parse_type;
@@ -1507,7 +1507,17 @@ impl<'c> Generator<'c> {
     /// working it out may read the database.
     fn assignment(&self, scope: &Scope, assignment: &Assignment) -> Result<String, InternalError> {
         let (held, ty) = self.variable(scope, &assignment.target)?;
-        let value = self.value(scope, &assignment.value, ty)?;
+        let value = match &assignment.shorthand {
+            Some(Shorthand {
+                kind: ShorthandKind::IncludedDelete,
+                ..
+            }) => self.included_delete(scope, &assignment.value)?,
+            Some(Shorthand {
+                kind: ShorthandKind::DisjointInsert,
+                ..
+            }) => self.disjoint_insert(scope, &assignment.value)?,
+            _ => self.value(scope, &assignment.value, ty)?,
+        };
         if *held == Held::Global {
             return Ok(format!(
                 "{{ let __value: {} = {value}; self::__write(|__database| __database.{} = __value); }}",
@@ -1518,6 +1528,40 @@ impl<'c> Generator<'c> {
         let place = self.place_of(scope, &assignment.target)?;
 
         Ok(format!("{place} = {value};"))
+    }
+
+    /// The new value of the target of `d_insert T r`, whose `value` the parser writes as `T
+    /// d_union r`: the union, checking that no tuple of `r` is in `T` already, with an error that
+    /// says so in `d_insert`'s words.
+    fn disjoint_insert(&self, scope: &Scope, value: &Expression) -> Result<String, InternalError> {
+        let Expression::Combination { operands, .. } = value else {
+            return internal("a `d_insert` that isn't a union");
+        };
+        let [target, relation] = operands.as_slice() else {
+            return internal("a `d_insert` without a target and a relation");
+        };
+        Ok(format!(
+            "::detour_runtime::disjoint_insert({}, {})",
+            self.relation_operand(scope, target)?,
+            self.relation_operand(scope, relation)?
+        ))
+    }
+
+    /// The new value of the target of `i_delete T matching r`, whose `value` the parser writes as
+    /// `T minus (T matching r)`: `T not matching r`, checking that every tuple of `r` matches one
+    /// of `T`'s.
+    fn included_delete(&self, scope: &Scope, value: &Expression) -> Result<String, InternalError> {
+        let Expression::Restriction { right: picked, .. } = value else {
+            return internal("an `i_delete` that isn't a restriction");
+        };
+        let Expression::Restriction { left, right, .. } = picked.as_ref() else {
+            return internal("an `i_delete` that matches nothing");
+        };
+        Ok(format!(
+            "::detour_runtime::included_not_matching({}, {})",
+            self.relation_operand(scope, left)?,
+            self.relation_operand(scope, right)?
+        ))
     }
 
     /// A local variable's declaration, made where `scope` is in scope, as a Rust statement,

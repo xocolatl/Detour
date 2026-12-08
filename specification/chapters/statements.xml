@@ -163,6 +163,66 @@ procedure greet{stream: WriteStream, name: Text} [
     <code>loop</code>.</p>
   </section>
 
+  <section id="relation-shorthands">
+    <title>Insert, delete, and update</title>
+
+    <grammar>
+      <production name="shorthand"><nt>insert</nt> | <nt>delete</nt> | <nt>update</nt></production>
+      <production name="insert">( <t>insert</t> | <t>d_insert</t> ) <nt>name</nt> <nt>expression</nt> <t>;</t></production>
+      <production name="delete"><t>delete</t> <nt>name</nt> <nt>picked</nt>? <t>;</t> | <t>i_delete</t> <nt>name</nt> <t>matching</t> <nt>expression</nt> <t>;</t></production>
+      <production name="update"><t>update</t> <nt>name</nt> <nt>picked</nt>? <t>replace</t> <t>{</t> <nt>computed</nt> ( <t>,</t> <nt>computed</nt> )* <t>,</t>? <t>}</t> <t>;</t></production>
+      <production name="picked"><t>where</t> <nt>expression</nt> | <t>matching</t> <nt>expression</nt> | <t>not</t> <t>matching</t> <nt>expression</nt></production>
+    </grammar>
+
+    <p>These are shorthands for assignments of relations, after Tutorial D's: each is exactly the
+    assignment of the relation it gives to the variable it names, its <term>target</term>, so it
+    is allowed where that assignment is, its value is checked as that assignment's is, and an
+    error in it is that assignment's. For a target <code>T</code>:</p>
+
+    <list>
+      <item><code>insert T r;</code> is <code>T := T union r;</code>, and <code>d_insert T
+      r;</code> is <code>T := T d_union r;</code>, which is a runtime error where a tuple of
+      <code>r</code> is in <code>T</code> already.</item>
+      <item><code>delete T x;</code>, where <code>x</code> is a <code>where</code>, a
+      <code>matching</code>, or a <code>not matching</code>, which picks the tuples to delete, is
+      <code>T := T minus (T x);</code>, and <code>delete T;</code> deletes every tuple.
+      <code>matching</code> matches on the attributes the two relations share, so a relation of
+      whole tuples deletes those tuples, and one with fewer attributes deletes every tuple that
+      agrees with one of its tuples on them.</item>
+      <item><code>i_delete T matching r;</code> is <code>delete T matching r;</code>, and a
+      runtime error where a tuple of <code>r</code> matches none of <code>T</code>'s, since it
+      says to delete what isn't there.</item>
+      <item><code>update T x replace {…};</code>, with <code>x</code> as for
+      <code>delete</code>, is <code>T := (T minus (T x)) union (T x replace {…});</code>, and
+      <code>update T replace {…};</code> is <code>T := T replace {…};</code>: the tuples picked
+      get the attributes' new values, worked out from each tuple (see <ref to="extension"/>).</item>
+    </list>
+
+    <p>Each keyword starts the statement only where a name follows it, so <code>update :=
+    3;</code> still assigns a variable named <code>update</code>.</p>
+
+    <example kind="statements" output="2&#10;Bo&#10;1&#10;Ann lion&#10;">
+var names := Relation{ {name: "Ann"} };
+insert names Relation{ {name: "Bo"}, {name: "Cy"} };
+d_insert names Relation{ {name: "Di"} };
+i_delete names matching Relation{ {name: "Di"} };
+delete names matching Relation{ {name: "Cy"} };
+call write_line{stream: output, line: to_text{count{names}}};
+delete names where name = "Ann";
+call write_line{stream: output, line: value_from{names}};
+var pets := Relation{ {name: "Ann", pet: "cat"}, {name: "Ann", pet: "dog"}, {name: "Bo", pet: "cat"} };
+delete pets matching Relation{ {name: "Bo"} };
+delete pets where pet = "dog";
+call write_line{stream: output, line: to_text{count{pets}}};
+update pets where pet = "cat" replace {pet := "lion"};
+call write_line{stream: output, line: value_from{pets project {name}} || " " || value_from{pets project {pet}}};
+    </example>
+
+    <p>Di is inserted and deleted again, each of which would be a runtime error if she were
+    there already, or weren't there yet. Deleting Bo's tuples by <code>matching</code> needs only
+    his name, not his pets.</p>
+  </section>
+
   <section id="local-variables">
     <title>Local variables</title>
 
