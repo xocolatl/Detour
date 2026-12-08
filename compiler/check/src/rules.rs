@@ -320,16 +320,17 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         )
     });
 
-    // A type a program declares without a definition has no selector, and nothing else could
-    // make a value of it, so its values are its subtypes': it is a dummy type, which needs a
-    // subtype, or it has no values at all. One with supertypes, whose values would be those its
-    // supertypes have in common, isn't supported yet.
+    // A type a program declares without a definition has no selector of its own, and nothing
+    // else could make a value of it. Without supertypes, its values are its subtypes': it is a
+    // dummy type, which needs a subtype, or it has no values at all. With several, they are the
+    // values its supertypes have in common (see `definitions`). With one, they would be all of
+    // that supertype's, so a type with possible representations needs a constraint of its own to
+    // be a subtype's, and a subtype of another type without a definition isn't supported yet.
     /*
         const undefined: Relation {
             type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
         } = f.types
-            not matching f.selectors
-            not matching f.specializations
+            not matching f.defined
             join f.declarations
             where file = f.checked;
 
@@ -339,16 +340,21 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             not matching f.supertypes
             not matching (f.supertypes project {supertype as type});
 
+        const single: Relation {type: Text, supertype: Text} =
+            f.supertypes
+            not matching (f.supertypes where count{f.supertypes{type}} > 1);
+
+        const whole: Relation {
+            type: Text, supertype: Text, declaration: Integer, file: Text, start: Integer,
+            end: Integer,
+        } = undefined join single matching (f.selectors project {type as supertype});
+
         const unsupported: Relation {
-            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
-        } = undefined matching f.supertypes;
+            type: Text, supertype: Text, declaration: Integer, file: Text, start: Integer,
+            end: Integer,
+        } = undefined join single not matching (f.selectors project {type as supertype});
     */
-    let undefined = in_checked(
-        &f.types
-            .and_not(&f.selectors.project(&["type"])?)?
-            .and_not(&f.specializations.project(&["type"])?)?,
-        f,
-    )?;
+    let undefined = in_checked(&f.types.and_not(&f.defined)?, f)?;
     let empty = undefined
         .and_not(&f.supertypes.project(&["type"])?)?
         .and_not(
@@ -362,10 +368,26 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             row.text("type")
         )
     });
-    let unsupported = undefined.and(&f.supertypes.project(&["type"])?)?;
+    let single = f
+        .supertypes
+        .and_not(&more_than_one(&f.supertypes, "supertype", &["type"])?)?;
+    let represented = f
+        .selectors
+        .project(&["type"])?
+        .rename("type", "supertype")?;
+    let whole = undefined.and(&single)?.and(&represented)?;
+    report(found, &whole, |row| {
+        format!(
+            "`{}` would have every value of `{}`, its only supertype, so it needs a definition \
+             with a constraint of its own",
+            row.text("type"),
+            row.text("supertype")
+        )
+    });
+    let unsupported = undefined.and(&single)?.and_not(&represented)?;
     report(found, &unsupported, |row| {
         format!(
-            "`{}` has supertypes but no definition, which a program's types can't have yet",
+            "`{}` has a supertype but no definition, which a program's types can't have yet",
             row.text("type")
         )
     });
@@ -2434,27 +2456,27 @@ fn definitions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
     // subtypes', and has possible representations of its own then, or of one type with possible
     // representations, which are its too, whose values it constrains with a constraint of its
     // own, by their components. A subtype of a built-in type, which has no possible
-    // representation to constrain, or of several types with them, isn't supported yet.
+    // representation to constrain, isn't supported yet.
     /*
-        const defined: Relation {type: Text} =
-            f.selectors project {type} union f.specializations project {type};
-
         const represented: Relation {supertype: Text} =
             f.selectors project {type as supertype};
 
         const dummies: Relation {supertype: Text} =
             f.types
-            not matching defined
+            not matching f.defined
             not matching f.supertypes
             join f.declarations
             where file = "program"
             project {type as supertype};
 
+        const several: Relation {type: Text} =
+            f.supertypes where count{f.supertypes{type}} > 1 project {type};
+
         const subtypes: Relation {
             type: Text, supertype: Text, declaration: Integer, file: Text, start: Integer,
             end: Integer,
         } = f.supertypes
-            matching defined
+            matching f.defined
             join f.types
             join f.declarations
             where file = f.checked;
@@ -2464,21 +2486,13 @@ fn definitions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
             end: Integer,
         } = subtypes not matching represented not matching dummies;
 
-        const specialized: Relation {
-            type: Text, supertype: Text, declaration: Integer, file: Text, start: Integer,
-            end: Integer,
-        } = subtypes matching represented;
-
-        const several: Relation {
-            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
-        } = specialized
-            where count{specialized{type}} > 1
-            project {type, declaration, file, start, end};
-
         const unconstrained: Relation {
             type: Text, supertype: Text, declaration: Integer, file: Text, start: Integer,
             end: Integer,
-        } = specialized not matching f.specializations;
+        } = subtypes
+            matching represented
+            not matching several
+            not matching f.specializations;
 
         const unrelated: Relation {
             routine: Integer, type: Text, file: Text, start: Integer, end: Integer,
@@ -2488,43 +2502,32 @@ fn definitions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
             join (f.declarations rename {declaration as routine})
             where file = f.checked;
     */
-    let defined = f
-        .selectors
-        .project(&["type"])?
-        .or(&f.specializations.project(&["type"])?)?;
     let represented = f
         .selectors
         .project(&["type"])?
         .rename("type", "supertype")?;
     let dummies = f
         .types
-        .and_not(&defined)?
+        .and_not(&f.defined)?
         .and_not(&f.supertypes.project(&["type"])?)?
         .and(&f.declarations.and(&constant("file", PROGRAM))?)?
         .project(&["type"])?
         .rename("type", "supertype")?;
-    let subtypes = in_checked(&f.supertypes.and(&defined)?.and(&f.types)?, f)?;
+    let several = more_than_one(&f.supertypes, "supertype", &["type"])?;
+    let subtypes = in_checked(&f.supertypes.and(&f.defined)?.and(&f.types)?, f)?;
     let unrepresented = subtypes.and_not(&represented)?.and_not(&dummies)?;
     report(found, &unrepresented, |row| {
         format!(
-            "`{}` is a subtype of `{}`, which has no possible representation, and definitions \
-             of such subtypes aren't supported yet",
+            "`{}` is a subtype of `{}`, which has no possible representation, and subtypes of \
+             such types aren't supported yet",
             row.text("type"),
             row.text("supertype")
         )
     });
-    let specialized = subtypes.and(&represented)?;
-    let several = specialized
-        .and(&more_than_one(&specialized, "supertype", &["type"])?)?
-        .project(&["type", "declaration", "file", "start", "end"])?;
-    report(found, &several, |row| {
-        format!(
-            "`{}` has more than one supertype with possible representations, which a type with \
-             a definition can't have yet",
-            row.text("type")
-        )
-    });
-    let unconstrained = specialized.and_not(&f.specializations.project(&["type"])?)?;
+    let unconstrained = subtypes
+        .and(&represented)?
+        .and_not(&several)?
+        .and_not(&f.specializations.project(&["type"])?)?;
     report(found, &unconstrained, |row| {
         format!(
             "`{}` is a subtype of `{}`, so its definition needs a constraint of its own, which \
@@ -2543,6 +2546,184 @@ fn definitions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
         format!(
             "`{}` has no supertype with possible representations, so each of its constraints \
              belongs to one of its own",
+            row.text("type")
+        )
+    });
+
+    // A program's type with several supertypes has the values they have in common, all of them,
+    // so it has no constraint of its own, which would leave some of those values without a most
+    // specific type. Possible representations of its own aren't supported yet. Its supertypes
+    // must each have possible representations, of one root type, the one with possible
+    // representations they are all subtypes of, or they would have no values in common; none
+    // can be another's supertype, or the type would have every value of the other; and they
+    // must hold their values by the same canonical components. A type that is its own
+    // supertype has a problem of its own.
+    /*
+        const intersections: Relation {
+            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+        } = f.types
+            matching several
+            not matching (proper_supertypes{f} where type = supertype)
+            join f.declarations
+            where file = f.checked and file = "program";
+
+        const narrowed: Relation {
+            routine: Integer, type: Text, file: Text, start: Integer, end: Integer,
+        } = f.specializations
+            matching intersections
+            join (f.declarations rename {declaration as routine})
+            where file = f.checked;
+
+        const representing: Relation {
+            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+        } = intersections matching (f.selectors not matching f.inherited);
+
+        const unshared: Relation {
+            type: Text, supertype: Text, declaration: Integer, file: Text, start: Integer,
+            end: Integer,
+        } = intersections
+            join f.supertypes
+            matching (f.types project {type as supertype})
+            not matching represented;
+
+        const redundant: Relation {
+            type: Text, supertype: Text, other: Text, declaration: Integer, file: Text,
+            start: Integer, end: Integer,
+        } = join{
+            intersections,
+            f.supertypes,
+            f.supertypes rename {supertype as other},
+            proper_supertypes{f} rename {type as supertype, supertype as other},
+        };
+
+        const roots: Relation {type: Text} =
+            f.selectors
+            project {type}
+            not matching (f.supertypes matching represented);
+
+        const rooted: Relation {type: Text, root: Text} = union{
+            roots extend {root := type},
+            proper_supertypes{f} matching (roots rename {type as supertype})
+                rename {supertype as root},
+        };
+
+        const disjoint: Relation {
+            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+        } = intersections
+            matching (
+                join{f.supertypes, rooted rename {type as supertype}}
+                project {type, root}
+                where count{...{type}} > 1
+            );
+
+        const stored: Relation {type: Text, component: Text} = canonical{f};
+
+        const mismatched: Relation {
+            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+        } = intersections
+            not matching unshared
+            not matching disjoint
+            matching union{
+                join{stored, f.supertypes matching represented}
+                    not matching (stored rename {type as supertype}),
+                join{stored rename {type as supertype}, f.supertypes}
+                    not matching stored,
+            };
+    */
+    let cyclic = proper_supertypes(f)?
+        .and_relconst(&Relconst::equal("type", "supertype"))?
+        .project(&["type"])?;
+    let intersections = in_checked(&f.types.and(&several)?.and_not(&cyclic)?, f)?
+        .and(&constant("file", PROGRAM))?;
+    let narrowed = f
+        .specializations
+        .and(&intersections.project(&["type"])?)?
+        .rename("routine", "declaration")?;
+    report(found, &in_checked(&narrowed, f)?, |row| {
+        format!(
+            "`{}` has every value its supertypes have in common, so it has no constraint of its \
+             own",
+            row.text("type")
+        )
+    });
+    let representing =
+        intersections.and(&f.selectors.and_not(&f.inherited)?.project(&["type"])?)?;
+    report(found, &representing, |row| {
+        format!(
+            "`{}` has several supertypes, and a type with several can't have possible \
+             representations of its own yet",
+            row.text("type")
+        )
+    });
+    let unshared = intersections
+        .and(&f.supertypes)?
+        .and(&f.types.project(&["type"])?.rename("type", "supertype")?)?
+        .and_not(&represented)?;
+    report(found, &unshared, |row| {
+        format!(
+            "`{}` has the values its supertypes have in common, but `{}` has no possible \
+             representation, which a type with several supertypes needs of each of them",
+            row.text("type"),
+            row.text("supertype")
+        )
+    });
+    let redundant = intersections
+        .and(&f.supertypes)?
+        .and(&f.supertypes.rename("supertype", "other")?)?
+        .and(
+            &proper_supertypes(f)?.rename_all(&[("type", "supertype"), ("supertype", "other")])?,
+        )?;
+    report(found, &redundant, |row| {
+        format!(
+            "`{}` would have every value of `{}`, which is a subtype of `{}`, so it can't be a \
+             subtype of both",
+            row.text("type"),
+            row.text("supertype"),
+            row.text("other")
+        )
+    });
+    let roots = f
+        .selectors
+        .project(&["type"])?
+        .and_not(&f.supertypes.and(&represented)?.project(&["type"])?)?;
+    let rooted = roots
+        .extend(&[Attribute::new("root", Type::Text)], |tuple| {
+            vec![tuple[0].clone()]
+        })?
+        .or(&proper_supertypes(f)?
+            .and(&roots.rename("type", "supertype")?)?
+            .rename("supertype", "root")?)?;
+    let roots_of = f
+        .supertypes
+        .and(&rooted.rename("type", "supertype")?)?
+        .project(&["type", "root"])?;
+    let disjoint = intersections.and(&more_than_one(&roots_of, "root", &["type"])?)?;
+    report(found, &disjoint, |row| {
+        format!(
+            "`{}`'s supertypes have no values in common, so it would have none",
+            row.text("type")
+        )
+    });
+    let stored = canonical(f)?;
+    let holding = f.supertypes.and(&represented)?;
+    let mismatched = intersections
+        .and_not(&unshared.project(&["type"])?)?
+        .and_not(&disjoint.project(&["type"])?)?
+        .and(
+            &stored
+                .and(&holding)?
+                .and_not(&stored.rename("type", "supertype")?)?
+                .project(&["type"])?
+                .or(&stored
+                    .rename("type", "supertype")?
+                    .and(&holding)?
+                    .and_not(&stored)?
+                    .project(&["type"])?)?,
+        )?;
+    report(found, &mismatched, |row| {
+        format!(
+            "`{}`'s supertypes hold their values by different canonical components, which a \
+             type with several supertypes can't have yet",
             row.text("type")
         )
     });

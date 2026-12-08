@@ -124,6 +124,8 @@ pub(crate) struct Facts {
     /// `{routine}`: the selectors that types have by their supertypes' possible
     /// representations.
     pub inherited: Relation,
+    /// `{type}`: each type declared with a definition.
+    pub defined: Relation,
     /// `{routine, type}`: each subtype's constraint of its own, which says which of its
     /// supertypes' values are its, checked as the body of a function of the components of their
     /// possible representations, which ends with the condition and has no name.
@@ -450,6 +452,7 @@ impl Facts {
                 rows.canonical,
             )?,
             inherited: relation(&[("routine", Integer)], rows.inherited)?,
+            defined: relation(&[("type", Text)], rows.defined)?,
             specializations: relation(
                 &[("routine", Integer), ("type", Text)],
                 rows.specializations,
@@ -946,6 +949,7 @@ struct Rows {
     definitions: Vec<Vec<Value>>,
     canonical: Vec<Vec<Value>>,
     inherited: Vec<Vec<Value>>,
+    defined: Vec<Vec<Value>>,
     specializations: Vec<Vec<Value>>,
     transactions: Vec<Vec<Value>>,
     globals: Vec<Vec<Value>>,
@@ -1072,9 +1076,17 @@ impl Rows {
                             self.type_use(supertype);
                         }
                     }
-                    if let Some(definition) = &declaration.definition {
+                    // A type with several supertypes and no definition has the values they
+                    // have in common, and so their possible representations.
+                    if declaration.definition.is_some() || declaration.supertypes.len() > 1 {
                         let files: Vec<&File> = prelude.into_iter().chain([file]).collect();
-                        self.definition(&files, which, checked, &declaration.name, definition);
+                        self.definition(
+                            &files,
+                            which,
+                            checked,
+                            &declaration.name,
+                            declaration.definition.as_ref(),
+                        );
                     }
                 }
 
@@ -1220,20 +1232,23 @@ impl Rows {
             .push(vec![number.into(), expression.into()]);
     }
 
-    /// The definition of the type called `name`, among the types of `files`: for each of its
-    /// possible representations, its own and its supertypes', its components, its selector,
-    /// which is a function named after the type, whose parameters are the components, and the
-    /// constraint of each of its own, if it has one, checked as the body of a function of the
-    /// components that has no name, and so can't be called; and its constraint of its own, if it
-    /// has one, checked as the body of a function of its supertypes' components.
+    /// The definition of the type called `name`, among the types of `files`, if it has one: for
+    /// each of its possible representations, its own and its supertypes', its components, its
+    /// selector, which is a function named after the type, whose parameters are the components,
+    /// and the constraint of each of its own, if it has one, checked as the body of a function of
+    /// the components that has no name, and so can't be called; and its constraint of its own,
+    /// if it has one, checked as the body of a function of its supertypes' components.
     fn definition(
         &mut self,
         files: &[&File],
         which: &str,
         checked: bool,
         name: &Name,
-        definition: &TypeDefinition,
+        definition: Option<&TypeDefinition>,
     ) {
+        if definition.is_some() {
+            self.defined.push(vec![text(name)]);
+        }
         for (owner, representation) in representations(files, &name.text) {
             let own = owner.name.text == name.text;
             let parameters: Vec<Parameter> = representation
@@ -1298,7 +1313,7 @@ impl Rows {
             }
         }
 
-        if let Some(constraint) = &definition.constraint {
+        if let Some(constraint) = definition.and_then(|definition| definition.constraint.as_ref()) {
             let routine = self.declare(&constraint.span(), which);
             self.specializations.push(vec![routine.into(), text(name)]);
             if checked {

@@ -58,10 +58,13 @@
     type name, wherever it is used, must name a declared type.</p>
 
     <p>A type declared with a definition has the values its definition gives it (see <ref
-    to="defined-types"/>). A type declared without one has no selector. In the prelude, it is
-    built in, and the implementation makes its values. In a program, nothing could make a value
-    of it, so its values are only its subtypes': it is a <term>dummy type</term>, which must have
-    a subtype, or it would have no values at all.</p>
+    to="defined-types"/>). A type declared without one has no selector of its own. In the
+    prelude, it is built in, and the implementation makes its values. In a program, nothing could
+    make a value of it, so without supertypes, its values are only its subtypes': it is a
+    <term>dummy type</term>, which must have a subtype, or it would have no values at all. With
+    several supertypes, it has the values they have in common (see below). With one, it would
+    have every value of that supertype, so a subtype of a type with possible representations
+    needs a definition, with a constraint of its own.</p>
 
     <p>After <code>is</code>, a type declaration names the types it is an <term>immediate
     subtype</term> of: one, or several in braces, in no particular order, none of them more than
@@ -94,25 +97,46 @@ type Circle is Ellipse {
 };
     </example>
 
-    <p>Every value of a type with a definition has a <term>most specific type</term>: the most
-    specific of the types it is a value of, whose constraints of their own it meets.
+    <p>A program's type with several supertypes and no definition has every value they have in
+    common, and their possible representations, with their selectors. It has no constraint of its
+    own, which would leave some of those values of all of its supertypes but of no type that is a
+    subtype of them all. Its supertypes must each have possible representations, and be subtypes
+    of one type with possible representations, or they would have no values in common, and none
+    can be a subtype of another, or the type would have every value of that one:</p>
+
+    <example kind="declarations">
+type Box {
+    {width: Integer, height: Integer},
+};
+
+type Square is Box { constraint width = height };
+type Even is Box { constraint width mod 2 = 0 };
+type EvenSquare is {Square, Even};
+    </example>
+
+    <p>Every value of a type with a definition has a <term>most specific type</term>, which
+    is a subtype of every other type the value is of. A value is of the type with possible
+    representations that its type is, or is a subtype of, whose supertypes have none; of a
+    subtype with a constraint of its own if it is of that type's supertype and meets the
+    constraint; and of a type with several supertypes if it is of each of them.
     <code>Ellipse{a: 2, b: 2}</code> is a circle, since it meets Circle's constraint, and so is
     <code>Circle{a: 2, b: 2}</code>, by the selector Circle has from Ellipse's representation,
-    which also checks Circle's constraint, so that <code>Circle{a: 2, b: 1}</code> is a runtime
-    error (see <ref to="errors"/>). A value that meets the constraints of two immediate subtypes
-    of its type would have no most specific type, since no type is a subtype of both, which is a
-    runtime error too.</p>
+    which also checks that the value is a circle, so that <code>Circle{a: 2, b: 1}</code> is a
+    runtime error (see <ref to="errors"/>). <code>Box{width: 2, height: 2}</code> is an even
+    square. A value of two types that no type it is of is a subtype of both would have no most
+    specific type, which is a runtime error too: without EvenSquare, <code>Box{width: 2,
+    height: 2}</code> would be.</p>
 
     <p>A subtype can have possible representations of its own too, which an implementation
     relates to its supertype's (see <ref to="type-implementations"/>). Its components and its
     supertype's that have the same name are the same components.</p>
 
     <note>
-      <p>A subtype of a built-in type, which has no possible representation to constrain, a
-      type with a definition and more than one supertype with possible representations, and a
-      program's type with supertypes but no definition, whose values would be those its
-      supertypes have in common, aren't specified yet. Only the prelude can declare a type with
-      supertypes and no definition for now.</p>
+      <p>A subtype of a built-in type, which has no possible representation to constrain, a type
+      with several supertypes and possible representations of its own, or whose supertypes hold
+      their values by different canonical components (see <ref to="type-implementations"/>), and
+      a program's type with one supertype without possible representations, and no definition,
+      aren't specified yet.</p>
     </note>
 
     <example kind="declarations" valid="no">

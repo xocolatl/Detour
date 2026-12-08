@@ -3258,7 +3258,7 @@ fn supertypes_are_types_and_never_lead_back() {
     assert_eq!(
         problems(&src),
         [problem(
-            "`Name` has supertypes but no definition, which a program's types can't have yet",
+            "`Name` has a supertype but no definition, which a program's types can't have yet",
             "Name"
         )]
     );
@@ -4126,8 +4126,8 @@ fn a_dummy_type_has_only_its_subtypes_values() {
     );
     assert_eq!(problems(&src), []);
 
-    // One with no subtypes has no values, and one with supertypes would be the values they have
-    // in common, which isn't supported yet.
+    // One with no subtypes has no values, and one with several supertypes has the values they
+    // have in common, which needs them to have possible representations.
     let src = format!(
         "{PROGRAM}type Lonely;\n\
          type Common is {{Lonely, Other}};\n\
@@ -4139,8 +4139,9 @@ fn a_dummy_type_has_only_its_subtypes_values() {
         problems(&src),
         [
             problem(
-                "`Common` has supertypes but no definition, which a program's types can't have \
-                 yet",
+                "`Common` has the values its supertypes have in common, but `Lonely` has no \
+                 possible representation, which a type with several supertypes needs of each of \
+                 them",
                 "Common"
             ),
             problem(
@@ -4210,7 +4211,7 @@ fn a_subtype_constrains_its_supertypes_values() {
             ),
             problem(
                 "`Even` is a subtype of `Integer`, which has no possible representation, and \
-                 definitions of such subtypes aren't supported yet",
+                 subtypes of such types aren't supported yet",
                 "Even"
             ),
             problem(
@@ -4219,9 +4220,13 @@ fn a_subtype_constrains_its_supertypes_values() {
                 "true"
             ),
             problem(
-                "`Both` has more than one supertype with possible representations, which a type \
-                 with a definition can't have yet",
+                "`Both`'s supertypes have no values in common, so it would have none",
                 "Both"
+            ),
+            problem(
+                "`Both` has every value its supertypes have in common, so it has no constraint \
+                 of its own",
+                "true"
             ),
             problem(
                 "`Odd` has components named `n` of more than one type",
@@ -4236,6 +4241,75 @@ fn a_subtype_constrains_its_supertypes_values() {
                 "`Twin` has no supertype to take canonical components from, so its \
                  implementation names them",
                 "Twin"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_type_with_several_supertypes_has_the_values_they_share() {
+    // Its values are those of each of its supertypes, whose possible representations and
+    // selectors are its.
+    let src = format!(
+        "{PROGRAM}type Box {{ {{w: Integer, h: Integer}} }};\n\
+         type Square is Box {{ constraint w = h }};\n\
+         type Even is Box {{ constraint w mod 2 = 0 }};\n\
+         type EvenSquare is {{Square, Even}};\n\
+         procedure p{{}} [\n\
+             const s = EvenSquare{{w: 2, h: 2}};\n\
+             const b: Box = s;\n\
+             var w := s.w + s.h;\n\
+         ];"
+    );
+    assert_eq!(problems(&src), []);
+
+    // What it can't be, or isn't supported yet.
+    let src = format!(
+        "{PROGRAM}type Box {{ {{w: Integer, h: Integer}} }};\n\
+         type Square is Box {{ constraint w = h }};\n\
+         type Even is Box {{ constraint w mod 2 = 0 }};\n\
+         type Big is Box {{ {{size: Integer}}, constraint w > 9 }};\n\
+         implementation for type Big {{ w = size, h = size }} canonical {{size}};\n\
+         type Other {{ {{n: Integer}} }};\n\
+         type Whole is Box;\n\
+         type Narrowed is {{Square, Even}} {{ constraint w > 2 }};\n\
+         type Redundant is {{Square, Box}};\n\
+         type Disjoint is {{Square, Other}};\n\
+         type Differently is {{Square, Big}};\n\
+         type Builtin is {{Square, Integer}};"
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "`Whole` would have every value of `Box`, its only supertype, so it needs a \
+                 definition with a constraint of its own",
+                "Whole"
+            ),
+            problem(
+                "`Narrowed` has every value its supertypes have in common, so it has no \
+                 constraint of its own",
+                "w > 2"
+            ),
+            problem(
+                "`Redundant` would have every value of `Square`, which is a subtype of `Box`, so \
+                 it can't be a subtype of both",
+                "Redundant"
+            ),
+            problem(
+                "`Disjoint`'s supertypes have no values in common, so it would have none",
+                "Disjoint"
+            ),
+            problem(
+                "`Differently`'s supertypes hold their values by different canonical components, \
+                 which a type with several supertypes can't have yet",
+                "Differently"
+            ),
+            problem(
+                "`Builtin` has the values its supertypes have in common, but `Integer` has no \
+                 possible representation, which a type with several supertypes needs of each of \
+                 them",
+                "Builtin"
             ),
         ]
     );

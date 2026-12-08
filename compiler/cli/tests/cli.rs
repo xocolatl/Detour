@@ -602,6 +602,63 @@ fn a_subtype_halts_on_values_it_doesnt_have() {
     );
 }
 
+/// Rectangles, squares, rectangles of even width, and even squares, which are both, followed by
+/// `body`.
+fn boxes(name: &str, body: &str) -> String {
+    program(
+        name,
+        &format!(
+            r#"type Rectangle {{
+    {{width: Integer, height: Integer}}
+        constraint width > 0 and height > 0,
+}};
+
+type Square is Rectangle {{ constraint width = height }};
+type Even is Rectangle {{ constraint width mod 2 = 0 }};
+type EvenSquare is {{Square, Even}};
+
+{body}
+"#
+        ),
+    )
+}
+
+#[test]
+fn a_type_with_several_supertypes_has_the_values_they_share() {
+    // Each check that holds adds its bit: a rectangle that is a square and even is an even
+    // square, however it is selected; and squares, even rectangles, and even squares that are
+    // only those are selected by their own selectors and read.
+    let file = boxes(
+        "boxes.detour",
+        r#"program {var exit_code} [
+    var r: Rectangle := Rectangle{width: 2, height: 2};
+    var s: Rectangle := Square{width: 2, height: 2};
+    var e: Rectangle := Even{width: 2, height: 2};
+    var es: Rectangle := EvenSquare{width: 2, height: 2};
+    if r = s and s = e and e = es then [ exit_code := 1; ];
+    const odd = Square{width: 3, height: 3};
+    const wide = Even{width: 4, height: 1};
+    if odd.width = 3 and wide.height = 1 and EvenSquare{width: 4, height: 4}.height = 4 then [
+        exit_code := exit_code + 2;
+    ];
+];"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+
+    // A square of odd width is no even square.
+    let file = boxes(
+        "odd-square.detour",
+        "program {} [ const s = EvenSquare{width: 3, height: 3}; ];",
+    );
+    let output = detour(&["run", "--release", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "error: EvenSquare{height: 3, width: 3} doesn't meet a constraint of `EvenSquare`\n"
+    );
+}
+
 #[test]
 fn a_const_argument_is_the_value_when_the_call_is_made() {
     // `a` and `b` are both `t`, but changing `b` doesn't change `a`, which keeps the value

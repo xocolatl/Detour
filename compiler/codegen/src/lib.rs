@@ -111,7 +111,7 @@ use detour_syntax::ast::{
     Argument, Assignment, BinaryOperator, Block, Call, Combiner, ComponentDefinition, Computed,
     Constant, Expression, File, IfStatement, Implementation, Item, Jump, Local, Loop, Mode, Name,
     Operator, OperatorKind, Parameter, Renaming, Restrictor, Span, Statement, Test, Transaction,
-    TupleLiteral, TypeExpression, UnaryOperator,
+    TupleLiteral, TypeDeclaration, TypeExpression, UnaryOperator,
 };
 use detour_syntax::ast::{relation_type, tuple_type};
 use detour_syntax::parser::parse_type;
@@ -509,7 +509,10 @@ pub fn generate(
         if let Some(constraint) = generator.specializations.get(name) {
             generator.specialization(name, constraint, &mut out)?;
         }
-        if generator.specialized.contains_key(name) && generator.canonical.contains_key(name) {
+        if generator.lower.contains_key(name)
+            && generator.canonical.contains_key(name)
+            && generator.root(name) == name
+        {
             generator.most_specific(name, &mut out)?;
         }
         if generator.canonical.contains_key(name) {
@@ -701,9 +704,11 @@ struct Generator<'c> {
     supertypes: HashMap<&'c str, Vec<&'c str>>,
     /// The constraint of its own of each type with one, by the type's name.
     specializations: HashMap<&'c str, &'c Expression>,
-    /// The immediate subtypes of each type that have constraints of their own, which say which
-    /// of its values are theirs, by the names of both, in the order of the subtypes' names.
-    specialized: HashMap<&'c str, Vec<&'c str>>,
+    /// The immediate subtypes of each type whose values are some of its: those with constraints
+    /// of their own, and the program's types with several supertypes and no definition, which
+    /// have the values those have in common, by the names of both, in the order of the subtypes'
+    /// names.
+    lower: HashMap<&'c str, Vec<&'c str>>,
     /// How many temporaries the current routine has so far.
     temporaries: Cell<usize>,
     /// The temporaries the current statement needs declared before it.
@@ -807,16 +812,23 @@ impl<'c> Generator<'c> {
                 ))
             })
             .collect();
-        let mut specialized: HashMap<&str, Vec<&str>> = HashMap::new();
-        for ty in types().filter(|ty| specializations.contains_key(ty.name.text.as_str())) {
+        let intersection = |ty: &TypeDeclaration| {
+            ty.definition.is_none()
+                && ty.supertypes.len() > 1
+                && !representations(&files, &ty.name.text).is_empty()
+        };
+        let mut lower: HashMap<&str, Vec<&str>> = HashMap::new();
+        for ty in types()
+            .filter(|ty| specializations.contains_key(ty.name.text.as_str()) || intersection(ty))
+        {
             for supertype in &ty.supertypes {
-                specialized
+                lower
                     .entry(supertype.text.as_str())
                     .or_default()
                     .push(ty.name.text.as_str());
             }
         }
-        for subtypes in specialized.values_mut() {
+        for subtypes in lower.values_mut() {
             subtypes.sort();
         }
 
@@ -872,7 +884,7 @@ impl<'c> Generator<'c> {
             implementations,
             supertypes,
             specializations,
-            specialized,
+            lower,
             temporaries: Cell::new(0),
             pending: RefCell::new(Vec::new()),
             labels: Cell::new(0),
@@ -1619,54 +1631,79 @@ impl<'c> Generator<'c> {
                 given.join(", ")
             ));
         }
-        for specialized in self.lineage(ty) {
-            if !self.specializations.contains_key(specialized.as_str()) {
-                continue;
-            }
-            let holds = self.specialization_call(ty, &specialized, &mut known, "        ", out)?;
-            out.push_str(&format!(
-                "        if !{holds} {{\n            \
-                 ::detour_runtime::unmet(\"{ty}\", ::std::vec![{}]);\n        }}\n",
-                given.join(", ")
-            ));
+        // A type with subtypes, or a subtype, selects a value of its root type, and gives back
+        // the most specific type it is, which must be the type or one of its subtypes.
+        let root = self.root(ty);
+        if !self.lower.contains_key(root.as_str()) {
+            let selected = self.selected(ty, ty, &mut known, "        ", out)?;
+            out.push_str(&format!("        {selected}\n    }}\n"));
+            return Ok(());
         }
-        let selected = self.selected(ty, &mut known, "        ", out)?;
-        out.push_str(&format!("        {selected}\n    }}\n"));
+        let selected = self.selected(ty, &root, &mut known, "        ", out)?;
+        out.push_str(&format!(
+            "        let __value = self::__most_specific_{root}({selected});\n"
+        ));
+        if root == ty {
+            out.push_str("        __value\n    }\n");
+            return Ok(());
+        }
+        let fitting: Vec<String> = self
+            .descendants(ty)
+            .iter()
+            .map(|name| format!("\"{name}\""))
+            .collect();
+        out.push_str(&format!(
+            "        match __value.ty() {{\n            {} => __value,\n            \
+             _ => ::detour_runtime::unmet(\"{ty}\", ::std::vec![{}]),\n        }}\n    }}\n",
+            fitting.join(" | "),
+            given.join(", ")
+        ));
 
         Ok(())
     }
 
-    /// Rust `let`s that work out the canonical components of the type called `ty`, from those
-    /// `known` holds, and the Rust expression for the value they select, of `ty` or of the most
-    /// specific of its subtypes whose constraints of their own it meets.
+    /// Rust `let`s that work out the canonical components of the type called `selected`, from
+    /// those `known` holds, components of the type called `ty`, and the Rust expression for the
+    /// value of `selected` they select.
     fn selected(
         &self,
         ty: &str,
+        selected: &str,
         known: &mut Known,
         indent: &str,
         out: &mut String,
     ) -> Result<String, InternalError> {
-        let Some(canonical) = self.canonical.get(ty) else {
-            return internal(format!("`{ty}` has no canonical components"));
+        let Some(canonical) = self.canonical.get(selected) else {
+            return internal(format!("`{selected}` has no canonical components"));
         };
         let wanted: Vec<&str> = canonical.iter().map(String::as_str).collect();
         self.worked_out(ty, known, &wanted, indent, out)?;
-        let selected = canonical
+        let values = canonical
             .iter()
             .map(|component| {
                 let text = self.component_type(ty, component)?;
                 Ok(component_value(component, &text))
             })
             .collect::<Result<Vec<String>, InternalError>>()?;
-        let value = format!(
-            "::detour_runtime::select(\"{ty}\", ::std::vec![{}])",
-            selected.join(", ")
-        );
-        Ok(if self.specialized.contains_key(ty) {
-            format!("self::__most_specific_{ty}({value})")
-        } else {
-            value
-        })
+        Ok(format!(
+            "::detour_runtime::select(\"{selected}\", ::std::vec![{}])",
+            values.join(", ")
+        ))
+    }
+
+    /// The type with possible representations that the type called `ty` is, or is a subtype of,
+    /// whose supertypes have none: the type whose values are those of `ty`, its supertypes with
+    /// possible representations, and its subtypes, which the checker makes sure is one.
+    fn root(&self, ty: &str) -> String {
+        let mut root = ty;
+        while let Some(supertype) = self.supertypes.get(root).and_then(|supertypes| {
+            supertypes
+                .iter()
+                .find(|supertype| self.canonical.contains_key(**supertype))
+        }) {
+            root = supertype;
+        }
+        root.to_owned()
     }
 
     /// Rust `let`s that work out what the constraint of its own of the type called
@@ -1742,45 +1779,127 @@ impl<'c> Generator<'c> {
         )
     }
 
-    /// The function that gives back the value it is given, of the type called `ty`, as a value of
-    /// the most specific of `ty`'s subtypes whose constraints of their own it meets, held as that
-    /// subtype's values are, as a Rust item of the `program` module. It halts the program if the
-    /// value meets the constraints of more than one immediate subtype, since no type is a subtype
-    /// of both, and so the value would have no most specific type.
-    fn most_specific(&self, ty: &str, out: &mut String) -> Result<(), InternalError> {
-        let (Some(subtypes), Some(canonical)) = (self.specialized.get(ty), self.canonical.get(ty))
-        else {
-            return internal(format!("`{ty}` has no subtypes by constraint"));
+    /// The function that gives back the value it is given, of the root type called `root`, as a
+    /// value of its most specific type, held as that type's values are, as a Rust item of the
+    /// `program` module. It works out which of the types below `root` the value is of, each
+    /// after its supertypes: one with a constraint of its own, if it is of its supertype and
+    /// meets the constraint, and one with several supertypes, if it is of each. The most specific
+    /// type is the one of those that none of the others is a subtype of, and if there is more
+    /// than one, the value has no most specific type, which halts the program.
+    fn most_specific(&self, root: &str, out: &mut String) -> Result<(), InternalError> {
+        let Some(canonical) = self.canonical.get(root) else {
+            return internal(format!("`{root}` has no canonical components"));
         };
         out.push_str(&format!(
-            "\n    /// A value of `{ty}`, as a value of the most specific of its subtypes that it is.\n\
-             \x20   pub(super) fn __most_specific_{ty}(value: ::detour_runtime::DefinedValue) \
+            "\n    /// A value of `{root}`, as a value of the most specific type it is.\n\
+             \x20   pub(super) fn __most_specific_{root}(value: ::detour_runtime::DefinedValue) \
              -> ::detour_runtime::DefinedValue {{\n"
         ));
-        let mut known = self.held(ty, canonical, "        ", out)?;
-        let mut holding = Vec::new();
-        for (i, subtype) in subtypes.iter().enumerate() {
-            let holds = self.specialization_call(ty, subtype, &mut known, "        ", out)?;
-            out.push_str(&format!("        let __is_{i} = {holds};\n"));
-            holding.push(format!("__is_{i}"));
+        let known = self.held(root, canonical, "        ", out)?;
+        let ordered = self.ordered(root);
+        let flag = |name: &str| format!("__is_{name}");
+
+        // Which types the value is of.
+        for ty in ordered.iter().filter(|ty| *ty != root) {
+            let conditions: Vec<String> = self
+                .supertypes
+                .get(ty.as_str())
+                .into_iter()
+                .flatten()
+                .filter(|supertype| **supertype != root)
+                .map(|supertype| flag(supertype))
+                .collect();
+            out.push_str(&format!("        let {} = ", flag(ty)));
+            if !conditions.is_empty() {
+                out.push_str(&conditions.join(" && "));
+            }
+            let Some(supertype) = self.supertypes.get(ty.as_str()).and_then(|s| s.first()) else {
+                return internal(format!("`{ty}` has no supertype"));
+            };
+            if self.specializations.contains_key(ty.as_str()) {
+                if !conditions.is_empty() {
+                    out.push_str(" && ");
+                }
+                out.push_str("{\n");
+                let mut inner = known.clone();
+                let holds =
+                    self.specialization_call(supertype, ty, &mut inner, "            ", out)?;
+                out.push_str(&format!("            {holds}\n        }}"));
+            }
+            out.push_str(";\n");
         }
-        if subtypes.len() > 1 {
-            let names: Vec<String> = subtypes.iter().map(|name| format!("\"{name}\"")).collect();
+
+        // The most specific of them.
+        out.push_str(
+            "        let mut __most_specific: ::std::vec::Vec<&str> = ::std::vec::Vec::new();\n",
+        );
+        for ty in &ordered {
+            let below: Vec<String> = self
+                .descendants(ty)
+                .iter()
+                .filter(|name| *name != ty)
+                .map(|name| flag(name))
+                .collect();
+            let mut conditions = Vec::new();
+            if ty != root {
+                conditions.push(flag(ty));
+            }
+            if !below.is_empty() {
+                conditions.push(format!("!({})", below.join(" || ")));
+            }
             out.push_str(&format!(
-                "        if [{}].iter().filter(|is| **is).count() > 1 {{\n            \
-                 ::detour_runtime::overlapping(&value, &[{}]);\n        }}\n",
-                holding.join(", "),
-                names.join(", ")
+                "        if {} {{\n            __most_specific.push(\"{ty}\");\n        }}\n",
+                if conditions.is_empty() {
+                    "true".to_owned()
+                } else {
+                    conditions.join(" && ")
+                }
             ));
         }
-        for (i, subtype) in subtypes.iter().enumerate() {
-            out.push_str(&format!("        if __is_{i} {{\n"));
+        out.push_str(
+            "        if __most_specific.len() != 1 {\n            \
+             ::detour_runtime::overlapping(&value, &__most_specific);\n        }\n        \
+             match __most_specific[0] {\n",
+        );
+        for ty in &ordered {
+            if ty == root {
+                out.push_str(&format!("            \"{root}\" => value,\n"));
+                continue;
+            }
+            out.push_str(&format!("            \"{ty}\" => {{\n"));
             let mut inner = known.clone();
-            let selected = self.selected(subtype, &mut inner, "            ", out)?;
-            out.push_str(&format!("            return {selected};\n        }}\n"));
+            let selected = self.selected(ty, ty, &mut inner, "                ", out)?;
+            out.push_str(&format!("                {selected}\n            }}\n"));
         }
-        out.push_str("        value\n    }\n");
+        out.push_str(&format!(
+            "            _ => ::std::unreachable!(\"a type that isn't `{root}` or below it\"),\n        \
+             }}\n    }}\n"
+        ));
         Ok(())
+    }
+
+    /// The type called `root` and the types below it, each after its supertypes, and otherwise
+    /// in the order of their names.
+    fn ordered(&self, root: &str) -> Vec<String> {
+        let mut waiting: Vec<String> = self.descendants(root);
+        waiting.sort();
+        let mut ordered: Vec<String> = Vec::new();
+        while !waiting.is_empty() {
+            let ready = waiting.iter().position(|ty| {
+                ty == root
+                    || self
+                        .supertypes
+                        .get(ty.as_str())
+                        .into_iter()
+                        .flatten()
+                        .all(|supertype| ordered.iter().any(|done| done == supertype))
+            });
+            match ready {
+                Some(at) => ordered.push(waiting.remove(at)),
+                None => break,
+            }
+        }
+        ordered
     }
 
     /// Rust `let`s that read `canonical`, the canonical components of the type called `ty`, from
@@ -1867,7 +1986,7 @@ impl<'c> Generator<'c> {
     /// Whether `.` reads `component` of a value of the type called `ty` with a function of its
     /// own, rather than from where values of `ty` hold it.
     fn read_through(&self, ty: &str, component: &str) -> bool {
-        self.specialized.contains_key(ty)
+        self.lower.contains_key(ty)
             || !self
                 .canonical
                 .get(ty)
@@ -1899,7 +2018,7 @@ impl<'c> Generator<'c> {
                 continue;
             }
             found.push(name.to_owned());
-            if let Some(subtypes) = self.specialized.get(name) {
+            if let Some(subtypes) = self.lower.get(name) {
                 waiting.extend(subtypes.iter().copied());
             }
         }
@@ -4335,15 +4454,16 @@ struct Selector {
     constraint: Option<Expression>,
 }
 
-/// The selectors of the types the program, the second of `files`, declares with definitions:
-/// one for each of a type's possible representations, its own and its supertypes'. A type with
-/// one has one, named after it; one with several, one for each, numbered.
+/// The selectors of the types the program, the second of `files`, declares with possible
+/// representations: one for each of a type's possible representations, its own and its
+/// supertypes'. A type with one has one, named after it; one with several, one for each,
+/// numbered.
 fn selectors(files: &[&File; 2]) -> Vec<Selector> {
     files[1]
         .items
         .iter()
         .filter_map(|item| match item {
-            Item::Type(ty) if ty.definition.is_some() => Some(&ty.name),
+            Item::Type(ty) => Some(&ty.name),
             _ => None,
         })
         .flat_map(|name| {
