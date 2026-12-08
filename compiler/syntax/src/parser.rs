@@ -415,14 +415,7 @@ impl<'s> Parser<'s> {
             }
         }
 
-        // A definition of a subtype, such as `type Square is Rectangle { ... }`, is valid Detour
-        // that isn't handled yet.
         let definition = if self.at_symbol("{") {
-            if !supertypes.is_empty() {
-                let span = self.here();
-                self.unsupported(span, "definitions of subtypes");
-                return None;
-            }
             Some(self.type_definition()?)
         } else {
             None
@@ -835,6 +828,11 @@ impl<'s> Parser<'s> {
             };
             self.expect_symbol(":")?;
             let ty = self.type_with(Others::Nested)?;
+            if matches!(others, Others::Representation) && self.at_symbol("=") {
+                let span = self.here();
+                self.unsupported(span, "components worked out from a supertype's");
+                return None;
+            }
             if attributes.iter().any(|other| other.name.text == name.text) {
                 self.error(
                     name.span.clone(),
@@ -3610,8 +3608,11 @@ mod tests {
     #[test]
     fn valid_detour_not_handled_yet_is_reported_as_such() {
         assert_eq!(
-            problems("type Square is Rectangle { {side: Approximate := width}, };"),
-            [problem("definitions of subtypes aren't supported yet", "{")]
+            problems("type Square is Rectangle { {side: Approximate = width}, };"),
+            [problem(
+                "components worked out from a supertype's aren't supported yet",
+                "="
+            )]
         );
         assert_eq!(
             problems("procedure p{} [ call q{3.0}; ];"),
@@ -4415,6 +4416,18 @@ mod tests {
             problems("implementation for type T = {};"),
             [problem("expected `canonical`, found `;`", ";")]
         );
+    }
+
+    #[test]
+    fn a_subtype_can_have_a_definition() {
+        let src = "type PlaneFigure;\n\
+                   type Ellipse is PlaneFigure {\n    {a: Integer, b: Integer}\n        constraint a >= b,\n};";
+        assert_eq!(problems(src), []);
+        let Some(Item::Type(ellipse)) = parse(src).file.items.last().cloned() else {
+            panic!("Ellipse comes last");
+        };
+        assert_eq!(ellipse.supertypes[0].text, "PlaneFigure");
+        assert!(ellipse.definition.is_some());
     }
 
     #[test]

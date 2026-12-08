@@ -476,7 +476,9 @@ impl Value {
                 relation.relation().layout() == heading.attributes()
             }
             (Value::Tuple(tuple), Type::Tuple(heading)) => tuple.heading() == heading,
-            (Value::Defined(defined), Type::Defined(name)) => defined.ty() == &**name,
+            // Which types' values fit where, those of a type's subtypes among them, is the
+            // checker's to say: the engine knows the types by name, not the subtypes of each.
+            (Value::Defined(_), Type::Defined(_)) => true,
             _ => false,
         }
     }

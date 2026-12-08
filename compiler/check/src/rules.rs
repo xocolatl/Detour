@@ -317,19 +317,46 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
         )
     });
 
-    // A type a program declares without a definition would be built in.
+    // A type a program declares without a definition has no selector, and nothing else could
+    // make a value of it, so its values are its subtypes': it is a dummy type, which needs a
+    // subtype, or it has no values at all. One with supertypes, whose values would be those its
+    // supertypes have in common, isn't supported yet.
     /*
-        const declared_types: Relation {
+        const undefined: Relation {
             type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
         } = f.types
             not matching f.selectors
             join f.declarations
             where file = f.checked;
+
+        const empty: Relation {
+            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+        } = undefined
+            not matching f.supertypes
+            not matching (f.supertypes project {supertype as type});
+
+        const unsupported: Relation {
+            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+        } = undefined matching f.supertypes;
     */
-    let declared_types = in_checked(&f.types.and_not(&f.selectors.project(&["type"])?)?, f)?;
-    report(found, &declared_types, |row| {
+    let undefined = in_checked(&f.types.and_not(&f.selectors.project(&["type"])?)?, f)?;
+    let empty = undefined
+        .and_not(&f.supertypes.project(&["type"])?)?
+        .and_not(
+            &f.supertypes
+                .project(&["supertype"])?
+                .rename("supertype", "type")?,
+        )?;
+    report(found, &empty, |row| {
         format!(
-            "`{}` has no definition; only the prelude declares built-in types",
+            "`{}` has no definition and no subtypes, so it has no values",
+            row.text("type")
+        )
+    });
+    let unsupported = undefined.and(&f.supertypes.project(&["type"])?)?;
+    report(found, &unsupported, |row| {
+        format!(
+            "`{}` has supertypes but no definition, which a program's types can't have yet",
             row.text("type")
         )
     });
@@ -2390,6 +2417,48 @@ fn definitions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
             join f.declarations
             where file = f.checked and file <> "prelude";
     */
+    // A type with a definition can be a subtype of dummy types, whose values are only their
+    // subtypes', and has representations of its own then. A subtype of a type with values of its
+    // own would be defined by constraining that type, which isn't supported yet.
+    /*
+        const dummies: Relation {type: Text} =
+            f.types
+            not matching f.selectors
+            not matching f.supertypes
+            join f.declarations
+            where file = "program"
+            project {type};
+
+        const specialized: Relation {
+            type: Text, supertype: Text, declaration: Integer, file: Text, start: Integer,
+            end: Integer,
+        } = f.supertypes
+            matching f.selectors
+            not matching (dummies rename {type as supertype})
+            join f.types
+            join f.declarations
+            where file = f.checked;
+    */
+    let dummies = f
+        .types
+        .and_not(&f.selectors.project(&["type"])?)?
+        .and_not(&f.supertypes.project(&["type"])?)?
+        .and(&f.declarations.and(&constant("file", PROGRAM))?)?
+        .project(&["type"])?;
+    let specialized = f
+        .supertypes
+        .and(&f.selectors.project(&["type"])?)?
+        .and_not(&dummies.rename("type", "supertype")?)?
+        .and(&f.types)?;
+    report(found, &in_checked(&specialized, f)?, |row| {
+        format!(
+            "`{}` is a subtype of `{}`, which has values of its own, and definitions of such \
+             subtypes aren't supported yet",
+            row.text("type"),
+            row.text("supertype")
+        )
+    });
+
     if f.checked != PRELUDE {
         let redefined = f
             .operators
@@ -6490,11 +6559,16 @@ fn types_where(types: &Relation, form: fn(&TypeExpression) -> bool) -> Result<Re
 }
 
 /// `{type, values}`: those of the `type`s of `types` whose `=` and `<>` are the language's own,
-/// the procedure types, the tuple types, and the types with definitions, with what messages call
-/// their values: `"procedure values"`, `"tuples"`, or `"values"`. A type with a definition can
-/// have other operators too, by functions of the program's own.
+/// the procedure types, the tuple types, the types with definitions, and the program's types
+/// without, which are dummy types, with what messages call their values: `"procedure values"`,
+/// `"tuples"`, or `"values"`. Such a type can have other operators too, by functions of the
+/// program's own.
 fn equality_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
-    let defined = types.and(&f.selectors.project(&["type"])?)?;
+    let own = f.selectors.project(&["type"])?.or(&f
+        .types
+        .and(&f.declarations.and(&constant("file", PROGRAM))?)?
+        .project(&["type"])?)?;
+    let defined = types.and(&own)?;
     let mut rows: Vec<Vec<Value>> = Vec::new();
     for tuple in types.tuples() {
         let row = Row {

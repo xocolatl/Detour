@@ -154,7 +154,7 @@ fn only_the_prelude_declares_builtins() {
     assert_eq!(
         problems(&src),
         [problem(
-            "`Colour` has no definition; only the prelude declares built-in types",
+            "`Colour` has no definition and no subtypes, so it has no values",
             "Colour"
         )]
     );
@@ -174,7 +174,7 @@ fn types_must_exist_and_be_declared_once() {
         problems(&src),
         [
             problem(
-                "`Text` has no definition; only the prelude declares built-in types",
+                "`Text` has no definition and no subtypes, so it has no values",
                 "Text"
             ),
             problem("there is more than one type named `Text`", "Text"),
@@ -1158,7 +1158,7 @@ fn associative_operators_take_lists_of_operands() {
         found(check(&src), &src),
         [
             problem(
-                "`Word` has no definition; only the prelude declares built-in types",
+                "`Word` has no definition and no subtypes, so it has no values",
                 "Word"
             ),
             problem(
@@ -3258,7 +3258,7 @@ fn supertypes_are_types_and_never_lead_back() {
     assert_eq!(
         problems(&src),
         [problem(
-            "`Name` has no definition; only the prelude declares built-in types",
+            "`Name` has supertypes but no definition, which a program's types can't have yet",
             "Name"
         )]
     );
@@ -4099,6 +4099,57 @@ fn an_implementation_says_how_the_representations_correspond() {
             "`Text` has no definition, so it has no implementation",
             "Text"
         )]
+    );
+}
+
+#[test]
+fn a_dummy_type_has_only_its_subtypes_values() {
+    // A program's type without a definition is a dummy type: its subtypes' values fit where it
+    // is wanted, and it compares them, but it has no selector of its own.
+    let src = format!(
+        "{PROGRAM}type PlaneFigure;\n\
+         type Ellipse is PlaneFigure {{ {{a: Integer, b: Integer}} constraint a >= b }};\n\
+         function sides{{figure: PlaneFigure}} -> Integer [ 0 ];\n\
+         procedure p{{}} [\n\
+             var figure: PlaneFigure := Ellipse{{a: 2, b: 1}};\n\
+             var other: PlaneFigure := Ellipse{{a: 3, b: 1}};\n\
+             var same := figure = other;\n\
+             var none := sides{{figure: Ellipse{{a: 1, b: 1}}}};\n\
+             const figures = Relation {{figure: PlaneFigure}} {{ {{figure: Ellipse{{a: 1, b: 1}}}} }};\n\
+         ];"
+    );
+    assert_eq!(problems(&src), []);
+
+    // One with no subtypes has no values; one with supertypes would be the values they have in
+    // common, which isn't supported yet; and a subtype of a type with values of its own would be
+    // defined by constraining it, which isn't either.
+    let src = format!(
+        "{PROGRAM}type Lonely;\n\
+         type Common is {{Lonely, Other}};\n\
+         type Nobody;\n\
+         type Other {{ {{n: Integer}} }};\n\
+         type Sub is Other {{ {{m: Integer}} }};\n\
+         procedure p{{}} [ const v = Nobody{{}}; ];"
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "`Common` has supertypes but no definition, which a program's types can't have \
+                 yet",
+                "Common"
+            ),
+            problem(
+                "`Nobody` has no definition and no subtypes, so it has no values",
+                "Nobody"
+            ),
+            problem(
+                "`Sub` is a subtype of `Other`, which has values of its own, and definitions of \
+                 such subtypes aren't supported yet",
+                "Sub"
+            ),
+            problem("there is no function named `Nobody`", "Nobody"),
+        ]
     );
 }
 

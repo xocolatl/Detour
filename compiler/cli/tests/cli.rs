@@ -487,6 +487,35 @@ program {var exit_code} [
 }
 
 #[test]
+fn an_ellipse_is_a_plane_figure() {
+    // Each check that holds adds its bit: ellipses held as plane figures compare as values, and a
+    // relation of plane figures and a function of one take an ellipse.
+    let file = program(
+        "ellipse.detour",
+        r#"type PlaneFigure;
+
+type Ellipse is PlaneFigure {
+    {a: Integer, b: Integer}
+        constraint a >= b,
+};
+
+function sides{figure: PlaneFigure} -> Integer [ 0 ];
+
+program {var exit_code} [
+    const e = Ellipse{a: 2, b: 1};
+    var figure: PlaneFigure := e;
+    var same: PlaneFigure := Ellipse{a: 2, b: 1};
+    if figure = same and e.a = 2 then [ exit_code := 1; ];
+    const figures = Relation {figure: PlaneFigure} { {figure: e} };
+    if count{figures} = 1 and sides{figure: e} = 0 then [ exit_code := exit_code + 2; ];
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+}
+
+#[test]
 fn a_const_argument_is_the_value_when_the_call_is_made() {
     // `a` and `b` are both `t`, but changing `b` doesn't change `a`, which keeps the value
     // `t` had when the call was made, for a Text as for an Integer, and also when `a` is an

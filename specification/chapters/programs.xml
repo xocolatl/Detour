@@ -46,7 +46,7 @@
     <title>Type declarations</title>
 
     <grammar>
-      <production name="type-declaration"><t>type</t> <nt>name</nt> ( <t>is</t> <nt>supertypes</nt> | <nt>type-definition</nt> )? <t>;</t></production>
+      <production name="type-declaration"><t>type</t> <nt>name</nt> ( <t>is</t> <nt>supertypes</nt> )? <nt>type-definition</nt>? <t>;</t></production>
       <production name="supertypes"><nt>type-name</nt> | <t>{</t> <nt>type-name</nt> ( <t>,</t> <nt>type-name</nt> )* <t>,</t>? <t>}</t></production>
       <production name="type-name"><nt>name</nt></production>
       <production name="type-definition"><t>{</t> <nt>possible-representation</nt> ( <t>,</t> <nt>possible-representation</nt> )* <t>,</t>? <t>}</t></production>
@@ -57,8 +57,10 @@
     type name, wherever it is used, must name a declared type.</p>
 
     <p>A type declared with a definition has the values its definition gives it (see <ref
-    to="defined-types"/>), and a program can declare one. A type declared without one is built
-    in, which only the prelude can declare.</p>
+    to="defined-types"/>). A type declared without one has no selector. In the prelude, it is
+    built in, and the implementation makes its values. In a program, nothing could make a value
+    of it, so its values are only its subtypes': it is a <term>dummy type</term>, which must have
+    a subtype, or it would have no values at all.</p>
 
     <p>After <code>is</code>, a type declaration names the types it is an <term>immediate
     subtype</term> of: one, or several in braces, in no particular order, none of them more than
@@ -67,19 +69,31 @@
     type's <term>supertypes</term> are the types it is an immediate subtype of, their supertypes,
     and so on. No type can be its own supertype. A type is a <term>subtype</term> of each of its
     supertypes, and every value of a type is a value of each of its supertypes too (see <ref
-    to="subtypes"/>).</p>
+    to="subtypes"/>). A type with a definition can be a subtype of dummy types, as an ellipse is
+    a plane figure:</p>
+
+    <example kind="declarations">
+type PlaneFigure;
+
+type Ellipse is PlaneFigure {
+    {a: Integer, b: Integer}
+        constraint a >= b,
+};
+    </example>
 
     <note>
-      <p>Definitions of subtypes aren't specified yet, so a subtype has none, and only the
-      prelude can declare one for now.</p>
+      <p>A subtype of a type with values of its own, which would be defined by constraining that
+      type, and a program's type with supertypes but no definition, whose values would be those
+      its supertypes have in common, aren't specified yet. Only the prelude can declare such
+      types for now.</p>
     </note>
 
     <example kind="declarations" valid="no">
 type Name is Text;
     </example>
 
-    <p>A program can't declare <code>Name</code>, a subtype of Text without a definition,
-    which would be built in.</p>
+    <p>A program can't declare <code>Name</code>, a subtype of Text without a definition, for
+    now.</p>
   </section>
 
   <section id="aliases">
