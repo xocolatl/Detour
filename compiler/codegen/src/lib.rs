@@ -272,6 +272,22 @@ const BUILTINS: &[(&str, Builtin)] = {
             Function("::detour_runtime::approximate::divide"),
         ),
         (
+            "sqrt{operand: Approximate}",
+            Function("::detour_runtime::approximate::sqrt"),
+        ),
+        (
+            "sin{operand: Approximate}",
+            Function("::detour_runtime::approximate::sin"),
+        ),
+        (
+            "cos{operand: Approximate}",
+            Function("::detour_runtime::approximate::cos"),
+        ),
+        (
+            "atan2{y: Approximate, x: Approximate}",
+            Function("::detour_runtime::approximate::atan2"),
+        ),
+        (
             "concatenate{left: Text, right: Text}",
             Function("::detour_runtime::concatenate"),
         ),

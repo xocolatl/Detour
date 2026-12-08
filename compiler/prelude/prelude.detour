@@ -115,6 +115,16 @@ function min{relation: Relation {min: Text, ...}} -> Text;
 function all{relation: Relation {all: Boolean, ...}} -> Boolean;
 function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 
+-- Mathematics on Approximates. `sqrt` is the square root, which a negative number has none of.
+-- `sin` and `cos` take an angle in radians, and `atan2` gives the angle, in radians from -π to
+-- π, from the positive x axis to the line from the origin to the point (`x`, `y`), which is 0
+-- for the origin. As with the operators, a result that isn't zero but is too close to zero to
+-- be anything but zero is an error.
+function sqrt{operand: Approximate} -> Approximate;
+function sin{operand: Approximate} -> Approximate;
+function cos{operand: Approximate} -> Approximate;
+function atan2{y: Approximate, x: Approximate} -> Approximate;
+
 -- What the runtime supplies to a program: a program's own `program` declaration may ask for
 -- any of these, declared as here, though a constant can be of a supertype of its type.
 -- `exit_code` is the status the program ends with, starting at 0; it must be from 0 to 255 by

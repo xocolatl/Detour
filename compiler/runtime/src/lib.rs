@@ -959,6 +959,30 @@ pub mod approximate {
             "an Approximate",
         )
     }
+
+    /// `sqrt{operand}`.
+    #[inline]
+    pub fn sqrt(operand: Approximate) -> Approximate {
+        defined(approximate::sqrt(operand), "an Approximate")
+    }
+
+    /// `sin{operand}`.
+    #[inline]
+    pub fn sin(operand: Approximate) -> Approximate {
+        approximate::sin(operand)
+    }
+
+    /// `cos{operand}`.
+    #[inline]
+    pub fn cos(operand: Approximate) -> Approximate {
+        approximate::cos(operand)
+    }
+
+    /// `atan2{y, x}`.
+    #[inline]
+    pub fn atan2(y: Approximate, x: Approximate) -> Approximate {
+        defined(approximate::atan2(y, x), "an Approximate")
+    }
 }
 
 /// The result of an operation whose results are `kind`, such as "an Integer", or the error that
@@ -970,6 +994,7 @@ fn defined<T>(result: Result<T, Undefined>, kind: &str) -> T {
         Err(Undefined::TooLarge) => fail(&format!("the result is too large for {kind}")),
         Err(Undefined::TooSmall) => fail(&format!("the result is too close to zero for {kind}")),
         Err(Undefined::DivisionByZero) => fail("division by zero"),
+        Err(Undefined::NegativeSquareRoot) => fail("square root of a negative number"),
     }
 }
 

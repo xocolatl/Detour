@@ -244,6 +244,45 @@ fn approximates_are_floating_point_numbers() {
 }
 
 #[test]
+fn the_prelude_has_square_roots_sines_cosines_and_angles() {
+    // Each comparison that holds adds its bit. A quarter of the angle to (1, 1), times four, is
+    // the angle to (-1, 0), since multiplying by four is exact. `sqrt` is a relation too: joined
+    // with the relation of 4 and 9, it gives their square roots, which add up to 5.
+    let file = program(
+        "mathematics.detour",
+        r#"program {var exit_code} [
+    if sqrt{25e0} = 5e0 then [ exit_code := exit_code + 1; ];
+    if sin{0e0} = 0e0 and cos{0e0} = 1e0 then [ exit_code := exit_code + 2; ];
+    if atan2{y: 1e0, x: 1e0} * 4e0 = atan2{y: 0e0, x: -1e0} then [ exit_code := exit_code + 4; ];
+    if atan2{y: 0e0, x: 0e0} = 0e0 then [ exit_code := exit_code + 8; ];
+    const roots = Relation{ {operand: 4e0}, {operand: 9e0} } and sqrt;
+    if sum{roots rename {sqrt as sum}} = 5e0 then [ exit_code := exit_code + 16; ];
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(31), "{}", stderr(&output));
+
+    // A negative number has no square root, and an angle too close to zero is no angle.
+    for (name, expression, message) in [
+        ("negative", "sqrt{-1e0}", "square root of a negative number"),
+        (
+            "angle",
+            "atan2{y: 1e-300, x: 1e300}",
+            "the result is too close to zero for an Approximate",
+        ),
+    ] {
+        let file = program(
+            &format!("mathematics-{name}.detour"),
+            &format!("program {{}} [ var a := {expression}; ];\n"),
+        );
+        let output = detour(&["run", "--release", &file]);
+        assert_eq!(output.status.code(), Some(1), "{expression}");
+        assert_eq!(stderr(&output), format!("error: {message}\n"));
+    }
+}
+
+#[test]
 fn a_const_argument_is_the_value_when_the_call_is_made() {
     // `a` and `b` are both `t`, but changing `b` doesn't change `a`, which keeps the value
     // `t` had when the call was made, for a Text as for an Integer, and also when `a` is an

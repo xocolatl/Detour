@@ -471,6 +471,8 @@ pub enum Undefined {
     TooSmall,
     /// The right operand of `div`, `mod`, or `/` is zero.
     DivisionByZero,
+    /// The operand of `sqrt` is negative.
+    NegativeSquareRoot,
 }
 
 /// The value of an Integer operation on machine words: `fast`, if it fits in one, and otherwise
@@ -621,6 +623,46 @@ pub mod approximate {
         }
 
         Ok(quotient)
+    }
+
+    /// `sqrt{operand}`: the square root, which IEEE 754 rounds to the nearest Approximate. A
+    /// negative number has none.
+    #[inline]
+    pub fn sqrt(operand: Approximate) -> Result<Approximate, Undefined> {
+        if operand.value() < 0.0 {
+            return Err(Undefined::NegativeSquareRoot);
+        }
+
+        finite(operand.value().sqrt())
+    }
+
+    /// `sin{operand}`, the sine of an angle in radians, which every Approximate has.
+    #[inline]
+    pub fn sin(operand: Approximate) -> Approximate {
+        // A sine is from -1 to 1, so finite, and it is zero only for zero, since no other
+        // Approximate is a multiple of π.
+        Approximate::new(operand.value().sin()).unwrap_or(operand)
+    }
+
+    /// `cos{operand}`, the cosine of an angle in radians, which every Approximate has.
+    #[inline]
+    pub fn cos(operand: Approximate) -> Approximate {
+        // A cosine is from -1 to 1, so finite.
+        Approximate::new(operand.value().cos()).unwrap_or(operand)
+    }
+
+    /// `atan2{y, x}`: the angle in radians, from -π to π, from the positive x axis to the line
+    /// from the origin to the point (`x`, `y`). IEEE 754 makes it 0 for the origin, and for a
+    /// point on the positive x axis. It is too close to zero to be anything but zero for a point
+    /// just off that axis but very far along it.
+    #[inline]
+    pub fn atan2(y: Approximate, x: Approximate) -> Result<Approximate, Undefined> {
+        let angle = finite(y.value().atan2(x.value()))?;
+        if angle.value() == 0.0 && y.value() != 0.0 {
+            return Err(Undefined::TooSmall);
+        }
+
+        Ok(angle)
     }
 }
 
@@ -788,6 +830,33 @@ mod tests {
         for zero in zeros {
             assert!(zero.unwrap().value().is_sign_positive());
         }
+    }
+
+    #[test]
+    fn square_roots_sines_cosines_and_angles() {
+        use approximate::*;
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let a = |value: f64| Approximate::new(value).unwrap();
+        assert_eq!(sqrt(a(25.0)), Ok(a(5.0)));
+        assert_eq!(sqrt(a(2.0)), Ok(a(std::f64::consts::SQRT_2)));
+        assert_eq!(sqrt(a(0.0)), Ok(a(0.0)));
+        assert_eq!(sqrt(a(-1.0)), Err(Undefined::NegativeSquareRoot));
+        assert_eq!(sqrt(a(-5e-324)), Err(Undefined::NegativeSquareRoot));
+
+        assert_eq!(sin(a(0.0)), a(0.0));
+        assert_eq!(sin(a(FRAC_PI_2)), a(1.0));
+        assert_eq!(sin(a(5e-324)), a(5e-324));
+        assert_eq!(cos(a(0.0)), a(1.0));
+        assert_eq!(cos(a(PI)), a(-1.0));
+
+        assert_eq!(atan2(a(0.0), a(0.0)), Ok(a(0.0)));
+        assert_eq!(atan2(a(0.0), a(1.0)), Ok(a(0.0)));
+        assert_eq!(atan2(a(0.0), a(-1.0)), Ok(a(PI)));
+        assert_eq!(atan2(a(1.0), a(0.0)), Ok(a(FRAC_PI_2)));
+        assert_eq!(atan2(a(-1.0), a(0.0)), Ok(a(-FRAC_PI_2)));
+        assert_eq!(atan2(a(-1e-300), a(-1.0)), Ok(a(-PI)));
+        assert_eq!(atan2(a(1e-300), a(1e300)), Err(Undefined::TooSmall));
+        assert_eq!(atan2(a(-1e-300), a(1e300)), Err(Undefined::TooSmall));
     }
 
     #[test]
