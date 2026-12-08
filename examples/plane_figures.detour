@@ -1,0 +1,236 @@
+-- The geometric types of Date's *Type Inheritance and Relational Theory* (2016): the plane
+-- figures of Fig. 3.1, ellipses and polygons, with the quadrilaterals of Figs. 14.1, 15.2, and
+-- 15.3 in one type graph under the polygons, and TTM's POINT, with two representations.
+--
+-- A type's definition gives a possible representation, in braces, and a constraint after it. A
+-- subtype has its supertypes' representations without restating them, and its constraint says
+-- which of their values are its own. A type with several supertypes and no definition has the
+-- values that are in all of them: a rectangle is a parallelogram that is an isosceles
+-- trapezoid.
+--
+-- Date leaves the operators his constraints use undefined (COLLINEAR, LD, SD, and so on); here
+-- they are functions, at the end. Lengths are compared squared, which says the same.
+
+-- A length, which is never negative (TTM's LENGTH).
+type Length {
+    {value: Approximate}
+        constraint value >= 0e0,
+};
+
+function greater_or_equal{left: Length, right: Length} -> Boolean [
+    left.value >= right.value
+];
+
+-- An angle in radians, from -π to π, the range that `atan2` gives (TTM's ANGLE goes from 0 to
+-- just below 2π).
+type Angle {
+    {radians: Approximate}
+        constraint radians >= -pi and radians <= pi,
+};
+
+-- A point in the plane, by its cartesian coordinates, `x` and `y`, or by its polar ones: its
+-- distance `r` from the origin, and the angle `theta` from the x axis to the line from the
+-- origin to it (TTM's POINT, DTATRM chapter 6). It isn't a plane figure: it is what plane
+-- figures are made of, so it is a root type of its own, as Date's POINT is.
+--
+-- Both selectors are named `Point`, told apart by their parameters' names as overloads are, so
+-- these two are the same point:
+--
+--     Point{x: 1e0, y: 0e0}
+--     Point{r: Length{1e0}, theta: Angle{0e0}}
+--
+-- The origin's angle is 0, so that every point has just one polar representation.
+type Point {
+    {x: Approximate, y: Approximate},
+    {r: Length, theta: Angle}
+        constraint r = Length{0e0} implies theta = Angle{0e0}
+};
+
+-- The declaration says what a point is. How its representations correspond is its
+-- implementation, apart from it (todo-list/type-implementations.detour): the cartesian
+-- components decide whether two points are equal, and the polar ones are worked out from them,
+-- and they from the polar ones, which the compiler can't do by itself, since `sqrt` and `atan2`
+-- don't run backwards. An Approximate rounds, so the two ways aren't exact inverses:
+-- `Point{r: p.r, theta: p.theta}` can differ from `p` in its last digits.
+implementation for type Point {
+    x = r.value * cos{theta.radians},
+    y = r.value * sin{theta.radians},
+    r = Length{sqrt{x * x + y * y}},
+    theta = Angle{atan2{x, y}},
+}
+canonical {x, y};
+
+-- Every plane figure is an ellipse or a polygon, so this type has no representation of its own:
+-- its values are its subtypes' (Date's dummy type). A program's type without a definition has no
+-- selector, and nothing else could make a value of it, so it can only be such a type.
+type PlaneFigure;
+
+
+/*-------------------------------------------------------------------------------------------------
+ *
+ * Ellipses
+ *
+ *-------------------------------------------------------------------------------------------------
+ */
+
+-- An ellipse, by its major and minor semiaxes, `a` and `b`, and its center. Like Date's, it says
+-- nothing about which way it faces.
+type Ellipse is PlaneFigure {
+    {a: Length, b: Length, center: Point}
+        constraint a >= b,
+};
+
+-- A circle is an ellipse whose semiaxes are equal, and is also represented by its radius and its
+-- center.
+type Circle is Ellipse {
+    {radius: Length, center: Point},
+    constraint a = b,
+};
+
+implementation for type Circle {
+    a = radius,
+    b = radius,
+}
+canonical {radius, center};
+
+
+/*-------------------------------------------------------------------------------------------------
+ *
+ * Polygons
+ *
+ *-------------------------------------------------------------------------------------------------
+ */
+
+-- A polygon's vertices, numbered in order from 1, each joined by a side to the next, and the
+-- last to the first.
+type alias Vertices = Relation {number: Integer, vertex: Point};
+
+-- A polygon, by its vertices (Date's exercise 2.10). No two vertices share a number or a point.
+-- As Date notes, this representation is incomplete: the same polygon can be listed starting
+-- from any vertex, and either way around.
+type Polygon is PlaneFigure {
+    {vertices: Vertices}
+        constraint count{vertices} >= 3
+            and count{vertices project {number}} = count{vertices}
+            and count{vertices project {vertex}} = count{vertices}
+            and not exists{vertices where number < 1 or number > count{vertices}},
+};
+
+-- A polygon whose sides are all equally long.
+type Equilateral is Polygon {
+    constraint
+        count{vertices extend {length := squared_side{vertices, n: number}} project {length}} = 1,
+};
+
+type Quadrilateral is Polygon {
+    constraint count{vertices} = 4,
+};
+
+-- A quadrilateral with at least one pair of opposite sides parallel.
+type Trapezoid is Quadrilateral {
+    constraint parallel_to_opposite{vertices, n: 1} or parallel_to_opposite{vertices, n: 2},
+};
+
+-- A quadrilateral that is the same on both sides of one of its diagonals, and has no interior
+-- angle greater than 180 degrees.
+type Kite is Quadrilateral {
+    constraint (symmetric_about{vertices, n: 1} or symmetric_about{vertices, n: 2})
+        and convex{vertices},
+};
+
+-- A quadrilateral whose vertices are all on one circle.
+type CyclicQuadrilateral is Quadrilateral {
+    constraint concyclic{vertices},
+};
+
+-- A trapezoid whose other pair of opposite sides is parallel too.
+type Parallelogram is Trapezoid {
+    constraint parallel_to_opposite{vertices, n: 1} and parallel_to_opposite{vertices, n: 2},
+};
+
+-- The types with several supertypes, each the values that all of them have.
+type IsoscelesTrapezoid is {Trapezoid, CyclicQuadrilateral};
+type RightKite is {Kite, CyclicQuadrilateral};
+type Rectangle is {Parallelogram, IsoscelesTrapezoid};
+type Rhombus is {Parallelogram, Kite, Equilateral};
+type Square is {Rectangle, RightKite, Rhombus};
+
+
+/*-------------------------------------------------------------------------------------------------
+ *
+ * What the constraints use
+ *
+ *-------------------------------------------------------------------------------------------------
+ */
+
+-- Vertex `n` of a polygon, counting on from the last vertex to the first again, so that the
+-- vertex after the last is the first.
+function corner{vertices: Vertices, n: Integer} -> Point [
+    tuple_from{vertices where number = (n - 1) mod count{vertices} + 1}.vertex
+];
+
+-- The square of the distance between two points.
+function squared_distance{from: Point, to: Point} -> Approximate [
+    (to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y)
+];
+
+-- The square of the length of a polygon's side `n`, from vertex `n` to the next.
+function squared_side{vertices: Vertices, n: Integer} -> Approximate [
+    squared_distance{from: corner{vertices, n}, to: corner{vertices, n: n + 1}}
+];
+
+-- Positive when `c` is to the left of the line from `a` through `b`, negative when it is to the
+-- right, and zero when the three points are on one line.
+function turn{a: Point, b: Point, c: Point} -> Approximate [
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+];
+
+-- Whether the line through `a` and `b` is parallel to the line through `c` and `d`.
+function parallel{a: Point, b: Point, c: Point, d: Point} -> Boolean [
+    (b.x - a.x) * (d.y - c.y) = (b.y - a.y) * (d.x - c.x)
+];
+
+-- Whether a quadrilateral's side `n` is parallel to the side opposite it.
+function parallel_to_opposite{vertices: Vertices, n: Integer} -> Boolean [
+    parallel{
+        a: corner{vertices, n},
+        b: corner{vertices, n: n + 1},
+        c: corner{vertices, n: n + 2},
+        d: corner{vertices, n: n + 3},
+    }
+];
+
+-- Whether a quadrilateral is the same on both sides of its diagonal from vertex `n` to the
+-- vertex opposite: the two sides that meet at each end of that diagonal are equally long.
+function symmetric_about{vertices: Vertices, n: Integer} -> Boolean [
+    squared_side{vertices, n: n + 3} = squared_side{vertices, n}
+        and squared_side{vertices, n: n + 1} = squared_side{vertices, n: n + 2}
+];
+
+-- Whether a polygon never turns left, or never turns right, as it goes around: then none of its
+-- interior angles is greater than 180 degrees.
+function convex{vertices: Vertices} -> Boolean [
+    const turns = vertices extend {turning := turn{
+        a: vertex,
+        b: corner{vertices, n: number + 1},
+        c: corner{vertices, n: number + 2},
+    }};
+    not exists{turns where turning < 0e0} or not exists{turns where turning > 0e0}
+];
+
+-- Whether a quadrilateral's vertices are all on one circle. With its fourth vertex `d` taken as
+-- the origin, each of the others lifts to the point (x, y, x² + y²), and the four points are on
+-- one circle exactly when those three lifted points and the origin are on one plane: when the
+-- determinant below is zero.
+function concyclic{vertices: Vertices} -> Boolean [
+    const a = corner{vertices, n: 1};
+    const b = corner{vertices, n: 2};
+    const c = corner{vertices, n: 3};
+    const d = corner{vertices, n: 4};
+    squared_distance{from: d, to: a} * turn{a: d, b, c}
+        - squared_distance{from: d, to: b} * turn{a: d, b: a, c}
+        + squared_distance{from: d, to: c} * turn{a: d, b: a, c: b}
+        = 0e0
+];
+
+program {} [];
