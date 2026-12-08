@@ -292,6 +292,18 @@ const BUILTINS: &[(&str, Builtin)] = {
             "concatenate{left: Text, right: Text}",
             Function("::detour_runtime::concatenate"),
         ),
+        (
+            "to_text{value: Boolean}",
+            Function("::detour_runtime::to_text::boolean"),
+        ),
+        (
+            "to_text{value: Integer}",
+            Function("::detour_runtime::to_text::integer"),
+        ),
+        (
+            "to_text{value: Approximate}",
+            Function("::detour_runtime::to_text::approximate"),
+        ),
     ]
 };
 
@@ -5358,6 +5370,22 @@ mod program {
             "pub(super) static __constant_tau: ::std::sync::LazyLock<::detour_runtime::Approximate>",
         );
         contains(&rust, "*crate::prelude::__constant_pi");
+    }
+
+    #[test]
+    fn to_text_is_built_in_but_for_a_text_which_is_itself() {
+        let rust = generated(
+            "program {output} [ call write_line{stream: output, \
+             line: to_text{1} || to_text{2e0} || to_text{true} || to_text{\"t\"}}; ];",
+        );
+        contains(&rust, "::detour_runtime::to_text::integer(&");
+        contains(&rust, "::detour_runtime::to_text::approximate(");
+        contains(&rust, "::detour_runtime::to_text::boolean(");
+        contains(&rust, "crate::prelude::to_text(");
+        contains(
+            &rust,
+            "    pub(super) fn to_text(value: &::detour_runtime::Text) -> ::detour_runtime::Text {",
+        );
     }
 
     #[test]

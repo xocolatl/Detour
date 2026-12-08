@@ -78,6 +78,16 @@ function quotient{left: Approximate, right: Approximate} -> Approximate;
 -- `||`, which joins two texts.
 function concatenate{left: Text, right: Text} -> Text;
 
+-- The text of a value: its literal, as `to_text{true}` is "true", `to_text{-7}` "-7", and
+-- `to_text{5e-1}` "5e-1", which always has an exponent, but a Text's text is itself, not its
+-- quoted literal. The other types have none yet.
+function to_text{value: Boolean} -> Text;
+function to_text{value: Integer} -> Text;
+function to_text{value: Text} -> Text [
+    value
+];
+function to_text{value: Approximate} -> Text;
+
 -- The number of tuples in `relation`, which can be a relation of any type: `...` in a heading,
 -- which only the prelude's functions' parameters have, stands for any other attributes.
 function count{relation: Relation {...}} -> Integer;

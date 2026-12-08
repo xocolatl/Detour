@@ -221,6 +221,31 @@ pub fn concatenate(left: &Text, right: &Text) -> Text {
     operators::concatenate(left, right)
 }
 
+/// `to_text{value}`: the text of a value of one of the built-in types, its literal. A Text's is
+/// itself, which the prelude says in Detour.
+pub mod to_text {
+    use detour_algebra::{Approximate, Integer, Text};
+
+    /// A Boolean's text: `true` or `false`.
+    #[inline]
+    pub fn boolean(value: bool) -> Text {
+        Text::from(if value { "true" } else { "false" })
+    }
+
+    /// An Integer's text: its digits, after `-` where it is negative.
+    #[inline]
+    pub fn integer(value: &Integer) -> Text {
+        Text::from(value.to_string())
+    }
+
+    /// An Approximate's text: the shortest literal that reads back as the same value, which
+    /// always has an exponent, as `5e-1` and `5.25e0` do.
+    #[inline]
+    pub fn approximate(value: Approximate) -> Text {
+        Text::from(value.to_string())
+    }
+}
+
 /// The value of a relation literal: the relation whose heading has these attributes, in the order
 /// of their names, and these tuples, each with its values in that order. Equal tuples are one.
 pub fn relation(heading: &[(&str, Type)], tuples: Vec<Vec<Value>>) -> Relation {

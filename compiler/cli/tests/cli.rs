@@ -660,6 +660,30 @@ fn a_type_with_several_supertypes_has_the_values_they_share() {
 }
 
 #[test]
+fn a_built_in_value_prints_as_its_literal() {
+    // A Boolean's, an Integer's, and an Approximate's text is its literal, the Approximate's
+    // with its exponent, and a Text's is itself.
+    let file = program(
+        "to-text.detour",
+        r#"program {output} [
+    call write_line{stream: output, line: "the answer: " || to_text{42}};
+    call write_line{stream: output, line: to_text{-7} || " " || to_text{5e-1} || " " || to_text{5.25e0}};
+    call write_line{stream: output, line: to_text{1e0 / 3e0} || " " || to_text{2 < 3} || " " || to_text{false}};
+    call write_line{stream: output, line: to_text{"itself"}};
+    call write_line{stream: output, line: to_text{100000000000000000000 * 100000000000000000000}};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "the answer: 42\n-7 5e-1 5.25e0\n3.333333333333333e-1 true false\nitself\n\
+         10000000000000000000000000000000000000000\n"
+    );
+}
+
+#[test]
 fn a_const_argument_is_the_value_when_the_call_is_made() {
     // `a` and `b` are both `t`, but changing `b` doesn't change `a`, which keeps the value
     // `t` had when the call was made, for a Text as for an Integer, and also when `a` is an

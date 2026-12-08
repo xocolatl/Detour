@@ -56,6 +56,13 @@ function quotient{left: Approximate, right: Approximate} -> Approximate;
 
 function concatenate{left: Text, right: Text} -> Text;
 
+function to_text{value: Boolean} -> Text;
+function to_text{value: Integer} -> Text;
+function to_text{value: Text} -> Text [
+    value
+];
+function to_text{value: Approximate} -> Text;
+
 function count{relation: Relation {...}} -> Integer;
 
 function exists{relation: Relation {...}} -> Boolean [
@@ -113,6 +120,19 @@ function atan2{y: Approximate, x: Approximate} -> Approximate;
   as the sections on operations on Integers, Approximates, and Texts, and on comparisons and
   Booleans, describe (see <ref to="integer-operations"/>, <ref to="approximate-operations"/>,
   <ref to="text-operations"/>, and <ref to="boolean-operations"/>).</p>
+
+  <p><code>to_text</code> gives the text of a Boolean, an Integer, an Approximate, or a Text:
+  its literal (see <ref to="literals"/>), as <code>true</code>'s is "true", <code>-7</code>'s
+  "-7", and <code>5e-1</code>'s "5e-1", the shortest that reads back as the same value, with
+  its exponent always there; but a Text's text is itself, not its quoted literal. No other type
+  has one yet.</p>
+
+  <example kind="program" exit="0" output="-7 is -7&#10;2.5e-1 true&#10;">
+program {output} [
+    call write_line{stream: output, line: "-7 is " || to_text{-7}};
+    call write_line{stream: output, line: to_text{1e0 / 4e0} || " " || to_text{2 &lt; 3}};
+];
+  </example>
 
   <p><code>count</code> gives the number of tuples in a relation of any type, a Boolean
   included (see <ref to="relation-types"/>).</p>
