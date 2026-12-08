@@ -113,11 +113,13 @@ pub(crate) struct Facts {
     /// `{statement, routine, start, end}`: each transaction statement, with its routine and
     /// where its keyword is.
     pub transactions: Relation,
-    /// `{declaration, variable}`: each global variable, by its declaration, with its name.
+    /// `{declaration, variable}`: each global variable and global constant, by its declaration,
+    /// with its name.
     pub globals: Relation,
-    /// `{declaration, type}`: the type of each global variable declared with one.
+    /// `{declaration, type}`: the type of each global declared with one.
     pub global_types: Relation,
-    /// `{declaration, expression}`: the value each global variable is declared with, if any.
+    /// `{declaration, expression}`: the value each global is declared with, if any, which every
+    /// constant is.
     pub global_initializers: Relation,
     /// `{routine, name, kind}`: every function and procedure. `kind` is `"function"` or
     /// `"procedure"`.
@@ -157,7 +159,7 @@ pub(crate) struct Facts {
     /// `{declaration, routine, variable, statement}`: every local variable and local constant in
     /// the program, the routine it is in, and the statement that declares it.
     pub locals: Relation,
-    /// `{declaration}`: the locals that are constants.
+    /// `{declaration}`: the locals and the globals that are constants.
     pub constants: Relation,
     /// `{declaration, type}`: the local variables declared with a type.
     pub local_types: Relation,
@@ -343,14 +345,18 @@ pub(crate) struct Facts {
 
 impl Facts {
     /// Gathers the facts about `prelude` and `program`, checking the program. Without a program,
-    /// the prelude is checked on its own.
+    /// the prelude is checked on its own. `constant_types` are the types of the prelude's
+    /// constants declared without one, by name, which the prelude's own check works out from
+    /// their values, since a program's check doesn't look at them.
     pub(crate) fn gather(
         prelude: &File,
         program: Option<&File>,
         aliases: &Aliases,
+        constant_types: &HashMap<String, String>,
     ) -> Result<Facts, Error> {
         let mut rows = Rows {
             alias_types: aliases.clone(),
+            constant_types: constant_types.clone(),
             ..Rows::default()
         };
         rows.file(prelude, PRELUDE, program.is_none(), None);
@@ -842,6 +848,9 @@ struct Rows {
     last_number: i64,
     /// What each alias stands for, so that a type's text is that of the type it names.
     alias_types: Aliases,
+    /// The types of the prelude's constants declared without one, by name, when a program is
+    /// checked.
+    constant_types: HashMap<String, String>,
     types: Vec<Vec<Value>>,
     aliases: Vec<Vec<Value>>,
     alias_uses: Vec<Vec<Value>>,
@@ -999,6 +1008,7 @@ impl Rows {
                 }
 
                 Item::Global(global) => self.global(which, checked, global),
+                Item::Constant(constant) => self.global_constant(which, checked, constant),
             }
         }
     }
@@ -1072,6 +1082,43 @@ impl Rows {
             self.global_initializers
                 .push(vec![number.into(), expression.into()]);
         }
+    }
+
+    /// A global constant, declared in `file`: a global whose value is evaluated by a statement
+    /// of its own, as a global variable's is, and that is a constant, as a local constant is.
+    /// Where its value isn't checked, as the prelude's constants' aren't when a program is, its
+    /// type is the one it is declared with, or else the one the prelude's own check gave it.
+    fn global_constant(&mut self, which: &str, checked: bool, constant: &Constant) {
+        let number = self.declare(&constant.name.span, which);
+        self.globals.push(vec![number.into(), text(&constant.name)]);
+        self.constants.push(vec![number.into()]);
+        let ty = match &constant.ty {
+            Some(ty) => Some(self.alias_types.text(ty)),
+            None if !checked => self.constant_types.get(&constant.name.text).cloned(),
+            None => None,
+        };
+        if let Some(ty) = ty {
+            self.global_types.push(vec![number.into(), ty.into()]);
+        }
+        if !checked {
+            return;
+        }
+
+        if let Some(ty) = &constant.ty {
+            self.type_uses_in(ty, "global");
+        }
+        let (statement, block) = (self.number(), self.number());
+        let place = Place {
+            routine: number,
+            which,
+            enclosing: Vec::new(),
+            loops: Vec::new(),
+            commit: None,
+        };
+        self.place_statement(&place, statement, block, 0);
+        let expression = self.expression(number, statement, &constant.value);
+        self.global_initializers
+            .push(vec![number.into(), expression.into()]);
     }
 
     /// The heading, result type, and body of the routine numbered `number`.
@@ -1407,6 +1454,11 @@ impl Rows {
     fn constant(&mut self, place: &Place, statement: i64, constant: &Constant) {
         let number = self.declare_local(place, statement, &constant.name);
         self.constants.push(vec![number.into()]);
+        if let Some(ty) = &constant.ty {
+            self.local_types
+                .push(vec![number.into(), self.alias_types.text(ty).into()]);
+            self.type_uses_in(ty, "local");
+        }
         self.initializer(number, place.routine, statement, &constant.value);
     }
 

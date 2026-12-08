@@ -24,7 +24,9 @@ mod facts;
 mod rules;
 
 use detour_algebra::{Attribute, Relation, Type, Value};
-use detour_syntax::ast::{File, Span, TypeExpression};
+use std::collections::HashMap;
+
+use detour_syntax::ast::{File, Item, Span, TypeExpression};
 use detour_syntax::parser::{Diagnostic, parse};
 
 use crate::facts::{Aliases, Facts};
@@ -267,8 +269,12 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
         .flatten()
         .collect();
     let aliases = Aliases::new(&files);
-    let gathered =
-        Facts::gather(&prelude, program.as_ref(), &aliases).and_then(|f| rules::apply(&f));
+    let constant_types = match &program {
+        Some(_) => constant_types(&prelude),
+        None => HashMap::new(),
+    };
+    let gathered = Facts::gather(&prelude, program.as_ref(), &aliases, &constant_types)
+        .and_then(|f| rules::apply(&f));
     let outcome = gathered.unwrap_or_else(|error| Outcome {
         diagnostics: vec![Diagnostic {
             span: 0..0,
@@ -325,6 +331,32 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
         program: program.unwrap_or_default(),
         aliases,
     }
+}
+
+/// The types of `prelude`'s constants declared without one, by name. A program is checked
+/// against what the prelude declares, not against how the prelude works out its constants'
+/// values, so those types are what the prelude checked on its own gives them. By convention the
+/// prelude writes every type out, so that it reads easily, and then this has nothing to check.
+fn constant_types(prelude: &File) -> HashMap<String, String> {
+    let untyped: Vec<(&str, usize)> = prelude
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Constant(constant) if constant.ty.is_none() => {
+                Some((constant.name.text.as_str(), constant.name.span.start))
+            }
+            _ => None,
+        })
+        .collect();
+    if untyped.is_empty() {
+        return HashMap::new();
+    }
+
+    let own = checked(prelude.clone(), None, Vec::new());
+    untyped
+        .into_iter()
+        .filter_map(|(name, start)| Some((name.to_owned(), own.local_type(start)?)))
+        .collect()
 }
 
 /// An empty relation with the given heading.

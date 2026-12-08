@@ -122,10 +122,10 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     function_values(f, &v, &mut found)?;
     let finiteness = Finiteness::work_out(f, &v)?;
     infinite_relations(f, &v, &finiteness, &mut found)?;
-    let (calls, arguments) = calls(f, &v, &bindings, &mut found)?;
+    let (calls, arguments, resolved) = calls(f, &v, &bindings, &mut found)?;
 
     // The stages after checking find local variables and expressions in the syntax trees by
-    // where they start.
+    // where they start, in the file checked: the prelude's constants are declared in another.
     /*
         const locals: Relation {local: Integer, type: Text} =
             join{
@@ -133,6 +133,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
                 v.types,
                 f.declarations,
             }
+            where file = f.checked
             project {start as local, type};
     */
     let locals = f
@@ -140,7 +141,11 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
         .project(&["declaration"])?
         .or(&f.globals.project(&["declaration"])?)?
         .and(&v.types)?
-        .and(&f.declarations.project(&["declaration", "start"])?)?
+        .and(
+            &f.declarations
+                .and(&constant("file", f.checked))?
+                .project(&["declaration", "start"])?,
+        )?
         .project(&["start", "type"])?
         .rename("start", "local")?;
     /*
@@ -170,7 +175,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     // operands, which calls it on each operand in turn. The language's own operators call none.
     // A function's name used as a value stands for the function.
     /*
-        const functions: Relation {start: Integer, end: Integer, file: Text, function: Integer} =
+        const applied: Relation {expression: Integer, signature: Integer} =
             union{
                 fitting{f, catalog, types: v.expression_types}
                     join f.operations
@@ -180,12 +185,15 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
                     matching (f.nary matching (f.symbols where arity = 2))
                     project {expression, signature},
                 v.function_values.resolved project {expression, routine as signature},
-            }
+            };
+
+        const functions: Relation {start: Integer, end: Integer, file: Text, function: Integer} =
+            applied
             join (f.declarations project {declaration as signature, file, start as function})
             join f.expression_spans
             project {start, end, file, function};
     */
-    let functions = fitting(f, &catalog, &v.expression_types)?
+    let applied = fitting(f, &catalog, &v.expression_types)?
         .and(&f.operations.and(&f.symbols)?.project(&["expression"])?)?
         .project(&["expression", "signature"])?
         .or(&nary_signatures(f, &catalog, &v.expression_types)?
@@ -203,7 +211,9 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
             .function_values
             .resolved
             .project(&["expression", "routine"])?
-            .rename("routine", "signature")?)?
+            .rename("routine", "signature")?)?;
+    constants_from_themselves(f, &v, &applied, &resolved, &mut found)?;
+    let functions = applied
         .rename("signature", "declaration")?
         .and(&f.declarations.project(&["declaration", "file", "start"])?)?
         .rename("start", "function")?
@@ -5283,14 +5293,15 @@ fn function_bodies(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Res
 }
 
 /// Calls: what they name, the variables their arguments use, and whether the arguments fit.
-/// Returns the calls that resolved to exactly one operator, and the parameter each of their
-/// arguments goes to.
+/// Returns the calls that resolved to exactly one operator, by where they are, and the
+/// parameter each of their arguments goes to, and `{call, candidate}`, the operator each of
+/// those calls resolved to.
 fn calls(
     f: &Facts,
     v: &Variables,
     b: &Bindings,
     found: &mut Vec<Diagnostic>,
-) -> Result<(Relation, Relation), Error> {
+) -> Result<(Relation, Relation, Relation), Error> {
     // A call statement whose name is a variable in scope, holding a procedure value, calls the
     // value (see `value_calls_checked`). Any other call calls an operator, but a call
     // expression that names a procedure binds some of its arguments instead, making a procedure
@@ -5589,7 +5600,7 @@ fn calls(
         .project(&["start", "parameter"])?
         .rename("start", "argument")?;
 
-    Ok((located, parameters))
+    Ok((located, parameters, resolved))
 }
 
 /// Calls of procedure values: `held` (`{call, name, declaration, type, ...}`) is each call
@@ -6295,12 +6306,16 @@ impl Bindings {
     }
 }
 
-/// Global variables, which are in the program's database. Only a transaction can read or change
-/// one, so no function can, nor can another global's value. One declared without a value holds
-/// a relation, which starts empty, since nothing could prove that one of another type is
-/// assigned before it is read. Only a program declares them, for now.
+/// Globals: global variables, which are in the program's database, and global constants, which
+/// aren't. Only a transaction can read or change a global variable, so no function can, nor can
+/// another global's value. One declared without a value holds a relation, which starts empty,
+/// since nothing could prove that one of another type is assigned before it is read. Only a
+/// program declares global variables, for now, while the prelude declares constants too.
 fn globals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     /*
+        const variables: Relation {declaration: Integer, variable: Text} =
+            f.globals not matching f.constants;
+
         const inside: Relation {statement: Integer} =
             f.ancestors
             matching (f.transactions project {statement as ancestor})
@@ -6313,7 +6328,7 @@ fn globals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), 
             join f.expressions
             not matching inside
             project {expression, declaration}
-            join f.globals
+            join variables
             join f.expression_spans;
 
         const changed_outside: Relation {
@@ -6323,9 +6338,10 @@ fn globals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), 
             join (f.assignments project {assignment, statement})
             not matching inside
             project {assignment, declaration}
-            join f.globals
+            join variables
             join f.assignment_spans;
     */
+    let variables = f.globals.and_not(&f.constants)?;
     let inside = f
         .ancestors
         .and(
@@ -6335,7 +6351,7 @@ fn globals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), 
         )?
         .project(&["statement"])?;
     let outside = |uses: &Relation, spans: &Relation| -> Result<Relation, Error> {
-        uses.and_not(&inside)?.and(&f.globals)?.and(spans)
+        uses.and_not(&inside)?.and(&variables)?.and(spans)
     };
     let read_outside = outside(
         &v.bound
@@ -6425,16 +6441,88 @@ fn globals(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), 
     let duplicates = more_than_one(&f.globals, "declaration", &["declaration", "variable"])?;
     report(found, &in_checked(&duplicates, f)?, |row| {
         format!(
-            "there is more than one global variable named `{}`",
+            "there is more than one global variable or constant named `{}`",
             row.text("variable")
         )
     });
 
     if f.checked == PRELUDE {
-        report(found, &in_checked(&f.globals, f)?, |_| {
+        report(found, &in_checked(&variables, f)?, |_| {
             "the prelude can't declare global variables yet".to_owned()
         });
     }
+
+    Ok(())
+}
+
+/// A constant can't be worked out from itself: through its own value, the values of the other
+/// constants its value uses, or the bodies of the functions it calls, since its value would
+/// never be known. A function can call itself, since each call has arguments of its own, but a
+/// constant has none. `applied` is `{expression, signature}`, the function each operation calls
+/// and each function's name used as a value stands for, and `resolved` is `{call, candidate}`,
+/// the operator each call calls.
+fn constants_from_themselves(
+    f: &Facts,
+    v: &Variables,
+    applied: &Relation,
+    resolved: &Relation,
+    found: &mut Vec<Diagnostic>,
+) -> Result<(), Error> {
+    /*
+        const functions: Relation {candidate: Integer} =
+            f.operators where kind = "function" project {routine as candidate};
+
+        const uses: Relation {from: Integer, to: Integer} = union{
+            v.bound join f.expressions project {routine as from, declaration as to},
+            resolved
+                matching functions
+                join f.calls
+                project {caller as from, candidate as to},
+            applied join f.expressions project {routine as from, signature as to},
+        };
+
+        const circular: Relation {
+            declaration: Integer, variable: Text, file: Text, start: Integer, end: Integer,
+        } = uses
+            tclose
+            where from = to
+            project {from as declaration}
+            join (f.globals matching f.constants)
+            join f.declarations
+            where file = f.checked;
+    */
+    let functions = f
+        .operators
+        .and(&constant("kind", "function"))?
+        .project(&["routine"])?
+        .rename("routine", "candidate")?;
+    let uses = v
+        .bound
+        .and(&f.expressions)?
+        .project(&["routine", "declaration"])?
+        .rename_all(&[("routine", "from"), ("declaration", "to")])?
+        .or(&resolved
+            .and(&functions)?
+            .and(&f.calls)?
+            .project(&["caller", "candidate"])?
+            .rename_all(&[("caller", "from"), ("candidate", "to")])?)?
+        .or(&applied
+            .and(&f.expressions)?
+            .project(&["routine", "signature"])?
+            .rename_all(&[("routine", "from"), ("signature", "to")])?)?;
+    let circular = uses
+        .tclose()?
+        .and_relconst(&Relconst::equal("from", "to"))?
+        .project(&["from"])?
+        .rename("from", "declaration")?
+        .and(&f.globals.and(&f.constants)?)?;
+    report(found, &in_checked(&circular, f)?, |row| {
+        format!(
+            "`{}` is worked out from `{}` itself",
+            row.text("variable"),
+            row.text("variable")
+        )
+    });
 
     Ok(())
 }
@@ -6581,8 +6669,8 @@ struct Variables {
     assigned: Relation,
     /// `{declaration, type, variable_mode}`: each variable whose type is known, with its type,
     /// and the mode it can be used in: a parameter's mode, `"local"` for a local variable,
-    /// `"const"` for a local constant, which is read like a `const` parameter, or `"global"` for
-    /// a global variable.
+    /// `"const"` for a constant, local or global, which is read like a `const` parameter, or
+    /// `"global"` for a global variable.
     types: Relation,
     /// `{expression, variable, declaration, type, variable_mode}`: every expression that names a
     /// variable whose type is known, with the variable's type and mode.
@@ -6639,8 +6727,8 @@ impl Variables {
             const visible: Relation {declaration: Integer, statement: Integer, variable: Text} =
                 union{parameters, locals} join names;
 
-            -- A global variable is in scope at every statement, but where a parameter or a local
-            -- of its name is: they hide it.
+            -- A global, variable or constant, is in scope at every statement, but where a
+            -- parameter or a local of its name is: they hide it.
             const in_scope: Relation {declaration: Integer, statement: Integer, variable: Text} =
                 union{
                     visible,
@@ -6733,7 +6821,7 @@ impl Variables {
                 const from_values: Relation {declaration: Integer, type: Text} =
                     untyped join values project {declaration, type};
 
-                -- A global variable declared without a type has its value's.
+                -- A global declared without a type has its value's.
                 const global_types: Relation {declaration: Integer, type: Text} = union{
                     f.global_types,
                     f.global_initializers
@@ -6766,7 +6854,12 @@ impl Variables {
                         local_types
                             matching f.constants
                             times Relation{ {variable_mode: "const"} },
-                        global_types times Relation{ {variable_mode: "global"} },
+                        global_types
+                            not matching f.constants
+                            times Relation{ {variable_mode: "global"} },
+                        global_types
+                            matching f.constants
+                            times Relation{ {variable_mode: "const"} },
                     };
 
                 const referenced: Relation {
@@ -6863,7 +6956,12 @@ impl Variables {
                 .or(&local_types
                     .and(&f.constants)?
                     .and(&constant("variable_mode", "const"))?)?
-                .or(&global_types.and(&constant("variable_mode", "global"))?)?;
+                .or(&global_types
+                    .and_not(&f.constants)?
+                    .and(&constant("variable_mode", "global"))?)?
+                .or(&global_types
+                    .and(&f.constants)?
+                    .and(&constant("variable_mode", "const"))?)?;
             let referenced = f.references.and(&bound)?.and(&types)?;
             let expression_types = values.or(&referenced.project(&["expression", "type"])?)?;
 
@@ -7664,7 +7762,7 @@ impl Row<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
 
     use detour_algebra::Operator;
     use detour_syntax::ast::{BinaryOperator, UnaryOperator};
@@ -7682,7 +7780,7 @@ mod tests {
     fn catalog() -> Catalog {
         let prelude = parse(PRELUDE).file;
         let aliases = Aliases::new(&[&prelude]);
-        Catalog::new(&Facts::gather(&prelude, None, &aliases).unwrap()).unwrap()
+        Catalog::new(&Facts::gather(&prelude, None, &aliases, &HashMap::new()).unwrap()).unwrap()
     }
 
     /// The signatures in `catalog`.

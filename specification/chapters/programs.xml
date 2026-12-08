@@ -3,11 +3,12 @@
   <title>Programs and declarations</title>
 
   <p>A program is a source text made of <term>declarations</term>, each of which declares a
-  type, a procedure, a function, or where the program starts:</p>
+  type, another name for one, a procedure, a function, a global variable, a global constant, or
+  where the program starts:</p>
 
   <grammar>
     <production name="program-text"><nt>declaration</nt>*</production>
-    <production name="declaration"><nt>type-declaration</nt> | <nt>alias-declaration</nt> | <nt>procedure-declaration</nt> | <nt>function-declaration</nt> | <nt>global-variable</nt> | <nt>program-declaration</nt></production>
+    <production name="declaration"><nt>type-declaration</nt> | <nt>alias-declaration</nt> | <nt>procedure-declaration</nt> | <nt>function-declaration</nt> | <nt>global-variable</nt> | <nt>global-constant</nt> | <nt>program-declaration</nt></production>
   </grammar>
 
   <p>The order of the declarations has no meaning: a declaration can use what any other
@@ -255,8 +256,8 @@ function area{width: Integer, height: Integer} -> Integer;
     hides it. The global variables make up the program's <term>database</term>, which only a
     transaction can read or change (see <ref to="transactions"/>): a use of one anywhere else is
     an error. So no function can use one, since a function can't have a transaction, and
-    neither can another global variable's value. No two global variables can have the same
-    name, and only a program can declare them.</p>
+    neither can another global's value. No two globals, variables or constants, can have the
+    same name, and only a program can declare global variables.</p>
 
     <p>The database is made before the program starts, with each global variable's value, which
     it keeps from one transaction to the next. A global variable declared without a value must
@@ -290,6 +291,50 @@ procedure take{n: Integer} [
 
     <p><code>take</code> leaves <code>left</code> at 2, and the second transaction finds it so,
     with two names, so the program ends with exit status 42.</p>
+  </section>
+
+  <section id="global-constants">
+    <title>Global constants</title>
+
+    <grammar>
+      <production name="global-constant"><t>const</t> <nt>name</nt> ( <t>:</t> <nt>type</nt> )? <t>=</t> <nt>expression</nt> <t>;</t></production>
+    </grammar>
+
+    <p>A <term>global constant</term> is declared as a local constant is (see <ref
+    to="local-constants"/>), but among the program's declarations, and is in scope in every
+    routine, in the program declaration, and in the values of the globals, but where a parameter
+    or a local of the same name hides it. It isn't in the program's database, so it can be read
+    anywhere, a function included, without a transaction. Its value can't use a global variable,
+    which only a transaction can read, nor the constant itself, whether directly, through other
+    constants, or through the functions it calls. No two globals, variables or constants, can
+    have the same name, and a program's can't have the name of one of the prelude's.</p>
+
+    <p>A global constant's value is worked out the first time the constant is read, and it is
+    the same every time after. So a constant that is never read is never worked out, and an
+    error in working one out happens where it is first read (see <ref to="errors"/>).</p>
+
+    <p>The prelude declares constants too (see <ref to="prelude"/>).</p>
+
+    <example kind="program" exit="44">
+const greeting = "Hello, " || name;
+const name = "world";
+const sizes = Relation{ {size: 1}, {size: 2}, {size: 3} };
+const never = 1 div 0;
+
+function largest{} -> Integer [
+    max{size per sizes}
+];
+
+program {var exit_code} [
+    if greeting = "Hello, world" then [
+        exit_code := largest{} * 10 + count{sizes} + 11;
+    ];
+];
+    </example>
+
+    <p><code>greeting</code> uses <code>name</code>, declared after it, and the function
+    <code>largest</code> reads <code>sizes</code>, so the program ends with exit status 44.
+    <code>never</code> would be an error, but nothing reads it.</p>
   </section>
 
   <section id="program-declarations">

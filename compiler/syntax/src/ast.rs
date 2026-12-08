@@ -47,6 +47,9 @@ pub enum Item {
     /// `var name: Type;`, `var name: Type := value;`, or `var name := value;`: a global
     /// variable, in the program's database, written as a local variable is.
     Global(Local),
+    /// `const name = value;` or `const name: Type = value;`: a global constant, written as a
+    /// local constant is.
+    Constant(Constant),
 }
 
 /// `type Name;`, `type Name is Supertype;`, or `type Name is {Supertype, ...};`: a type with no
@@ -438,11 +441,13 @@ pub struct IfStatement {
     pub span: Span,
 }
 
-/// `const name = value;`: a local constant, in scope from the next statement on, with the
-/// value's type. It can't be declared again or changed.
+/// `const name = value;` or `const name: Type = value;`: a constant, which is local, in scope
+/// from the next statement on, or global, among the declarations. Without a type it has the
+/// value's. It can't be declared again or changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Constant {
     pub name: Name,
+    pub ty: Option<TypeExpression>,
     pub value: Expression,
     pub span: Span,
 }

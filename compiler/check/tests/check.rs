@@ -3622,12 +3622,12 @@ fn global_variables_have_values_from_the_start() {
                 "left"
             ),
             problem(
-                "there is more than one global variable named `left`",
+                "there is more than one global variable or constant named `left`",
                 "left"
             ),
             problem("`wrong` takes `Text`, but this value is `Integer`", "1"),
             problem(
-                "there is more than one global variable named `left`",
+                "there is more than one global variable or constant named `left`",
                 "left"
             ),
         ]
@@ -3638,6 +3638,127 @@ fn global_variables_have_values_from_the_start() {
             "the prelude can't declare global variables yet",
             "left"
         )]
+    );
+}
+
+#[test]
+fn global_constants_are_in_scope_everywhere_without_a_transaction() {
+    // A global constant is read by functions, procedures, and the values of other globals, in
+    // any order of declaration, and with no transaction, since it isn't in the database. A local
+    // hides it from its declaration on.
+    let src = format!(
+        "{PROGRAM}const twice: Integer = limit * 2;\nconst limit = 3;\nvar left: Integer := limit;\n\
+         function area{{radius: Approximate}} -> Approximate [ pi * radius * radius ];\n\
+         procedure p{{}} [ var n := twice + limit; const limit = \"hidden\"; call print{{limit}}; ];"
+    );
+    assert_eq!(problems(&src), []);
+    let checked = check(&src);
+    for (constant, ty) in [
+        ("twice:", "Integer"),
+        ("limit =", "Integer"),
+        ("limit = \"", "Text"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, constant, 0)).as_deref(),
+            Some(ty),
+            "{constant}"
+        );
+    }
+
+    // A local constant can be declared with its type too, which its value must fit.
+    let src = in_program("const n: Integer = 1; const t: Text = 2; call print{t};");
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`t` takes `Text`, but this value is `Integer`",
+            "2"
+        )]
+    );
+}
+
+#[test]
+fn global_constants_never_change() {
+    // A constant can't be assigned or passed to be changed, its value must fit its declared
+    // type, and no two globals share a name, the prelude's `pi` among them.
+    let src = format!(
+        "{}\nconst limit = 3;\nconst typed: Text = 3;\nconst pi = 3e0;\nconst left = 1;\n\
+         var left: Integer := 2;\nprocedure change{{var n: Integer}} [ ];",
+        in_program("limit := 4; call change{var n: limit};")
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "`limit` can't be changed here, so it can't be assigned",
+                "limit"
+            ),
+            problem(
+                "`limit` can't be changed here, so it can't be passed as `var`",
+                "var n: limit"
+            ),
+            problem("`typed` takes `Text`, but this value is `Integer`", "3"),
+            problem(
+                "there is more than one global variable or constant named `pi`",
+                "pi"
+            ),
+            problem(
+                "there is more than one global variable or constant named `left`",
+                "left"
+            ),
+            problem(
+                "there is more than one global variable or constant named `left`",
+                "left"
+            ),
+        ]
+    );
+
+    // A global variable is in the database, so a constant's value can't read one.
+    let src = format!("{PROGRAM}var g: Integer := 1;\nconst c = g;");
+    assert_eq!(
+        problems(&src),
+        [problem(
+            "`g` is in the program's database, so only a transaction can read or change it",
+            "g"
+        )]
+    );
+
+    // A prelude's constant declared without a type has its value's, as the prelude's own check
+    // works it out, though the program's doesn't look at the value.
+    let prelude = format!("{PRELUDE}const tau = 2e0 * pi;");
+    assert_eq!(prelude_problems(&prelude), []);
+    let src = in_program("var turn: Approximate := tau; var name: Text := tau;");
+    assert_eq!(
+        found(check_with(&prelude, &src), &src),
+        [problem(
+            "`name` takes `Text`, but this value is `Approximate`",
+            "tau"
+        )]
+    );
+}
+
+#[test]
+fn a_constant_is_not_worked_out_from_itself() {
+    // Directly, through other constants, through a function it calls, or through a function it
+    // stands for as a relation. A function may call itself, and a procedure value's procedure
+    // may read the constant, since making the value doesn't run the procedure.
+    let src = format!(
+        "{PROGRAM}const a = b + 1;\nconst b = a;\nconst c = twice{{}};\n\
+         function twice{{}} -> Integer [ c * 2 ];\n\
+         const d = Relation{{ {{n: 1}} }} and half;\n\
+         function half{{n: Integer}} -> Integer [ n div 2 + count{{d}} ];\n\
+         const e = factorial{{n: 5}};\n\
+         function factorial{{n: Integer}} -> Integer [ if n = 0 then 1 else n * factorial{{n: n - 1}} ];\n\
+         const greet = say{{line: \"hi\"}};\n\
+         procedure say{{stream: WriteStream, line: Text}} [ call greet{{stream}}; ];"
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem("`a` is worked out from `a` itself", "a"),
+            problem("`b` is worked out from `b` itself", "b"),
+            problem("`c` is worked out from `c` itself", "c"),
+            problem("`d` is worked out from `d` itself", "d"),
+        ]
     );
 }
 

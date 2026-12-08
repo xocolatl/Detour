@@ -6,7 +6,7 @@
   declaring them. A program uses what the prelude declares exactly as it uses its own
   declarations, and only the prelude can declare built-ins (see <ref to="built-ins"/>). Most of
   its declarations are built-ins, and those that aren't are defined in Detour, as a program's
-  own are, by their bodies here. These are its declarations:</p>
+  own are, by their bodies and values here. These are its declarations:</p>
 
   <example kind="prelude">
 type Boolean;
@@ -78,6 +78,7 @@ function min{relation: Relation {min: Text, ...}} -> Text;
 function all{relation: Relation {all: Boolean, ...}} -> Boolean;
 function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 
+const pi: Approximate = 3.141592653589793e0;
 function sqrt{operand: Approximate} -> Approximate;
 function sin{operand: Approximate} -> Approximate;
 function cos{operand: Approximate} -> Approximate;
@@ -146,8 +147,8 @@ const rex = tuple_from{Relation{ {name: "Rex", legs: 4} }};
 if rex.legs = 4 and tuple_from{true} = {} then [ ];
   </example>
 
-  <p><code>sqrt</code>, <code>sin</code>, <code>cos</code>, and <code>atan2</code> work on
-  Approximates. <code>sqrt</code> gives the square root of its operand, rounded to the nearest
+  <p><code>pi</code> is the Approximate nearest to π, and <code>sqrt</code>, <code>sin</code>,
+  <code>cos</code>, and <code>atan2</code> work on Approximates. <code>sqrt</code> gives the square root of its operand, rounded to the nearest
   Approximate; a negative number has none, which is a runtime error (see <ref to="errors"/>).
   <code>sin</code> and <code>cos</code> give the sine and the cosine of an angle in radians, and
   <code>atan2</code> gives the angle, in radians from −π to π, from the positive x axis to the
@@ -160,7 +161,7 @@ if rex.legs = 4 and tuple_from{true} = {} then [ ];
 
   <example kind="statements">
 const hypotenuse = sqrt{3e0 * 3e0 + 4e0 * 4e0};
-if hypotenuse = 5e0 and sin{0e0} = 0e0 and cos{0e0} = 1e0 and atan2{y: 0e0, x: -1e0} > 3e0 then [ ];
+if hypotenuse = 5e0 and sin{0e0} = 0e0 and cos{pi} = -1e0 and atan2{y: 0e0, x: -1e0} = pi then [ ];
   </example>
 
   <p>The prelude's program declaration has no block, since the program doesn't start there.

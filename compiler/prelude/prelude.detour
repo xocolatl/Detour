@@ -8,7 +8,9 @@
 -- written in Detour, as a program's own are.
 --
 -- The prelude grows with the language: it holds only what the examples so far need. The
--- streams, at the end, aren't part of it proper: they will be a library of their own.
+-- streams, at the end, aren't part of it proper: they will be a library of their own. It writes
+-- every type out, a constant's too, where a program could leave it to be worked out, so that it
+-- reads easily.
 
 -- The types of the literals: `3` is an Integer, `3e0` an Approximate, and `"three"` a Text.
 -- Boolean is the type of every condition. An Approximate is a binary floating-point number,
@@ -115,11 +117,12 @@ function min{relation: Relation {min: Text, ...}} -> Text;
 function all{relation: Relation {all: Boolean, ...}} -> Boolean;
 function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 
--- Mathematics on Approximates. `sqrt` is the square root, which a negative number has none of.
--- `sin` and `cos` take an angle in radians, and `atan2` gives the angle, in radians from -π to
--- π, from the positive x axis to the line from the origin to the point (`x`, `y`), which is 0
--- for the origin. As with the operators, a result that isn't zero but is too close to zero to
--- be anything but zero is an error.
+-- Mathematics on Approximates. `pi` is the Approximate nearest to π. `sqrt` is the square root,
+-- which a negative number has none of. `sin` and `cos` take an angle in radians, and `atan2`
+-- gives the angle, in radians from -π to π, from the positive x axis to the line from the origin
+-- to the point (`x`, `y`), which is 0 for the origin. As with the operators, a result that isn't
+-- zero but is too close to zero to be anything but zero is an error.
+const pi: Approximate = 3.141592653589793e0;
 function sqrt{operand: Approximate} -> Approximate;
 function sin{operand: Approximate} -> Approximate;
 function cos{operand: Approximate} -> Approximate;

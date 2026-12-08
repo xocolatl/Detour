@@ -283,6 +283,57 @@ fn the_prelude_has_square_roots_sines_cosines_and_angles() {
 }
 
 #[test]
+fn constants_are_worked_out_when_first_read() {
+    // Constants are declared in any order, read in functions and by other globals' values, and
+    // hidden by locals. `unused` would fail, but nothing reads it. Each check that holds adds
+    // its bit.
+    let file = program(
+        "constants.detour",
+        r#"const greeting: Text = "Hello, " || name;
+const name = "world";
+const limit = 3;
+const tau = 2e0 * pi;
+const squares = Relation{ {n: 1}, {n: 2}, {n: 3} } extend {square := n * n};
+const unused = 1 div 0;
+var left: Integer := limit * 10;
+
+function area{radius: Approximate} -> Approximate [
+    pi * radius * radius
+];
+
+program {var exit_code, output} [
+    call write_line{stream: output, line: greeting};
+    if area{radius: 1e0} = pi and tau / 2e0 = pi then [ exit_code := exit_code + 1; ];
+    if count{squares where square > limit} = 2 then [ exit_code := exit_code + 2; ];
+    transaction [
+        if left = 30 then [ exit_code := exit_code + 4; ];
+    ];
+    const limit = 5;
+    if limit = 5 then [ exit_code := exit_code + 8; ];
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(15), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "Hello, world\n");
+
+    // A constant whose value fails fails where it is first read, after what came before.
+    let file = program(
+        "constant-failing.detour",
+        r#"const bad = 1 div 0;
+program {output} [
+    call write_line{stream: output, line: "before"};
+    if bad = 0 then [ ];
+];
+"#,
+    );
+    let output = detour(&["run", "--release", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "before\n");
+    assert_eq!(stderr(&output), "error: division by zero\n");
+}
+
+#[test]
 fn a_const_argument_is_the_value_when_the_call_is_made() {
     // `a` and `b` are both `t`, but changing `b` doesn't change `a`, which keeps the value
     // `t` had when the call was made, for a Text as for an Integer, and also when `a` is an

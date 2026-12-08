@@ -477,6 +477,13 @@ pub fn generate(
         generator.database(&mut out)?;
         first = false;
     }
+    for (constant, ty) in &generator.constants {
+        if !first {
+            out.push('\n');
+        }
+        first = false;
+        out.push_str(&generator.constant_static(constant, ty)?);
+    }
     for item in &checked.program.items {
         let (name, parameters, result, body) = match item {
             Item::Operator(operator) => match generator.procedures.get(&operator.name.span.start) {
@@ -489,7 +496,7 @@ pub fn generate(
                 None => return internal(format!("`{}` has no Rust name", operator.name.text)),
             },
             Item::Program(program) => (PROGRAM, &program_parameters, None, &program.body),
-            Item::Type(_) | Item::Alias(_) | Item::Global(_) => continue,
+            Item::Type(_) | Item::Alias(_) | Item::Global(_) | Item::Constant(_) => continue,
         };
         let Some(body) = body else {
             return internal(format!("`{name}` has no body"));
@@ -501,11 +508,26 @@ pub fn generate(
         generator.routine(name, parameters, result, body, &mut out)?;
     }
 
-    // The prelude's routines the program uses, and those they use in turn, and `__call`, which
-    // can call any procedure made a value, of either file. Generating either can call for more
-    // of the other, until nothing more is called for.
+    // The prelude's routines and constants the program uses, and those they use in turn, and
+    // `__call`, which can call any procedure made a value, of either file. Generating any of
+    // them can call for more of the others, until nothing more is called for.
     let mut routines: BTreeMap<usize, String> = BTreeMap::new();
+    let mut constants: BTreeMap<&str, String> = BTreeMap::new();
     let dispatch = loop {
+        let read: Vec<&str> = generator.used_constants.borrow().iter().copied().collect();
+        for name in read {
+            if constants.contains_key(name) {
+                continue;
+            }
+            let Some((constant, ty)) = generator.prelude_constants.get(name) else {
+                return internal(format!("no prelude constant `{name}`"));
+            };
+            generator.file.set(Source::Prelude);
+            let rust = generator.constant_static(constant, ty)?;
+            generator.file.set(Source::Program);
+            constants.insert(name, rust);
+        }
+
         let used: Vec<usize> = generator.used.borrow().iter().copied().collect();
         let mut more = false;
         for position in used {
@@ -539,7 +561,9 @@ pub fn generate(
         if !generator.values.borrow().is_empty() || generator.calls_values.get() {
             generator.dispatch(&mut dispatch)?;
         }
-        if generator.used.borrow().len() == routines.len() {
+        if generator.used.borrow().len() == routines.len()
+            && generator.used_constants.borrow().len() == constants.len()
+        {
             break dispatch;
         }
     };
@@ -549,11 +573,15 @@ pub fn generate(
     }
     out.push_str("}\n");
 
-    if !routines.is_empty() {
-        let routines: Vec<String> = routines.into_values().collect();
+    if !routines.is_empty() || !constants.is_empty() {
+        let items: Vec<String> = constants
+            .into_values()
+            .chain(routines.into_values())
+            .collect();
         out.push_str(&format!(
-            "\n/// The prelude's routines with bodies that the program uses.\nmod prelude {{\n{}}}\n",
-            routines.join("\n")
+            "\n/// The prelude's constants and routines with bodies that the program uses.\n\
+             mod prelude {{\n{}}}\n",
+            items.join("\n")
         ));
     }
 
@@ -633,6 +661,12 @@ struct Generator<'c> {
     transactions: RefCell<Vec<usize>>,
     /// The program's global variables, in the order they are declared, with their types.
     globals: Vec<(&'c Local, String)>,
+    /// The program's global constants, in the order they are declared, with their types.
+    constants: Vec<(&'c Constant, String)>,
+    /// The prelude's constants, by name, with their types.
+    prelude_constants: BTreeMap<&'c str, (&'c Constant, String)>,
+    /// The names of the prelude's constants that are read so far.
+    used_constants: RefCell<BTreeSet<&'c str>>,
     /// The procedures made procedure values, numbered by their places here.
     values: RefCell<Vec<Declaration>>,
     /// Whether the program calls procedure values, and so needs `__call`.
@@ -644,7 +678,11 @@ impl<'c> Generator<'c> {
         let operators = |file: &'c detour_syntax::ast::File| {
             file.items.iter().filter_map(|item| match item {
                 Item::Operator(operator) => Some(operator),
-                Item::Type(_) | Item::Alias(_) | Item::Program(_) | Item::Global(_) => None,
+                Item::Type(_)
+                | Item::Alias(_)
+                | Item::Program(_)
+                | Item::Global(_)
+                | Item::Constant(_) => None,
             })
         };
 
@@ -673,6 +711,26 @@ impl<'c> Generator<'c> {
             })
             .collect();
 
+        // So has it every constant's, the prelude's in the prelude's own check.
+        let constants_of = |file: &'c detour_syntax::ast::File, check: &'c Checked| {
+            file.items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Constant(constant) => Some(constant),
+                    _ => None,
+                })
+                .map(move |constant| {
+                    let ty = check
+                        .local_type(constant.name.span.start)
+                        .unwrap_or_default();
+                    (constant, ty)
+                })
+        };
+        let constants = constants_of(&checked.program, checked).collect();
+        let prelude_constants = constants_of(&checked.prelude, prelude)
+            .map(|(constant, ty)| (constant.name.text.as_str(), (constant, ty)))
+            .collect();
+
         Generator {
             program: checked,
             prelude,
@@ -687,6 +745,9 @@ impl<'c> Generator<'c> {
             loops: RefCell::new(Vec::new()),
             transactions: RefCell::new(Vec::new()),
             globals,
+            constants,
+            prelude_constants,
+            used_constants: RefCell::new(BTreeSet::new()),
             values: RefCell::new(Vec::new()),
             calls_values: Cell::new(false),
         }
@@ -852,7 +913,7 @@ impl<'c> Generator<'c> {
         for (global, ty) in &self.globals {
             let field = identifier(&global.name.text);
             let value = match &global.value {
-                Some(value) => self.value(&Scope::new(), value, ty)?,
+                Some(value) => self.value(&self.constants_scope(), value, ty)?,
                 None if ty == "Boolean" => "false".to_owned(),
                 None => empty_relation(ty)?,
             };
@@ -927,16 +988,19 @@ impl<'c> Generator<'c> {
         for (variable, ty) in &outs {
             out.push_str(&format!("        let mut {variable}: {ty};\n"));
         }
-        // The program's global variables are in scope throughout its routines, but where a
-        // parameter or a local of the same name hides one. The prelude's routines can't see them.
+        // The program's global variables and the constants are in scope throughout its
+        // routines, but where a parameter or a local of the same name hides one. The prelude's
+        // routines see only the prelude's constants.
         let globals = match self.file.get() {
             Source::Program => &self.globals[..],
             Source::Prelude => &[],
         };
-        let mut scope: Scope = globals
-            .iter()
-            .map(|(global, ty)| (global.name.text.as_str(), (Held::Global, ty.clone())))
-            .collect();
+        let mut scope = self.constants_scope();
+        scope.extend(
+            globals
+                .iter()
+                .map(|(global, ty)| (global.name.text.as_str(), (Held::Global, ty.clone()))),
+        );
         for parameter in heading {
             let held = match parameter.mode {
                 Mode::Const => Held::Shared,
@@ -1319,6 +1383,63 @@ impl<'c> Generator<'c> {
         }
     }
 
+    /// The constants in scope throughout the file whose routines are being generated: in the
+    /// program's, its own and the prelude's, whose names differ, and in the prelude's, its own.
+    fn constants_scope(&self) -> Scope<'c> {
+        let mut scope: Scope<'c> = self
+            .prelude_constants
+            .iter()
+            .map(|(name, (_, ty))| (*name, (Held::PreludeConstant, ty.clone())))
+            .collect();
+        if self.file.get() == Source::Program {
+            scope.extend(
+                self.constants.iter().map(|(constant, ty)| {
+                    (constant.name.text.as_str(), (Held::Constant, ty.clone()))
+                }),
+            );
+        }
+        scope
+    }
+
+    /// The static that holds the constant `name`, held as `held` says, from the file being
+    /// generated. A prelude's constant read is one the prelude module must have.
+    fn constant_path(&self, name: &str, held: Held) -> String {
+        let local = format!("__constant_{name}");
+        if held == Held::Constant {
+            return format!("self::{local}");
+        }
+
+        if let Some((name, _)) = self.prelude_constants.get_key_value(name) {
+            self.used_constants.borrow_mut().insert(name);
+        }
+        match self.file.get() {
+            Source::Program => format!("crate::prelude::{local}"),
+            Source::Prelude => format!("self::{local}"),
+        }
+    }
+
+    /// `constant`, of type `ty`, as a Rust static of the module of the file being generated,
+    /// which works out its value the first time it is read, with the constants of that file
+    /// in scope.
+    fn constant_static(&self, constant: &Constant, ty: &str) -> Result<String, InternalError> {
+        self.temporaries.set(0);
+        let value = self.value(&self.constants_scope(), &constant.value, ty)?;
+        let temporaries: String = self
+            .pending
+            .borrow_mut()
+            .drain(..)
+            .map(|temporary| format!("let mut {temporary}; "))
+            .collect();
+
+        Ok(format!(
+            "    /// The constant `{name}`, worked out the first time it is read.\n\
+             \x20   pub(super) static __constant_{name}: ::std::sync::LazyLock<{rust}> =\n\
+             \x20       ::std::sync::LazyLock::new(|| {{ {temporaries}{value} }});\n",
+            name = constant.name.text,
+            rust = rust_type(ty)?,
+        ))
+    }
+
     /// A value of type `ty` to store in a variable. A variable's value that isn't cheap to copy
     /// is moved if nothing needs it afterwards, and cloned otherwise.
     fn value(&self, scope: &Scope, value: &Expression, ty: &str) -> Result<String, InternalError> {
@@ -1378,6 +1499,12 @@ impl<'c> Generator<'c> {
 
         Ok(match (held, is_copy(ty)) {
             (Held::Global, _) => global(&variable),
+            (Held::Constant | Held::PreludeConstant, true) => {
+                format!("*{}", self.constant_path(&name.text, *held))
+            }
+            (Held::Constant | Held::PreludeConstant, false) => {
+                format!("(*{}).clone()", self.constant_path(&name.text, *held))
+            }
             (Held::Borrowed, true) => format!("*{variable}"),
             (_, true) => variable,
             (Held::Owned, false) if self.checked().moves(name.span.start) => variable,
@@ -1403,6 +1530,12 @@ impl<'c> Generator<'c> {
                 Ok(match (held, is_copy(ty)) {
                     (Held::Global, true) => global(&variable),
                     (Held::Global, false) => format!("&{}", global(&variable)),
+                    (Held::Constant | Held::PreludeConstant, true) => {
+                        format!("*{}", self.constant_path(&name.text, *held))
+                    }
+                    (Held::Constant | Held::PreludeConstant, false) => {
+                        format!("&*{}", self.constant_path(&name.text, *held))
+                    }
                     // A `const` parameter is already held the way it is passed on.
                     (Held::Shared, _) => variable,
                     (Held::Borrowed, true) => format!("*{variable}"),
@@ -2989,7 +3122,7 @@ impl<'c> Generator<'c> {
         match self.variable(scope, name)?.0 {
             Held::Borrowed => Ok(format!("*{variable}")),
             Held::Owned => Ok(variable),
-            Held::Shared | Held::Global => {
+            Held::Shared | Held::Global | Held::Constant | Held::PreludeConstant => {
                 internal(format!("`{}` can't be changed in place", name.text))
             }
         }
@@ -3019,6 +3152,10 @@ enum Held {
     Owned,
     /// A global variable: in the program's database, which is read by copying.
     Global,
+    /// One of the program's global constants: a static of the `program` module.
+    Constant,
+    /// One of the prelude's constants: a static of the `prelude` module.
+    PreludeConstant,
 }
 
 /// A copy of the value of the global variable whose Rust name is `variable`.
@@ -3544,6 +3681,8 @@ mod program {
                 }
                 Item::Type(ty) => assert!(rust_type(&ty.name.text).is_ok(), "{}", ty.name.text),
                 Item::Global(global) => panic!("the prelude declares `{}`", global.name.text),
+                // A constant is Detour, and needs nothing of the runtime.
+                Item::Constant(_) => {}
                 // An alias needs nothing of its own: it is the type it stands for.
                 Item::Alias(_) => {}
             }
@@ -3918,6 +4057,45 @@ mod program {
     }
 
     #[test]
+    fn constants_are_statics_worked_out_when_first_read() {
+        // A program's constants are statics of its module, and the prelude's of the prelude's,
+        // which has only those the program reads, here `pi`, through `tau`.
+        let rust = generated(
+            "const limit = 3;\nconst tau = 2e0 * pi;\n\
+             program {var exit_code} [ exit_code := limit; var t := tau; ];",
+        );
+        contains(
+            &rust,
+            "    pub(super) static __constant_limit: ::std::sync::LazyLock<::detour_runtime::Integer> =\n        \
+             ::std::sync::LazyLock::new(|| { ::detour_runtime::Integer::from(3_i64) });\n",
+        );
+        contains(&rust, "*crate::prelude::__constant_pi");
+        contains(&rust, "*exit_code = (*self::__constant_limit).clone();");
+        contains(
+            &rust,
+            "let mut t: ::detour_runtime::Approximate = *self::__constant_tau;",
+        );
+        contains(
+            &rust,
+            "mod prelude {\n    /// The constant `pi`, worked out the first time it is read.\n",
+        );
+
+        let rust = generated("const limit = 3;\nprogram {var exit_code} [ exit_code := limit; ];");
+        assert!(!rust.contains("mod prelude"), "{rust}");
+
+        // A prelude's constant declared without a type has its value's.
+        let rust = generated_with(
+            &format!("{PRELUDE}const tau = 2e0 * pi;"),
+            "program {} [ var t := tau; ];",
+        );
+        contains(
+            &rust,
+            "pub(super) static __constant_tau: ::std::sync::LazyLock<::detour_runtime::Approximate>",
+        );
+        contains(&rust, "*self::__constant_pi");
+    }
+
+    #[test]
     fn a_prelude_routine_with_a_body_is_generated_where_it_is_used() {
         let rust = generated(
             r#"program {output} [
@@ -3929,7 +4107,8 @@ mod program {
         contains(&rust, "if crate::prelude::exists(&");
         contains(
             &rust,
-            "\n/// The prelude's routines with bodies that the program uses.\nmod prelude {\n    \
+            "\n/// The prelude's constants and routines with bodies that the program uses.\n\
+             mod prelude {\n    \
              pub(super) fn exists(relation: &::detour_runtime::Relation) -> \
              ::core::primitive::bool {\n        \
              ::detour_runtime::as_boolean(&::detour_runtime::project(relation, &[]))\n    }\n}\n",

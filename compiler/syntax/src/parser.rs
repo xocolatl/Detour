@@ -339,11 +339,7 @@ impl<'s> Parser<'s> {
             Some("function" | "procedure") => self.operator(),
             Some("program") => self.program(),
             Some("var") => self.local().map(Item::Global),
-            Some("const") => {
-                let span = self.here();
-                self.unsupported(span, "`const` declarations");
-                None
-            }
+            Some("const") => self.constant().map(Item::Constant),
             _ => {
                 self.expected("a type, function, procedure, global, or program declaration");
                 None
@@ -915,16 +911,22 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `const name = value;`
+    /// `const name = value;` or `const name: Type = value;`
     fn constant(&mut self) -> Option<Constant> {
         let start = self.keyword().start;
         let name = self.name("a constant name", Highlight::Variable)?;
+        let ty = if self.eat_symbol(":") {
+            Some(self.type_expression()?)
+        } else {
+            None
+        };
         self.expect_symbol("=")?;
         let value = self.expression()?;
         let end = self.expect_symbol(";")?.end;
 
         Some(Constant {
             name,
+            ty,
             value,
             span: start..end,
         })
@@ -2311,7 +2313,11 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 Item::Operator(operator) => Some(operator),
-                Item::Type(_) | Item::Alias(_) | Item::Program(_) | Item::Global(_) => None,
+                Item::Type(_)
+                | Item::Alias(_)
+                | Item::Program(_)
+                | Item::Global(_)
+                | Item::Constant(_) => None,
             })
             .collect()
     }
@@ -3010,6 +3016,47 @@ mod tests {
     }
 
     #[test]
+    fn constants_are_declared_with_their_types_or_without() {
+        let src = "const limit = 3; const name: Text = \"Ann\";\n\
+                   program {} [ const local: Relation {n: Integer} = Relation{ {n: limit} }; ];";
+        assert_eq!(problems(src), []);
+        let file = parse(src).file;
+        let mut constants: Vec<(String, Option<String>)> = file
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Constant(constant) => Some(constant),
+                _ => None,
+            })
+            .map(|constant| {
+                (
+                    constant.name.text.clone(),
+                    constant.ty.as_ref().map(TypeExpression::text),
+                )
+            })
+            .collect();
+        let Some(Item::Program(program)) = file.items.last() else {
+            panic!("the program comes last");
+        };
+        let Some(Statement::Constant(local)) = program.body.as_ref().unwrap().statements.first()
+        else {
+            panic!("the program declares a constant");
+        };
+        constants.push((
+            local.name.text.clone(),
+            local.ty.as_ref().map(TypeExpression::text),
+        ));
+        assert_eq!(
+            constants,
+            [
+                ("limit".to_owned(), None),
+                ("name".to_owned(), Some("Text".to_owned())),
+                ("local".to_owned(), Some("Relation {n: Integer}".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
     fn transactions() {
         let src = "procedure p{} [
             transaction [ call q{}; transaction [ commit; ]; if a then [ commit; ]; ];
@@ -3414,13 +3461,6 @@ mod tests {
         assert_eq!(
             problems("type Square is Rectangle { {side: Approximate := width}, }"),
             [problem("type definitions aren't supported yet", "{")]
-        );
-        assert_eq!(
-            problems("const answer = 42;"),
-            [problem(
-                "`const` declarations aren't supported yet",
-                "const"
-            )]
         );
         assert_eq!(
             problems("procedure p{} [ call q{3.0}; ];"),
@@ -4009,6 +4049,7 @@ mod tests {
                 Item::Operator(o) => o.name.text.clone(),
                 Item::Program(_) => "program".to_owned(),
                 Item::Global(g) => g.name.text.clone(),
+                Item::Constant(c) => c.name.text.clone(),
             })
             .collect();
         assert_eq!(names, ["Text", "r"]);

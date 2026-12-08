@@ -188,18 +188,19 @@ count := total + 1;
     <title>Local constants</title>
 
     <grammar>
-      <production name="local-constant"><t>const</t> <nt>name</nt> <t>=</t> <nt>expression</nt> <t>;</t></production>
+      <production name="local-constant"><t>const</t> <nt>name</nt> ( <t>:</t> <nt>type</nt> )? <t>=</t> <nt>expression</nt> <t>;</t></production>
     </grammar>
 
     <p>A local constant declaration gives a name to the value of its expression, evaluated when
-    the declaration runs. The constant has the value's type, and is in scope like a local
+    the declaration runs. The constant has its declared type, which the value must be of, or a
+    subtype of (see <ref to="subtypes"/>), or else the value's type. It is in scope like a local
     variable, but it can't be assigned, nor passed as <code>var</code> or <code>out</code>.
     Like any declaration in a loop's body, a constant declared there is evaluated afresh on each
     pass.</p>
 
     <example kind="statements">
 const limit = 10;
-const greeting = "Hello, " || "world";
+const greeting: Text = "Hello, " || "world";
 var tries := 0;
 while tries &lt; limit loop [
     tries := tries + 1;
