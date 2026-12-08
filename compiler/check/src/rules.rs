@@ -2865,7 +2865,7 @@ fn implementations(
 /// it. Its value must name it once, with nothing between it and the value but operations in
 /// which its role is determined by the others and the result, as one of the keys of the
 /// operator's relconst says, since Algebra A runs a relconst from any of its keys: `high` in
-/// `stop := high + 1`, since `+` on Integers has the key {right, add}, but not in `stop := high *
+/// `stop = high + 1`, since `+` on Integers has the key {right, add}, but not in `stop := high *
 /// 2`, nor in Approximate arithmetic, which rounds. A value that is the component itself is a
 /// copy of it, which works out backwards too.
 fn solvable(

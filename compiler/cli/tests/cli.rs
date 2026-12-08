@@ -398,10 +398,10 @@ fn a_point_is_selected_and_read_by_either_of_its_representations() {
 };
 
 implementation for type Point = {
-    x := r * cos{theta},
-    y := r * sin{theta},
-    r := sqrt{x * x + y * y},
-    theta := atan2{x, y},
+    x = r * cos{theta},
+    y = r * sin{theta},
+    r = sqrt{x * x + y * y},
+    theta = atan2{x, y},
 }
 canonical {x, y};
 
@@ -428,10 +428,10 @@ program {var exit_code} [
 };
 
 implementation for type Point = {
-    x := r * cos{theta},
-    y := r * sin{theta},
-    r := sqrt{x * x + y * y},
-    theta := atan2{x, y},
+    x = r * cos{theta},
+    y = r * sin{theta},
+    r = sqrt{x * x + y * y},
+    theta = atan2{x, y},
 }
 canonical {x, y};
 
@@ -464,10 +464,10 @@ fn a_range_works_out_its_canonical_components_backwards() {
 };
 
 implementation for type Range = {
-    start := low,
-    stop := high + 1,
-    first := low,
-    count := high - low + 1,
+    start = low,
+    stop = high + 1,
+    first = low,
+    count = high - low + 1,
 }
 canonical {low, high};
 

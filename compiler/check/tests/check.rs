@@ -3985,10 +3985,10 @@ const POINT: &str = "type Point {\n\
         constraint r >= 0e0,\n\
 };\n\
 implementation for type Point = {\n\
-    x := r * cos{theta},\n\
-    y := r * sin{theta},\n\
-    r := sqrt{x * x + y * y},\n\
-    theta := atan2{x, y},\n\
+    x = r * cos{theta},\n\
+    y = r * sin{theta},\n\
+    r = sqrt{x * x + y * y},\n\
+    theta = atan2{x, y},\n\
 }\n\
 canonical {x, y};\n";
 
@@ -4007,13 +4007,14 @@ fn a_type_with_several_representations_has_a_selector_for_each() {
     assert_eq!(problems(&src), []);
     let checked = check(&src);
     for (local, ty) in [
-        ("a =", "Point"),
-        ("b =", "Point"),
-        ("far :=", "Approximate"),
-        ("same :=", "Boolean"),
+        ("const a =", "Point"),
+        ("const b =", "Point"),
+        ("var far :=", "Approximate"),
+        ("var same :=", "Boolean"),
     ] {
+        let name = local.find(' ').unwrap() + 1;
         assert_eq!(
-            checked.local_type(position(&src, local, 0)).as_deref(),
+            checked.local_type(position(&src, local, name)).as_deref(),
             Some(ty),
             "{local}"
         );
@@ -4023,8 +4024,8 @@ fn a_type_with_several_representations_has_a_selector_for_each() {
 #[test]
 fn a_definition_is_worked_out_backwards_where_its_operators_allow() {
     // Range defines only the components that aren't canonical: `low` and `high` are worked out
-    // backwards, from `stop := high + 1` by `+`'s key {right, add}, from `first := low`, which
-    // is a copy, and from `count := high - low + 1` by `+`'s key and then `-`'s {right, subtract}.
+    // backwards, from `stop = high + 1` by `+`'s key {right, add}, from `first = low`, which
+    // is a copy, and from `count = high - low + 1` by `+`'s key and then `-`'s {right, subtract}.
     let src = format!(
         "{PROGRAM}\
          type Range {{\n\
@@ -4033,10 +4034,10 @@ fn a_definition_is_worked_out_backwards_where_its_operators_allow() {
              {{first: Integer, count: Integer}} constraint count > 0,\n\
          }};\n\
          implementation for type Range = {{\n\
-             start := low,\n\
-             stop := high + 1,\n\
-             first := low,\n\
-             count := high - low + 1,\n\
+             start = low,\n\
+             stop = high + 1,\n\
+             first = low,\n\
+             count = high - low + 1,\n\
          }}\n\
          canonical {{low, high}};\n\
          procedure p{{}} [ var same := Range{{start: 3, stop: 6}} = Range{{first: 3, count: 3}}; ];"
@@ -4052,13 +4053,13 @@ fn an_implementation_says_how_the_representations_correspond() {
     let src = format!(
         "{PROGRAM}\
          type Scaled {{ {{unit: Integer}}, {{double: Integer}} }};\n\
-         implementation for type Scaled = {{ double := unit * 2 }} canonical {{unit}};\n\
+         implementation for type Scaled = {{ double = unit * 2 }} canonical {{unit}};\n\
          type Twice {{ {{unit: Integer}}, {{double: Integer}} }};\n\
-         implementation for type Twice = {{ double := unit + unit }} canonical {{unit}};\n\
+         implementation for type Twice = {{ double = unit + unit }} canonical {{unit}};\n\
          type Pair {{ {{a: Integer, b: Integer}}, {{c: Integer, a: Integer}} }};\n\
          type Two {{ {{n: Integer}}, {{m: Integer}} }};\n\
          implementation for type Integer = {{}} canonical {{n}};\n\
-         implementation for type Two = {{ n := m, m := n, m := 1, z := 2, n := \"one\" }} canonical {{n, m}};"
+         implementation for type Two = {{ n = m, m = n, m = 1, z = 2, n = \"one\" }} canonical {{n, m}};"
     );
     assert_eq!(
         problems(&src),

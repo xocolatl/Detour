@@ -488,7 +488,7 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `implementation for type T = { name := value, ... } canonical {name, ...};`, where
+    /// `implementation for type T = { name = value, ... } canonical {name, ...};`, where
     /// `implementation`, `for`, and `type` are keywords, as is `canonical` where it follows the
     /// definitions. A trailing comma is allowed in either list.
     fn implementation(&mut self) -> Option<Item> {
@@ -508,7 +508,7 @@ impl<'s> Parser<'s> {
         let mut definitions = Vec::new();
         while !self.at_symbol("}") {
             let name = self.name("a component name", Highlight::Parameter)?;
-            self.expect_symbol(":=")?;
+            self.expect_symbol("=")?;
             let value = self.expression()?;
             let span = name.span.start..value.span().end;
             definitions.push(ComponentDefinition { name, value, span });
@@ -1021,7 +1021,7 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `var name: Type;`, `var name: Type := value;`, or `var name := value;`
+    /// `var name: Type;`, `var name: Type := value;`, or `var name = value;`
     fn local(&mut self) -> Option<Local> {
         let start = self.keyword().start;
         let name = self.name("a variable name", Highlight::Variable)?;
@@ -4365,7 +4365,7 @@ mod tests {
     #[test]
     fn an_implementation_defines_components_and_names_the_canonical_ones() {
         let src = "type Point {\n    {x: Approximate, y: Approximate},\n    {r: Approximate},\n};\n\
-                   implementation for type Point = {\n    r := sqrt{x * x + y * y},\n}\n\
+                   implementation for type Point = {\n    r = sqrt{x * x + y * y},\n}\n\
                    canonical {x, y};\n\
                    implementation for type Empty = {} canonical {only,};";
         assert_eq!(problems(src), []);

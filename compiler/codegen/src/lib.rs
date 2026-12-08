@@ -4728,7 +4728,7 @@ mod program {
         // `half` read from it is worked out from `whole`.
         let rust = generated(
             "type Double {\n    {whole: Integer},\n    {half: Integer},\n};\n\
-             implementation for type Double = {\n    whole := half * 2,\n    half := whole div 2,\n}\n\
+             implementation for type Double = {\n    whole = half * 2,\n    half = whole div 2,\n}\n\
              canonical {whole};\n\
              program {var exit_code} [ exit_code := Double{half: 3}.half; ];",
         );
@@ -4766,7 +4766,7 @@ mod program {
         // from its key {right, add}.
         let rust = generated(
             "type Bound {\n    {high: Integer},\n    {stop: Integer},\n};\n\
-             implementation for type Bound = {\n    stop := high + 1,\n}\ncanonical {high};\n\
+             implementation for type Bound = {\n    stop = high + 1,\n}\ncanonical {high};\n\
              program {var exit_code} [ exit_code := Bound{stop: 6}.high; ];",
         );
         contains(

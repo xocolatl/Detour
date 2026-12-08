@@ -254,7 +254,7 @@ function area{width: Integer, height: Integer} -> Integer;
 
     <grammar>
       <production name="type-implementation"><t>implementation</t> <t>for</t> <t>type</t> <nt>type-name</nt> <t>=</t> <t>{</t> ( <nt>component-definition</nt> ( <t>,</t> <nt>component-definition</nt> )* <t>,</t>? )? <t>}</t> <t>canonical</t> <t>{</t> <nt>name</nt> ( <t>,</t> <nt>name</nt> )* <t>,</t>? <t>}</t> <t>;</t></production>
-      <production name="component-definition"><nt>name</nt> <t>:=</t> <nt>expression</nt></production>
+      <production name="component-definition"><nt>name</nt> <t>=</t> <nt>expression</nt></production>
     </grammar>
 
     <p>A type's <term>implementation</term> says how its possible representations correspond,
@@ -289,10 +289,10 @@ type Point {
 };
 
 implementation for type Point = {
-    x := r * cos{theta},
-    y := r * sin{theta},
-    r := sqrt{x * x + y * y},
-    theta := atan2{x, y},
+    x = r * cos{theta},
+    y = r * sin{theta},
+    r = sqrt{x * x + y * y},
+    theta = atan2{x, y},
 }
 canonical {x, y};
 
@@ -321,10 +321,10 @@ type Range {
 };
 
 implementation for type Range = {
-    start := low,
-    stop := high + 1,
-    first := low,
-    count := high - low + 1,
+    start = low,
+    stop = high + 1,
+    first = low,
+    count = high - low + 1,
 }
 canonical {low, high};
 
@@ -336,9 +336,9 @@ program {var exit_code} [
 
     <p>Range defines only the components that aren't canonical. Selected by
     <code>start</code> and <code>stop</code>, a range works out <code>low</code> from
-    <code>start := low</code>, and <code>high</code> from <code>stop := high + 1</code>;
+    <code>start = low</code>, and <code>high</code> from <code>stop = high + 1</code>;
     selected by <code>first</code> and <code>count</code>, it works out <code>low</code> from
-    <code>first := low</code>, and then <code>high</code> from <code>count := high - low +
+    <code>first = low</code>, and then <code>high</code> from <code>count := high - low +
     1</code>, all backwards.</p>
   </section>
 

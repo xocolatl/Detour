@@ -44,7 +44,7 @@ pub enum Item {
     Alias(Alias),
     Operator(Operator),
     Program(Program),
-    /// `var name: Type;`, `var name: Type := value;`, or `var name := value;`: a global
+    /// `var name: Type;`, `var name: Type := value;`, or `var name = value;`: a global
     /// variable, in the program's database, written as a local variable is.
     Global(Local),
     /// `const name = value;` or `const name: Type = value;`: a global constant, written as a
@@ -75,7 +75,7 @@ pub struct TypeDefinition {
     pub span: Span,
 }
 
-/// `implementation for type T = { name := value, ... } canonical {name, ...};`: how the possible
+/// `implementation for type T = { name = value, ... } canonical {name, ...};`: how the possible
 /// representations of the type `T` correspond, which its declaration doesn't say. It defines
 /// components from others, in no order, and names the canonical components, those of one
 /// possible representation, whose values decide whether two values of the type are equal, and
@@ -88,7 +88,7 @@ pub struct Implementation {
     pub span: Span,
 }
 
-/// `name := value`: a component of a type, worked out from others, which `value` names.
+/// `name = value`: a component of a type, worked out from others, which `value` names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComponentDefinition {
     pub name: Name,
@@ -499,7 +499,7 @@ pub struct Constant {
     pub span: Span,
 }
 
-/// `var name: Type;`, `var name: Type := value;`, or `var name := value;`: a local variable, in
+/// `var name: Type;`, `var name: Type := value;`, or `var name = value;`: a local variable, in
 /// scope from the next statement on. Without a value it has none until one is given, and
 /// without a type it has its value's.
 #[derive(Clone, Debug, PartialEq, Eq)]
