@@ -78,12 +78,6 @@ function min{relation: Relation {min: Text, ...}} -> Text;
 function all{relation: Relation {all: Boolean, ...}} -> Boolean;
 function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 
-const pi: Approximate = 3.141592653589793e0;
-function sqrt{operand: Approximate} -> Approximate;
-function sin{operand: Approximate} -> Approximate;
-function cos{operand: Approximate} -> Approximate;
-function atan2{y: Approximate, x: Approximate} -> Approximate;
-
 program {
     var exit_code: Integer,
     const input: ReadStream,
@@ -100,11 +94,17 @@ type ReadWriteStream is {ReadStream, WriteStream};
 procedure write{stream: WriteStream, text: Text};
 procedure write_line{stream: WriteStream, line: Text};
 procedure read_line{stream: ReadStream, out line: Relation {line: Text}};
+
+const pi: Approximate = 3.141592653589793e0;
+function sqrt{operand: Approximate} -> Approximate;
+function sin{operand: Approximate} -> Approximate;
+function cos{operand: Approximate} -> Approximate;
+function atan2{y: Approximate, x: Approximate} -> Approximate;
   </example>
 
-  <p>The stream types and the procedures that read and write streams, listed last, aren't part
-  of the prelude proper: they will be a library of their own once there are modules, and until
-  then every program has them as it has the rest.</p>
+  <p>The stream types and the procedures that read and write streams, and the mathematics on
+  Approximates, listed last, aren't part of the prelude proper: each will be a library of its
+  own once there are modules, and until then every program has them as it has the rest.</p>
 
   <p>The types are the built-in types (see <ref to="built-in-types"/>).</p>
 
@@ -145,23 +145,6 @@ if line = "hi" and n = 42 then [ ];
   <example kind="statements">
 const rex = tuple_from{Relation{ {name: "Rex", legs: 4} }};
 if rex.legs = 4 and tuple_from{true} = {} then [ ];
-  </example>
-
-  <p><code>pi</code> is the Approximate nearest to π, and <code>sqrt</code>, <code>sin</code>,
-  <code>cos</code>, and <code>atan2</code> work on Approximates. <code>sqrt</code> gives the square root of its operand, rounded to the nearest
-  Approximate; a negative number has none, which is a runtime error (see <ref to="errors"/>).
-  <code>sin</code> and <code>cos</code> give the sine and the cosine of an angle in radians, and
-  <code>atan2</code> gives the angle, in radians from −π to π, from the positive x axis to the
-  line from the origin to the point (<code>x</code>, <code>y</code>): 0 when <code>y</code> is 0
-  and <code>x</code> isn't negative, which includes the origin. Each of these three gives the
-  exact result rounded to one of the two Approximates on either side of it, which may differ
-  between implementations. As with the operators on Approximates, a result that isn't zero but
-  is too close to zero to be anything but zero is a runtime error (see
-  <ref to="approximate-operations"/>).</p>
-
-  <example kind="statements">
-const hypotenuse = sqrt{3e0 * 3e0 + 4e0 * 4e0};
-if hypotenuse = 5e0 and sin{0e0} = 0e0 and cos{pi} = -1e0 and atan2{y: 0e0, x: -1e0} = pi then [ ];
   </example>
 
   <p>The prelude's program declaration has no block, since the program doesn't start there.
@@ -222,5 +205,23 @@ program {input, output} [
         call write_line{stream: output, line: "Hello, " || value_from{answer} || "."};
     ];
 ];
+  </example>
+
+  <p><code>pi</code> is the Approximate nearest to π, and <code>sqrt</code>, <code>sin</code>,
+  <code>cos</code>, and <code>atan2</code> work on Approximates. <code>sqrt</code> gives the
+  square root of its operand, rounded to the nearest Approximate; a negative number has none,
+  which is a runtime error (see <ref to="errors"/>).
+  <code>sin</code> and <code>cos</code> give the sine and the cosine of an angle in radians, and
+  <code>atan2</code> gives the angle, in radians from −π to π, from the positive x axis to the
+  line from the origin to the point (<code>x</code>, <code>y</code>): 0 when <code>y</code> is 0
+  and <code>x</code> isn't negative, which includes the origin. Each of these three gives the
+  exact result rounded to one of the two Approximates on either side of it, which may differ
+  between implementations. As with the operators on Approximates, a result that isn't zero but
+  is too close to zero to be anything but zero is a runtime error (see
+  <ref to="approximate-operations"/>).</p>
+
+  <example kind="statements">
+const hypotenuse = sqrt{3e0 * 3e0 + 4e0 * 4e0};
+if hypotenuse = 5e0 and sin{0e0} = 0e0 and cos{pi} = -1e0 and atan2{y: 0e0, x: -1e0} = pi then [ ];
   </example>
 </chapter>
