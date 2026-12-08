@@ -119,7 +119,7 @@ fn assignment_sets_the_exit_code() {
         "assignment.detour",
         r#"program {var exit_code, output} [
     call write_line{stream: output, line: "set"};
-    exit_code := 3;
+    exit_code := ExitCode{3};
 ];
 procedure copy{line: Text, var v: Text, out t: Text} [
     t := line;
@@ -132,6 +132,26 @@ procedure copy{line: Text, var v: Text, out t: Text} [
     let output = detour(&["run", &file]);
     assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
     assert_eq!(stdout(&output), "set\n");
+
+    // An exit code is from 0 to 255, so one out of that range is an error where it is made,
+    // not when the program ends; `.code` reads it.
+    let file = program(
+        "exit-code-range.detour",
+        r#"program {var exit_code, output} [
+    exit_code := ExitCode{exit_code.code + 255};
+    call write_line{stream: output, line: to_text{exit_code.code}};
+    exit_code := ExitCode{exit_code.code + 1};
+    call write_line{stream: output, line: "after"};
+];
+"#,
+    );
+    let output = detour(&["run", "--release", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "255\n");
+    assert_eq!(
+        stderr(&output),
+        "error: ExitCode{code: 256} doesn't meet a constraint of `ExitCode`\n"
+    );
 }
 
 #[test]
@@ -1266,7 +1286,7 @@ fn a_programs_heading_can_leave_types_to_the_prelude() {
         "short_heading.detour",
         r#"program {var exit_code, output} [
     call write_line{stream: output, line: "short"};
-    exit_code := 3;
+    exit_code := ExitCode{3};
 ];
 "#,
     );

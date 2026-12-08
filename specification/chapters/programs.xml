@@ -566,11 +566,11 @@ program {output} [
 
     <example kind="program" exit="3">
 program {var exit_code} [
-    exit_code := 3;
+    exit_code := ExitCode{3};
 ];
     </example>
 
     <p>This program ends with exit status 3. Its heading could also be written
-    <code>program {var exit_code: Integer}</code>.</p>
+    <code>program {var exit_code: ExitCode}</code>.</p>
   </section>
 </chapter>

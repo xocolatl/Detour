@@ -4788,7 +4788,7 @@ mod program {
     fn the_program_gets_what_it_asks_for() {
         let rust = generated(
             "program {var exit_code} [ call keep{var exit_code}; ];
-             procedure keep{var code: Integer} [ ];",
+             procedure keep{var code: ExitCode} [ ];",
         );
         contains(
             &rust,
@@ -4796,7 +4796,7 @@ mod program {
         );
         contains(
             &rust,
-            "fn __program(exit_code: &mut ::detour_runtime::Integer) {\n        \
+            "fn __program(exit_code: &mut ::detour_runtime::DefinedValue) {\n        \
              self::keep(&mut *exit_code);",
         );
     }
@@ -4826,7 +4826,7 @@ mod program {
         );
         contains(
             &rust,
-            "fn __program(exit_code: &mut ::detour_runtime::Integer, \
+            "fn __program(exit_code: &mut ::detour_runtime::DefinedValue, \
              output: ::detour_runtime::Ephemeral)",
         );
     }
@@ -4877,7 +4877,7 @@ mod program {
     #[test]
     fn assignments() {
         let rust = generated(
-            r#"program {var exit_code} [ exit_code := 3; ];
+            r#"procedure go{var n: Integer} [ n := 3; ]; program {} [];
                procedure p{n: Integer, var m: Integer, line: Text, var v: Text, out t: Text} [
                    m := n;
                    m := m;
@@ -4887,10 +4887,7 @@ mod program {
                    t := v;
                ];"#,
         );
-        contains(
-            &rust,
-            "*exit_code = ::detour_runtime::Integer::from(3_i64);",
-        );
+        contains(&rust, "*n = ::detour_runtime::Integer::from(3_i64);");
         contains(
             &rust,
             "        *m = n.clone();\n        \
@@ -4935,13 +4932,13 @@ mod program {
     #[test]
     fn operations() {
         let rust = generated(
-            r#"program {var exit_code} [
+            r#"procedure go{var n: Integer} [
                    var a := 1 + 2 * 3;
                    var b := -a div +2 mod (a - -9223372036854775808);
                    var t := "x" || "y";
                    call print{t || "z"};
-                   exit_code := -b;
-               ];"#,
+                   n := -b;
+               ]; program {} [];"#,
         );
         contains(
             &rust,
@@ -4967,23 +4964,23 @@ mod program {
             "self::print(&::detour_runtime::concatenate(&t, \
              &::detour_runtime::Text::literal(\"z\")));",
         );
-        contains(&rust, "*exit_code = ::detour_runtime::negate(&b);");
+        contains(&rust, "*n = ::detour_runtime::negate(&b);");
     }
 
     #[test]
     fn lists_of_operands() {
         let rust = generated(
-            r#"program {var exit_code} [
+            r#"procedure go{var n: Integer} [
                    const a = 4;
                    const x = 1e16;
-                   exit_code := +{a, 2, a} - *{a, 2};
+                   n := +{a, 2, a} - *{a, 2};
                    const y = +{x, 1e0, 1e0} * *{x, 2e0};
-               ];"#,
+               ]; program {} [];"#,
         );
         // The operands are evaluated first, in order, and borrowed where they can be.
         contains(
             &rust,
-            "*exit_code = ::detour_runtime::subtract(&{ let __operand0 = &a; \
+            "*n = ::detour_runtime::subtract(&{ let __operand0 = &a; \
              let __operand1 = &::detour_runtime::Integer::from(2_i64); let __operand2 = &a; \
              ::detour_runtime::add(&::detour_runtime::add(__operand0, __operand1), __operand2) }, \
              &{ let __operand0 = &a; let __operand1 = &::detour_runtime::Integer::from(2_i64); \
@@ -5029,30 +5026,30 @@ mod program {
     #[test]
     fn if_expressions() {
         let rust = generated(
-            r#"program {var exit_code} [
+            r#"procedure go{var n: Integer} [
                    var t := "a";
-                   exit_code := if t = "a" then 1 else 2;
-                   var u := if exit_code > 1 then t else "b";
-                   call print{if exit_code = 1 then u else if true then u || "!" else "c"};
-               ];"#,
+                   n := if t = "a" then 1 else 2;
+                   var u := if n > 1 then t else "b";
+                   call print{if n = 1 then u else if true then u || "!" else "c"};
+               ]; program {} [];"#,
         );
         contains(
             &rust,
-            "*exit_code = (if (&t == &::detour_runtime::Text::literal(\"a\")) { \
+            "*n = (if (&t == &::detour_runtime::Text::literal(\"a\")) { \
              ::detour_runtime::Integer::from(1_i64) } else { \
              ::detour_runtime::Integer::from(2_i64) });",
         );
         contains(
             &rust,
             "let mut u: ::detour_runtime::Text = \
-             (if (&*exit_code > &::detour_runtime::Integer::from(1_i64)) \
+             (if (&*n > &::detour_runtime::Integer::from(1_i64)) \
              { t } else { \
              ::detour_runtime::Text::literal(\"b\") });",
         );
         contains(
             &rust,
             "        let mut __t0;\n        let mut __t1;\n        self::print(\
-             (if (&*exit_code == &::detour_runtime::Integer::from(1_i64)) { &u } else { \
+             (if (&*n == &::detour_runtime::Integer::from(1_i64)) { &u } else { \
              (if true { __t0 = \
              ::detour_runtime::concatenate(&u, &::detour_runtime::Text::literal(\"!\")); &__t0 } \
              else { __t1 = ::detour_runtime::Text::literal(\"c\"); &__t1 }) }));",
@@ -5062,11 +5059,11 @@ mod program {
     #[test]
     fn if_statements() {
         let rust = generated(
-            r#"program {var exit_code} [
+            r#"procedure go{var n: Integer} [
                    var t: Text;
-                   if exit_code = 0 then [
+                   if n = 0 then [
                        t := "zero";
-                   ] else if exit_code < 0 then [
+                   ] else if n < 0 then [
                        var negative := "negative";
                        t := negative;
                    ] else [
@@ -5074,12 +5071,12 @@ mod program {
                        if true then [ ];
                    ];
                    call print{t};
-               ];"#,
+               ]; program {} [];"#,
         );
         contains(&rust,
-            "        if (&*exit_code == &::detour_runtime::Integer::from(0_i64)) {
+            "        if (&*n == &::detour_runtime::Integer::from(0_i64)) {
             t = ::detour_runtime::Text::literal(\"zero\");
-        } else if (&*exit_code < &::detour_runtime::Integer::from(0_i64)) {
+        } else if (&*n < &::detour_runtime::Integer::from(0_i64)) {
             let mut negative: ::detour_runtime::Text = ::detour_runtime::Text::literal(\"negative\");
             t = negative;
         } else {
@@ -5094,23 +5091,23 @@ mod program {
     #[test]
     fn loops() {
         let rust = generated(
-            r#"program {var exit_code} [
-                   while exit_code < 3 loop [
-                       exit_code := exit_code + 1;
-                       if exit_code = 2 then [ continue; ];
+            r#"procedure go{var n: Integer} [
+                   while n < 3 loop [
+                       n := n + 1;
+                       if n = 2 then [ continue; ];
                        loop [
                            if true then [ break; ];
                            continue;
                        ] while false;
                    ];
-               ];"#,
+               ]; program {} [];"#,
         );
         contains(
             &rust,
-            "        '__loop0: while (&*exit_code < &::detour_runtime::Integer::from(3_i64)) {
-            *exit_code = ::detour_runtime::add(&*exit_code, \
+            "        '__loop0: while (&*n < &::detour_runtime::Integer::from(3_i64)) {
+            *n = ::detour_runtime::add(&*n, \
                 &::detour_runtime::Integer::from(1_i64));
-            if (&*exit_code == &::detour_runtime::Integer::from(2_i64)) {
+            if (&*n == &::detour_runtime::Integer::from(2_i64)) {
                 continue '__loop0;
             }
             '__loop1: loop {
@@ -5278,7 +5275,7 @@ mod program {
             "type Double {\n    {whole: Integer},\n    {half: Integer},\n};\n\
              implementation for type Double {\n    whole = half * 2,\n    half = whole div 2,\n}\n\
              canonical {whole};\n\
-             program {var exit_code} [ exit_code := Double{half: 3}.half; ];",
+             procedure go{var n: Integer} [ n := Double{half: 3}.half; ]; program {} [];",
         );
         contains(
             &rust,
@@ -5315,7 +5312,7 @@ mod program {
         let rust = generated(
             "type Bound {\n    {high: Integer},\n    {stop: Integer},\n};\n\
              implementation for type Bound {\n    stop = high + 1,\n}\ncanonical {high};\n\
-             program {var exit_code} [ exit_code := Bound{stop: 6}.high; ];",
+             procedure go{var n: Integer} [ n := Bound{stop: 6}.high; ]; program {} [];",
         );
         contains(
             &rust,
@@ -5339,7 +5336,7 @@ mod program {
         // which has only those the program reads, here `pi`, through `tau`.
         let rust = generated(
             "const limit = 3;\nconst tau = 2e0 * pi;\n\
-             program {var exit_code} [ exit_code := limit; var t := tau; ];",
+             procedure go{var n: Integer} [ n := limit; var t := tau; ]; program {} [];",
         );
         contains(
             &rust,
@@ -5347,7 +5344,7 @@ mod program {
              ::std::sync::LazyLock::new(|| { ::detour_runtime::Integer::from(3_i64) });\n",
         );
         contains(&rust, "*crate::prelude::__constant_pi");
-        contains(&rust, "*exit_code = (*self::__constant_limit).clone();");
+        contains(&rust, "*n = (*self::__constant_limit).clone();");
         contains(
             &rust,
             "let mut t: ::detour_runtime::Approximate = *self::__constant_tau;",
@@ -5357,7 +5354,9 @@ mod program {
             "mod prelude {\n    /// The constant `pi`, worked out the first time it is read.\n",
         );
 
-        let rust = generated("const limit = 3;\nprogram {var exit_code} [ exit_code := limit; ];");
+        let rust = generated(
+            "const limit = 3;\nprocedure go{var n: Integer} [ n := limit; ]; program {} [];",
+        );
         assert!(!rust.contains("mod prelude"), "{rust}");
 
         // A prelude's constant declared without a type has its value's.
@@ -5400,7 +5399,8 @@ mod program {
         );
         let rust = generated_with(
             &prelude,
-            "program {var exit_code} [ exit_code := Code{code: 3}.code + code_of{n: 4}.code; ];",
+            "procedure go{var n: Integer} [ n := Code{code: 3}.code + code_of{n: 4}.code; ];\n\
+             program {} [];",
         );
         contains(
             &rust,
@@ -5420,7 +5420,7 @@ mod program {
         );
 
         // A program that doesn't use the type doesn't have its selector.
-        let rust = generated_with(&prelude, "program {var exit_code} [ exit_code := 3; ];");
+        let rust = generated_with(&prelude, "program {} [];");
         assert!(!rust.contains("__select_Code"), "{rust}");
     }
 
@@ -5525,26 +5525,26 @@ mod program {
     #[test]
     fn a_transaction_is_a_block_that_commit_leaves() {
         let rust = generated(
-            r#"program {var exit_code} [
+            r#"procedure go{var n: Integer} [
                    transaction [
-                       exit_code := 1;
+                       n := 1;
                        transaction [ commit; ];
-                       if exit_code = 1 then [ commit; ];
-                       exit_code := 2;
+                       if n = 1 then [ commit; ];
+                       n := 2;
                    ];
-               ];"#,
+               ]; program {} [];"#,
         );
         contains(
             &rust,
             "        '__transaction0: {
-            *exit_code = ::detour_runtime::Integer::from(1_i64);
+            *n = ::detour_runtime::Integer::from(1_i64);
             '__transaction1: {
                 break '__transaction1;
             }
-            if (&*exit_code == &::detour_runtime::Integer::from(1_i64)) {
+            if (&*n == &::detour_runtime::Integer::from(1_i64)) {
                 break '__transaction0;
             }
-            *exit_code = ::detour_runtime::Integer::from(2_i64);
+            *n = ::detour_runtime::Integer::from(2_i64);
         }",
         );
     }
@@ -5552,23 +5552,23 @@ mod program {
     #[test]
     fn a_loop_with_no_condition_is_a_plain_loop() {
         let rust = generated(
-            r#"program {var exit_code} [
+            r#"procedure go{var n: Integer} [
                    loop [
-                       exit_code := exit_code + 1;
-                       if exit_code = 2 then [ continue; ];
-                       if exit_code = 3 then [ break; ];
+                       n := n + 1;
+                       if n = 2 then [ continue; ];
+                       if n = 3 then [ break; ];
                    ];
-               ];"#,
+               ]; program {} [];"#,
         );
         contains(
             &rust,
             "        '__loop0: loop {
-            *exit_code = ::detour_runtime::add(&*exit_code, \
+            *n = ::detour_runtime::add(&*n, \
                 &::detour_runtime::Integer::from(1_i64));
-            if (&*exit_code == &::detour_runtime::Integer::from(2_i64)) {
+            if (&*n == &::detour_runtime::Integer::from(2_i64)) {
                 continue '__loop0;
             }
-            if (&*exit_code == &::detour_runtime::Integer::from(3_i64)) {
+            if (&*n == &::detour_runtime::Integer::from(3_i64)) {
                 break '__loop0;
             }
         }",
@@ -5626,22 +5626,22 @@ mod program {
     #[test]
     fn named_loops() {
         let rust = generated(
-            r#"program {var exit_code} [
+            r#"procedure go{var n: Integer} [
                    loop as outer [
                        while true loop as inner [
-                           if exit_code = 1 then [ continue outer; ];
-                           if exit_code = 2 then [ break outer; ];
+                           if n = 1 then [ continue outer; ];
+                           if n = 2 then [ break outer; ];
                            continue inner;
                        ];
                    ] while false;
-               ];"#,
+               ]; program {} [];"#,
         );
         contains(
             &rust,
-            "                    if (&*exit_code == &::detour_runtime::Integer::from(1_i64)) {
+            "                    if (&*n == &::detour_runtime::Integer::from(1_i64)) {
                         break '__body0;
                     }
-                    if (&*exit_code == &::detour_runtime::Integer::from(2_i64)) {
+                    if (&*n == &::detour_runtime::Integer::from(2_i64)) {
                         break '__loop0;
                     }
                     continue '__loop1;",

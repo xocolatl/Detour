@@ -34,8 +34,9 @@ pub use detour_algebra::{
 /// for, in the way the prelude declares them.
 #[derive(Debug)]
 pub struct Supplied {
-    /// `var exit_code: Integer`: the status the process ends with.
-    pub exit_code: Integer,
+    /// `var exit_code: ExitCode`: the status the process ends with, a value of the prelude's
+    /// type ExitCode, whose only component, `code`, is from 0 to 255.
+    pub exit_code: DefinedValue,
     /// `const input: ReadStream`: standard input.
     pub input: Ephemeral,
     /// `const output: WriteStream`: standard output.
@@ -57,7 +58,7 @@ const ERROR: Ephemeral = Ephemeral(2);
 /// program is just a call to this.
 pub fn run(program: impl FnOnce(&mut Supplied)) -> ExitCode {
     let mut supplied = Supplied {
-        exit_code: Integer::from(0),
+        exit_code: select("ExitCode", vec![("code", Value::from(Integer::from(0)))]),
         input: INPUT,
         output: OUTPUT,
         error: ERROR,
@@ -71,16 +72,14 @@ pub fn run(program: impl FnOnce(&mut Supplied)) -> ExitCode {
         fail(&format!("couldn't write to standard output: {error}"));
     }
 
-    // A process's exit status is a single byte. An Integer can be any whole number, so a
-    // program can set an exit code that can't be one; until it can be given a type of its own,
-    // that is an error when the program ends.
-    match supplied.exit_code.to_i64().map(u8::try_from) {
-        Some(Ok(status)) => ExitCode::from(status),
-        _ => fail(&format!(
-            "`exit_code` must be from 0 to 255, but is {}",
-            supplied.exit_code
-        )),
-    }
+    // A process's exit status is a single byte, as an ExitCode's code is, by its type's
+    // constraint, which every value of it meets.
+    let code = <Integer as FromValue>::from_value(&supplied.exit_code.values()[0]);
+    let status = code
+        .to_i64()
+        .and_then(|code| u8::try_from(code).ok())
+        .expect("an ExitCode's code, which is from 0 to 255");
+    ExitCode::from(status)
 }
 
 /// The process's environment variables, as a relation of their names and values. A variable

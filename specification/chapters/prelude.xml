@@ -85,8 +85,13 @@ function min{relation: Relation {min: Text, ...}} -> Text;
 function all{relation: Relation {all: Boolean, ...}} -> Boolean;
 function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 
+type ExitCode {
+    {code: Integer}
+        constraint code >= 0 and code &lt;= 255,
+};
+
 program {
-    var exit_code: Integer,
+    var exit_code: ExitCode,
     const input: ReadStream,
     const output: WriteStream,
     const error: WriteStream,
@@ -113,7 +118,10 @@ function atan2{y: Approximate, x: Approximate} -> Approximate;
   Approximates, listed last, aren't part of the prelude proper: each will be a library of its
   own once there are modules, and until then every program has them as it has the rest.</p>
 
-  <p>The types are the built-in types (see <ref to="built-in-types"/>).</p>
+  <p>The types are the built-in types (see <ref to="built-in-types"/>), but ExitCode, a type
+  with a definition (see <ref to="defined-types"/>), whose values are the statuses a program
+  can end with, from 0 to 255: <code>ExitCode{3}</code> is one, and <code>.code</code> reads
+  it.</p>
 
   <p>The functions are the ones the operators call (see <ref to="operator-functions"/>), with
   an overload for each type an operator takes. What each computes is what its operator does,
@@ -177,9 +185,9 @@ if rex.legs = 4 and tuple_from{true} = {} then [ ];
       <cell>What it is</cell>
     </head>
     <row>
-      <cell><code>var exit_code: Integer</code></cell>
-      <cell>the program's exit status, which is 0 when the program starts (see
-      <ref to="running"/>)</cell>
+      <cell><code>var exit_code: ExitCode</code></cell>
+      <cell>the program's exit status, which is <code>ExitCode{0}</code> when the program
+      starts (see <ref to="running"/>)</cell>
     </row>
     <row>
       <cell><code>const input: ReadStream</code></cell>

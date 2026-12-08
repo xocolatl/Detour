@@ -251,7 +251,7 @@ fn a_program_has_one_program_declaration_with_a_body() {
 
 #[test]
 fn a_program_asks_only_for_what_the_runtime_supplies() {
-    assert_eq!(problems("program {var exit_code: Integer} [ ];"), []);
+    assert_eq!(problems("program {var exit_code: ExitCode} [ ];"), []);
     assert_eq!(
         problems("program {var arguments: Text} [ ];"),
         [problem(
@@ -262,12 +262,12 @@ fn a_program_asks_only_for_what_the_runtime_supplies() {
     assert_eq!(
         problems("program {var exit_code: Text} [ ];"),
         [problem(
-            "the runtime supplies `exit_code` as `Integer`, not `Text`",
+            "the runtime supplies `exit_code` as `ExitCode`, not `Text`",
             "exit_code"
         )]
     );
     assert_eq!(
-        problems("program {exit_code: Integer} [ ];"),
+        problems("program {exit_code: ExitCode} [ ];"),
         [problem(
             "`exit_code` must be `var`, as the runtime supplies it",
             "exit_code"
@@ -281,7 +281,7 @@ fn a_programs_parameter_can_leave_its_type_to_the_prelude() {
     // asked for as a supertype.
     let src = r#"program {var exit_code, output, error: Stream} [
         call write_line{stream: output, line: "hi"};
-        exit_code := count{Relation{ {s: error} }};
+        exit_code := ExitCode{count{Relation{ {s: error} }}};
     ];"#;
     assert_eq!(problems(src), []);
     assert_eq!(
@@ -313,8 +313,8 @@ fn a_programs_parameter_can_leave_its_type_to_the_prelude() {
 
 #[test]
 fn what_the_program_asks_for_is_in_scope_in_its_body() {
-    let src = "program {var exit_code} [ call show{exit_code}; call keep{var exit_code}; ];
-               procedure keep{var code: Integer} [ ];";
+    let src = "program {var exit_code} [ call show{exit_code.code}; call keep{var exit_code}; ];
+               procedure keep{var code: ExitCode} [ ];";
     assert_eq!(problems_with_builtins(src), []);
 
     // An `out` parameter of the program must be given a value, like a procedure's.
@@ -2195,7 +2195,10 @@ fn assignment_changes_only_what_may_change() {
         "{PROGRAM}procedure p{{var n: Integer, out t: Text, line: Text}} [ n := 3; t := line; n := n; ];"
     );
     assert_eq!(problems(&src), []);
-    assert_eq!(problems("program {var exit_code} [ exit_code := 3; ];"), []);
+    assert_eq!(
+        problems("program {var exit_code} [ exit_code := ExitCode{3}; ];"),
+        []
+    );
 
     let src = format!(r#"{PROGRAM}procedure p{{line: Text}} [ line := "x"; ];"#);
     assert_eq!(
@@ -2338,7 +2341,7 @@ fn a_local_variable_has_its_declared_type_or_that_of_its_value() {
     assert_eq!(checked.diagnostics, []);
     assert_eq!(
         checked.local_type(position(src, "code :=", 0)).as_deref(),
-        Some("Integer")
+        Some("ExitCode")
     );
 
     // An inferred type is held to like a declared one.
@@ -3157,14 +3160,14 @@ fn an_alias_is_the_type_it_stands_for() {
         type alias Animals = Pets;
         type alias Owners = Relation {owner: Text, pets: Pets};
         type alias Flag = Boolean;
-        type alias Code = Integer;
+        type alias Code = ExitCode;
         function both{f: Flag, g: Boolean} -> Flag [ f and g ];
         program {var exit_code: Code} [
             var pets: Pets := Relation{ {name: "Rex", legs: 4} };
             var animals: Animals := pets;
             var owners: Owners := Relation{ {owner: "Ann", pets: animals} };
             var flag := both{f: true, g: false};
-            exit_code := count{owners};
+            exit_code := ExitCode{count{owners}};
         ];"#;
     let checked = check(src);
     for (local, ty) in [
@@ -3462,13 +3465,13 @@ fn only_a_break_leaves_a_loop_with_no_condition() {
     let src = "program {var exit_code} [
         var n: Integer;
         loop [ n := 3; break; ];
-        exit_code := n;
+        exit_code := ExitCode{n};
     ];";
     assert_eq!(problems(src), []);
     let src = "program {var exit_code} [
         var n: Integer;
         while true loop [ n := 3; break; ];
-        exit_code := n;
+        exit_code := ExitCode{n};
     ];";
     assert_eq!(problems(src), [problem("`n` has no value yet here", "n")]);
 }

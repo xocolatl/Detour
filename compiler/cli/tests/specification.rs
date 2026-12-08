@@ -178,7 +178,7 @@ fn whole(example: &Example) -> Program {
                     checks.push(format!(
                         "if not (example_{number} = {literal}) then [ \
                          call write_line{{stream: output, line: \"line {} isn't {}\"}}; \
-                         exit_code := 1; ];\n",
+                         exit_code := ExitCode{{1}}; ];\n",
                         number + 1,
                         literal.replace('"', "'")
                     ));

@@ -127,15 +127,20 @@ function min{relation: Relation {min: Text, ...}} -> Text;
 function all{relation: Relation {all: Boolean, ...}} -> Boolean;
 function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 
+-- The status a process ends with, which is from 0 to 255: `ExitCode{3}`, and `.code` reads it.
+type ExitCode {
+    {code: Integer}
+        constraint code >= 0 and code <= 255,
+};
+
 -- What the runtime supplies to a program: a program's own `program` declaration may ask for
 -- any of these, declared as here, though a constant can be of a supertype of its type.
--- `exit_code` is the status the program ends with, starting at 0; it must be from 0 to 255 by
--- the time the program ends. `input`, `output`, and `error` are standard input, standard
--- output, and standard error, whose types are the streams', at the end. `environment` is the
--- environment variables the program started with, each name once, but those whose name or
--- value isn't text, which are left out.
+-- `exit_code` is the status the program ends with, starting at `ExitCode{0}`. `input`,
+-- `output`, and `error` are standard input, standard output, and standard error, whose types
+-- are the streams', at the end. `environment` is the environment variables the program started
+-- with, each name once, but those whose name or value isn't text, which are left out.
 program {
-    var exit_code: Integer,
+    var exit_code: ExitCode,
     const input: ReadStream,
     const output: WriteStream,
     const error: WriteStream,

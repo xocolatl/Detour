@@ -9,7 +9,8 @@ use std::env;
 use std::process::{self, Command, ExitCode, Output};
 
 use detour_runtime::{
-    Integer, Supplied, Text, add, divide, fail, modulo, negate, run, subtract, write_line,
+    Integer, Supplied, Text, Value, add, divide, fail, modulo, negate, run, select, subtract,
+    write_line,
 };
 
 const CHILD: &str = "DETOUR_RUNTIME_TEST_PROGRAM";
@@ -65,66 +66,39 @@ fn an_error_halts_the_program() {
 
 #[test]
 fn the_program_sets_its_exit_code() {
+    // An ExitCode is from 0 to 255 by its type, so it is always one a process can end with.
     let output = as_program("the_program_sets_its_exit_code", |supplied| {
-        assert_eq!(supplied.exit_code, Integer::from(0));
-        supplied.exit_code = Integer::from(3);
+        let code = |n: i64| select("ExitCode", vec![("code", Value::from(Integer::from(n)))]);
+        assert_eq!(supplied.exit_code, code(0));
+        supplied.exit_code = code(3);
     });
 
     assert_eq!(output.status.code(), Some(3));
 }
 
 #[test]
-fn a_negative_exit_code_is_an_error() {
-    let output = as_program("a_negative_exit_code_is_an_error", |supplied| {
-        supplied.exit_code = Integer::from(-1);
-    });
-
-    assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("error: `exit_code` must be from 0 to 255, but is -1\n"));
-}
-
-#[test]
-fn an_exit_code_above_255_is_an_error() {
-    let output = as_program("an_exit_code_above_255_is_an_error", |supplied| {
-        supplied.exit_code = Integer::from(256);
-    });
-
-    assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("error: `exit_code` must be from 0 to 255, but is 256\n"));
-}
-
-#[test]
 fn integers_go_past_a_machine_word_and_back() {
     // `i64::MAX + 10 - i64::MAX`, `-i64::MIN + i64::MIN`, and `i64::MIN div -1 + i64::MIN` all
     // pass through Integers too large for an i64 on their way to small results.
-    let output = as_program("integers_go_past_a_machine_word_and_back", |supplied| {
+    let output = as_program("integers_go_past_a_machine_word_and_back", |_| {
         let (max, min) = (Integer::from(i64::MAX), Integer::from(i64::MIN));
         let ten = subtract(&add(&max, &Integer::from(10)), &max);
         let zero = add(&negate(&min), &min);
         let also_zero = add(&divide(&min, &Integer::from(-1)), &min);
-        supplied.exit_code = add(&ten, &add(&zero, &also_zero));
+        assert_eq!(add(&ten, &add(&zero, &also_zero)), Integer::from(10));
+        assert_eq!(
+            add(&max, &Integer::from(1)).to_string(),
+            "9223372036854775808"
+        );
     });
 
-    assert_eq!(output.status.code(), Some(10), "{}", stderr(&output));
-}
-
-#[test]
-fn an_exit_code_past_a_machine_word_is_an_error() {
-    let output = as_program("an_exit_code_past_a_machine_word_is_an_error", |supplied| {
-        supplied.exit_code = add(&Integer::from(i64::MAX), &Integer::from(1));
-    });
-
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        stderr(&output)
-            .contains("error: `exit_code` must be from 0 to 255, but is 9223372036854775808\n")
-    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
 
 #[test]
 fn division_by_zero_is_an_error() {
-    let output = as_program("division_by_zero_is_an_error", |supplied| {
-        supplied.exit_code = modulo(&Integer::from(1), &Integer::from(0));
+    let output = as_program("division_by_zero_is_an_error", |_| {
+        let _ = modulo(&Integer::from(1), &Integer::from(0));
     });
 
     assert_eq!(output.status.code(), Some(1));

@@ -6,10 +6,11 @@
   asks for supplied to it (see <ref to="prelude"/>). It ends when that block ends, or at a
   runtime error.</p>
 
-  <p>When the program ends, its <term>exit status</term> is the value <code>exit_code</code>
-  has then, which must be from 0 to 255. A program that doesn't ask for
-  <code>exit_code</code> ends with exit status 0. Everything the program has written to
-  standard output is written by the time it ends.</p>
+  <p>When the program ends, its <term>exit status</term> is the code of the ExitCode that
+  <code>exit_code</code> has then, which is from 0 to 255, as the prelude's type ExitCode says
+  (see <ref to="prelude"/>). A program that doesn't ask for <code>exit_code</code> ends with
+  exit status 0. Everything the program has written to standard output is written by the time
+  it ends.</p>
 
   <example kind="program" exit="0" output="Hello, world!&#10;">
 program {output} [
@@ -27,18 +28,18 @@ program {output} [
 
     <p>A runtime error ends the program at once. A message that describes it is written to
     standard error, and the program ends with exit status 1. What the program wrote before the
-    error stays written. An <code>exit_code</code> that isn't from 0 to 255 when the program
-    ends is a runtime error too.</p>
+    error stays written.</p>
 
     <example kind="program" exit="1" output="before&#10;">
 program {var exit_code, output} [
     call write_line{stream: output, line: "before"};
-    exit_code := 10 div exit_code;
+    exit_code := ExitCode{10 div exit_code.code};
     call write_line{stream: output, line: "after"};
 ];
     </example>
 
     <p>This program writes <code>before</code>, and then ends with a runtime error, since
-    <code>exit_code</code> is 0 at the division.</p>
+    <code>exit_code</code>'s code is 0 at the division. So does
+    <code>ExitCode{256}</code>, which doesn't meet ExitCode's constraint.</p>
   </section>
 </chapter>
