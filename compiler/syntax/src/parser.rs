@@ -99,9 +99,20 @@ const DECLARATION_STARTS: [&str; 7] = [
 /// Words that start statements the parser doesn't handle yet.
 const UNSUPPORTED_STATEMENTS: [&str; 1] = ["return"];
 
-/// The keywords of Date's shorthands for assignments of relations, which start a statement where
-/// a name follows them.
+/// The keywords of Date's shorthands for assignments of relations, which start a statement, or
+/// an attribute's new value in `replace`'s braces, where a name follows them.
 const SHORTHANDS: [&str; 5] = ["insert", "d_insert", "delete", "i_delete", "update"];
+
+/// The shorthand whose keyword is `word`, one of [`SHORTHANDS`].
+fn shorthand_kind(word: &str) -> ShorthandKind {
+    match word {
+        "insert" => ShorthandKind::Insert,
+        "d_insert" => ShorthandKind::DisjointInsert,
+        "delete" => ShorthandKind::Delete,
+        "i_delete" => ShorthandKind::IncludedDelete,
+        _ => ShorthandKind::Update,
+    }
+}
 
 /// The loosest operators but `implies`, which share their precedence: `or` and `xor`.
 const DISJUNCTIONS: &[BinaryOperator] = &[BinaryOperator::Or, BinaryOperator::Xor];
@@ -1044,18 +1055,40 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// One of Date's shorthands for an assignment of a relation, whose keyword, `word`, starts
-    /// it, written as the assignment it stands for: `insert T r;` as `T := T union r;`,
-    /// `d_insert` with `d_union`; `delete T x;`, where `x` is a `where`, `matching`, or `not
-    /// matching`, which picks the tuples to delete, as `T := T minus (T x);`, and `delete T;` as
-    /// `T := T minus T;`; `i_delete T matching r;` as that `delete`; and `update T x replace
-    /// {…};` as `T := (T minus (T x)) union (T x replace {…});`, or, without `x`, `T := T
-    /// replace {…};`. The nodes it makes have spans of their own: the shorthand's from its
-    /// keyword, and, in an `update`, the `minus`'s, its keyword's.
+    /// One of Date's shorthands for an assignment of a relation, as a statement, whose keyword,
+    /// `word`, starts it, written as the assignment it stands for (see
+    /// [`Parser::shorthand_value`]).
     fn shorthand(&mut self, word: &str) -> Option<Assignment> {
         let keyword = self.keyword();
         let start = keyword.start;
         let target = self.name("a variable", Highlight::Variable)?;
+        let kind = shorthand_kind(word);
+        let value = self.shorthand_value(kind, &keyword, &target)?;
+        let end = self.expect_symbol(";")?.end;
+
+        Some(Assignment {
+            span: start..end,
+            target,
+            value,
+            shorthand: Some(Shorthand { kind, keyword }),
+        })
+    }
+
+    /// The rest of one of Date's shorthands for an assignment of a relation to `target`, after
+    /// the target, written at `keyword`, as the value it gives the target: `insert T r` as `T
+    /// union r`, `d_insert` with `d_union`; `delete T x`, where `x` is a `where`, `matching`, or
+    /// `not matching`, which picks the tuples to delete, as `T minus (T x)`, and `delete T` as `T
+    /// minus T`; `i_delete T matching r` as that `delete`; and `update T x replace {…}` as `(T
+    /// minus (T x)) union (T x replace {…})`, or, without `x`, `T replace {…}`. The nodes it
+    /// makes have spans of their own: the shorthand's from its keyword, and, in an `update`, the
+    /// `minus`'s, its keyword's.
+    fn shorthand_value(
+        &mut self,
+        kind: ShorthandKind,
+        keyword: &Span,
+        target: &Name,
+    ) -> Option<Expression> {
+        let start = keyword.start;
         let name = || Expression::Name(target.clone());
         let picks = |expression: &Expression, matching_only: bool| match expression {
             Expression::Where { operand, .. } => {
@@ -1077,14 +1110,7 @@ impl<'s> Parser<'s> {
             span,
         };
 
-        let kind = match word {
-            "insert" => ShorthandKind::Insert,
-            "d_insert" => ShorthandKind::DisjointInsert,
-            "delete" => ShorthandKind::Delete,
-            "i_delete" => ShorthandKind::IncludedDelete,
-            _ => ShorthandKind::Update,
-        };
-        let value = match kind {
+        Some(match kind {
             ShorthandKind::Insert | ShorthandKind::DisjointInsert => {
                 let relation = self.expression()?;
                 Expression::Combination {
@@ -1098,7 +1124,9 @@ impl<'s> Parser<'s> {
                     operands: vec![name(), relation],
                 }
             }
-            ShorthandKind::Delete if self.at_symbol(";") => {
+            ShorthandKind::Delete
+                if self.at_symbol(";") || self.at_symbol(",") || self.at_symbol("}") =>
+            {
                 without(name(), keyword.clone(), start..target.span.end)
             }
             ShorthandKind::Delete | ShorthandKind::IncludedDelete => {
@@ -1158,14 +1186,6 @@ impl<'s> Parser<'s> {
                     }
                 }
             }
-        };
-        let end = self.expect_symbol(";")?.end;
-
-        Some(Assignment {
-            span: start..end,
-            target,
-            value,
-            shorthand: Some(Shorthand { kind, keyword }),
         })
     }
 
@@ -1491,7 +1511,11 @@ impl<'s> Parser<'s> {
                 value = Expression::Extend {
                     span: start..relation.span().end,
                     operand: Box::new(relation),
-                    attributes: vec![Computed { attribute, value }],
+                    attributes: vec![Computed {
+                        attribute,
+                        value,
+                        shorthand: None,
+                    }],
                 };
             }
 
@@ -1903,7 +1927,7 @@ impl<'s> Parser<'s> {
                     } else {
                         "replaced"
                     };
-                    let (attributes, close) = self.computed_list(verb)?;
+                    let (attributes, close) = self.computed_list(verb, word == "replace")?;
                     let span = start..close.end;
                     let operand = Box::new(operand);
                     if word == "extend" {
@@ -1946,11 +1970,21 @@ impl<'s> Parser<'s> {
 
     /// The braces after `extend` or `replace`, and the attributes they give values, at least
     /// one, each once. `verb` says what the operator does to them, for the error when one is
-    /// named twice. Returns the attributes, and the closing brace's span.
-    fn computed_list(&mut self, verb: &str) -> Option<(Vec<Computed>, Span)> {
+    /// named twice. In `replace`'s, as `shorthands` says, an attribute's new value can be one of
+    /// Date's shorthands, `insert pets r` for `pets := pets union r` (see
+    /// [`Parser::shorthand_value`]). Returns the attributes, and the closing brace's span.
+    fn computed_list(&mut self, verb: &str, shorthands: bool) -> Option<(Vec<Computed>, Span)> {
         self.expect_symbol("{")?;
         let mut attributes: Vec<Computed> = Vec::new();
         loop {
+            let word = self.word_at(0).filter(|word| SHORTHANDS.contains(word));
+            let shorthand = match word {
+                Some(word) if shorthands && self.word_follows() => Some(Shorthand {
+                    kind: shorthand_kind(word),
+                    keyword: self.keyword(),
+                }),
+                _ => None,
+            };
             let attribute = self.name("an attribute name", Highlight::Parameter)?;
             if attributes
                 .iter()
@@ -1961,9 +1995,20 @@ impl<'s> Parser<'s> {
                     format!("`{}` is {verb} more than once", attribute.text),
                 );
             }
-            self.expect_symbol(":=")?;
-            let value = self.expression()?;
-            attributes.push(Computed { attribute, value });
+            let value = match &shorthand {
+                Some(shorthand) => {
+                    self.shorthand_value(shorthand.kind, &shorthand.keyword, &attribute)?
+                }
+                None => {
+                    self.expect_symbol(":=")?;
+                    self.expression()?
+                }
+            };
+            attributes.push(Computed {
+                attribute,
+                value,
+                shorthand,
+            });
             if !self.eat_symbol(",") || self.at_symbol("}") {
                 break;
             }
@@ -4629,6 +4674,49 @@ mod tests {
                 (Some(Update), "union of 2".to_owned()),
                 (Some(Update), "replace".to_owned()),
                 (None, "other".to_owned()),
+            ]
+        );
+
+        // In `replace`'s braces, each gives an attribute its new value, the attribute its
+        // target, and an attribute named like a keyword is still given one with `:=`.
+        let src = "procedure p{} [
+            const a = owners replace {insert pets r, update toys replace {toy := \"x\"}};
+            const b = owners replace {delete pets, insert := 3};
+        ];";
+        assert_eq!(problems(src), []);
+        let file = parse(src).file;
+        let statements = &operators(&file)[0].body.as_ref().unwrap().statements;
+        let replaced: Vec<Vec<(String, Option<ShorthandKind>)>> = statements
+            .iter()
+            .map(|statement| {
+                let Statement::Constant(constant) = statement else {
+                    panic!("a constant");
+                };
+                let Expression::Replace { attributes, .. } = &constant.value else {
+                    panic!("a replace");
+                };
+                attributes
+                    .iter()
+                    .map(|computed| {
+                        (
+                            computed.attribute.text.clone(),
+                            computed.shorthand.as_ref().map(|s| s.kind),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            replaced,
+            [
+                vec![
+                    ("pets".to_owned(), Some(Insert)),
+                    ("toys".to_owned(), Some(Update))
+                ],
+                vec![
+                    ("pets".to_owned(), Some(Delete)),
+                    ("insert".to_owned(), None)
+                ],
             ]
         );
 

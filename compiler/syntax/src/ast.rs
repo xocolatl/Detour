@@ -263,11 +263,14 @@ pub struct Renaming {
 }
 
 /// An attribute that `extend` or `replace` gives a value computed from each tuple:
-/// `attribute := value`.
+/// `attribute := value`, or, in `replace`, one of Date's shorthands for that, as `insert pets r`
+/// is `pets := pets union r`, which the parser writes as what it stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Computed {
     pub attribute: Name,
     pub value: Expression,
+    /// The shorthand the attribute's value was written as, if it was.
+    pub shorthand: Option<Shorthand>,
 }
 
 /// One attribute of a heading that has types: `name: Type`. In a built-in's heading, the name

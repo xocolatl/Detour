@@ -1507,17 +1507,7 @@ impl<'c> Generator<'c> {
     /// working it out may read the database.
     fn assignment(&self, scope: &Scope, assignment: &Assignment) -> Result<String, InternalError> {
         let (held, ty) = self.variable(scope, &assignment.target)?;
-        let value = match &assignment.shorthand {
-            Some(Shorthand {
-                kind: ShorthandKind::IncludedDelete,
-                ..
-            }) => self.included_delete(scope, &assignment.value)?,
-            Some(Shorthand {
-                kind: ShorthandKind::DisjointInsert,
-                ..
-            }) => self.disjoint_insert(scope, &assignment.value)?,
-            _ => self.value(scope, &assignment.value, ty)?,
-        };
+        let value = self.assigned(scope, assignment.shorthand.as_ref(), &assignment.value, ty)?;
         if *held == Held::Global {
             return Ok(format!(
                 "{{ let __value: {} = {value}; self::__write(|__database| __database.{} = __value); }}",
@@ -1528,6 +1518,23 @@ impl<'c> Generator<'c> {
         let place = self.place_of(scope, &assignment.target)?;
 
         Ok(format!("{place} = {value};"))
+    }
+
+    /// `value`, of type `ty`, assigned to a variable, or to an attribute in `replace`'s braces,
+    /// as a Rust expression, where it was written as `shorthand`, if it was: `d_insert` and
+    /// `i_delete` check what they were given, with errors in their own words.
+    fn assigned(
+        &self,
+        scope: &Scope,
+        shorthand: Option<&Shorthand>,
+        value: &Expression,
+        ty: &str,
+    ) -> Result<String, InternalError> {
+        match shorthand.map(|shorthand| shorthand.kind) {
+            Some(ShorthandKind::IncludedDelete) => self.included_delete(scope, value),
+            Some(ShorthandKind::DisjointInsert) => self.disjoint_insert(scope, value),
+            _ => self.value(scope, value, ty),
+        }
     }
 
     /// The new value of the target of `d_insert T r`, whose `value` the parser writes as `T
@@ -3502,7 +3509,7 @@ impl<'c> Generator<'c> {
                 ));
                 values.push(format!(
                     "::detour_runtime::Value::from({})",
-                    self.value(row, &computed.value, &ty)?
+                    self.assigned(row, computed.shorthand.as_ref(), &computed.value, &ty)?
                 ));
             }
             Ok(format!("::std::vec![{}]", values.join(", ")))

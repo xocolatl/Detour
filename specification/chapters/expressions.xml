@@ -495,8 +495,9 @@ Relation {name: Text} {} project {}                -- false
 
     <grammar>
       <production name="extension"><t>extend</t> <t>{</t> <nt>computed</nt> ( <t>,</t> <nt>computed</nt> )* <t>,</t>? <t>}</t></production>
-      <production name="replacement"><t>replace</t> <t>{</t> <nt>computed</nt> ( <t>,</t> <nt>computed</nt> )* <t>,</t>? <t>}</t></production>
+      <production name="replacement"><t>replace</t> <t>{</t> <nt>replaced</nt> ( <t>,</t> <nt>replaced</nt> )* <t>,</t>? <t>}</t></production>
       <production name="computed"><nt>name</nt> <t>:=</t> <nt>expression</nt></production>
+      <production name="replaced"><nt>computed</nt> | <nt>shorthand-rest</nt></production>
     </grammar>
 
     <p><var>r</var> <code>extend {</code><var>a</var> <code>:=</code>
@@ -509,7 +510,12 @@ Relation {name: Text} {} project {}                -- false
     <var>e</var><code>}</code> gives the attribute <var>a</var> of each tuple of <var>r</var>
     the value <var>e</var> has for that tuple instead. <var>a</var> must be one of
     <var>r</var>'s attributes, and its type becomes <var>e</var>'s, which can be another type.
-    Tuples that become equal are one.</p>
+    Tuples that become equal are one. In <code>replace</code>'s braces, a relation-valued
+    attribute's new value can also be written as one of the shorthands for an assignment of a
+    relation, with the attribute as its target (see <ref to="relation-shorthands"/>):
+    <code>replace {insert pets r}</code> is <code>replace {pets := pets union r}</code>, and so
+    for <code>d_insert</code>, <code>delete</code>, <code>i_delete</code>, and
+    <code>update</code>, whose runtime errors are those of the statements.</p>
 
     <p>Inside <var>e</var>, the attributes of the tuple it is computed for are in scope as
     names, along with the variables and constants in scope where the operation is. A name can't
@@ -528,6 +534,12 @@ count{owned extend {twice := legs * 2} project {twice}}     -- 2, 8 and 4
 count{owned replace {legs := legs div 4} project {legs}}    -- 2, 1 and 0
 count{owned replace {legs := "some"} project {legs}}        -- 1, one Text, "some"
 count{true extend {a := 1}}                                 -- 1
+    </example>
+
+    <example kind="expressions" given='const owners = Relation{ {name: "Ann", pets: Relation{ {pet: "cat"} }} };'>
+count{owners replace {insert pets Relation{ {pet: "dog"} }} ungroup pets}   -- 2
+count{owners replace {delete pets where pet = "cat"} ungroup pets}          -- 0
+count{owners ungroup pets}                                                  -- 1, unchanged
     </example>
   </section>
 

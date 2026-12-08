@@ -793,6 +793,42 @@ program {output} [
 }
 
 #[test]
+fn the_shorthands_change_relation_valued_attributes_in_replace() {
+    // Each tuple's attribute is the target, in an `update`, and in a `replace` that changes no
+    // variable, and `d_insert` and `i_delete` check each tuple's.
+    let file = program(
+        "attribute-shorthands.detour",
+        r#"var owners: Relation {name: Text, pets: Relation {pet: Text}};
+
+program {output} [
+    transaction [
+        owners := Relation{
+            {name: "Ann", pets: Relation{ {pet: "cat"} }},
+            {name: "Bo", pets: Relation{ {pet: "cat"}, {pet: "dog"} }},
+        };
+        update owners where name = "Ann" replace {insert pets Relation{ {pet: "fish"} }};
+        update owners where name = "Bo" replace {delete pets where pet = "cat"};
+        update owners replace {update pets where pet = "cat" replace {pet := "lion"}};
+        call write_line{stream: output, line: to_text{count{owners ungroup pets}}};
+        call write_line{stream: output, line: to_text{count{owners ungroup pets where pet = "lion"}}};
+        const ann = owners where name = "Ann" replace {d_insert pets Relation{ {pet: "bird"} }};
+        call write_line{stream: output, line: to_text{count{ann ungroup pets}}};
+        call write_line{stream: output, line: to_text{count{owners ungroup pets}}};
+        update owners replace {i_delete pets matching Relation{ {pet: "dog"} }};
+    ];
+];
+"#,
+    );
+    let output = detour(&["run", "--release", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "3\n1\n3\n3\n");
+    assert_eq!(
+        stderr(&output),
+        "error: `i_delete` can't delete what isn't there, but a tuple it was given matches none\n"
+    );
+}
+
+#[test]
 fn a_const_argument_is_the_value_when_the_call_is_made() {
     // `a` and `b` are both `t`, but changing `b` doesn't change `a`, which keeps the value
     // `t` had when the call was made, for a Text as for an Integer, and also when `a` is an

@@ -167,10 +167,11 @@ procedure greet{stream: WriteStream, name: Text} [
     <title>Insert, delete, and update</title>
 
     <grammar>
-      <production name="shorthand"><nt>insert</nt> | <nt>delete</nt> | <nt>update</nt></production>
-      <production name="insert">( <t>insert</t> | <t>d_insert</t> ) <nt>name</nt> <nt>expression</nt> <t>;</t></production>
-      <production name="delete"><t>delete</t> <nt>name</nt> <nt>picked</nt>? <t>;</t> | <t>i_delete</t> <nt>name</nt> <t>matching</t> <nt>expression</nt> <t>;</t></production>
-      <production name="update"><t>update</t> <nt>name</nt> <nt>picked</nt>? <t>replace</t> <t>{</t> <nt>computed</nt> ( <t>,</t> <nt>computed</nt> )* <t>,</t>? <t>}</t> <t>;</t></production>
+      <production name="shorthand"><nt>shorthand-rest</nt> <t>;</t></production>
+      <production name="shorthand-rest"><nt>insert</nt> | <nt>delete</nt> | <nt>update</nt></production>
+      <production name="insert">( <t>insert</t> | <t>d_insert</t> ) <nt>name</nt> <nt>expression</nt></production>
+      <production name="delete"><t>delete</t> <nt>name</nt> <nt>picked</nt>? | <t>i_delete</t> <nt>name</nt> <t>matching</t> <nt>expression</nt></production>
+      <production name="update"><t>update</t> <nt>name</nt> <nt>picked</nt>? <nt>replacement</nt></production>
       <production name="picked"><t>where</t> <nt>expression</nt> | <t>matching</t> <nt>expression</nt> | <t>not</t> <t>matching</t> <nt>expression</nt></production>
     </grammar>
 
@@ -199,7 +200,10 @@ procedure greet{stream: WriteStream, name: Text} [
     </list>
 
     <p>Each keyword starts the statement only where a name follows it, so <code>update :=
-    3;</code> still assigns a variable named <code>update</code>.</p>
+    3;</code> still assigns a variable named <code>update</code>. Without the <code>;</code>,
+    each also gives a relation-valued attribute its new value in <code>replace</code>'s braces,
+    with the attribute as its target (see <ref to="extension"/>), so <code>update owners where
+    name = "Ann" replace {insert pets r};</code> adds <code>r</code>'s pets to Ann's.</p>
 
     <example kind="statements" output="2&#10;Bo&#10;1&#10;Ann lion&#10;">
 var names := Relation{ {name: "Ann"} };
