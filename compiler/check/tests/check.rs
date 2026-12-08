@@ -4021,16 +4021,40 @@ fn a_type_with_several_representations_has_a_selector_for_each() {
 }
 
 #[test]
-fn an_implementation_says_how_the_representations_correspond() {
-    // Each representation must work out the canonical components, and those every other one,
-    // by the definitions; working them out backwards, as Range would need, isn't done yet.
+fn a_definition_is_worked_out_backwards_where_its_operators_allow() {
+    // Range defines only the components that aren't canonical: `low` and `high` are worked out
+    // backwards, from `stop := high + 1` by `+`'s key {right, add}, from `first := low`, which
+    // is a copy, and from `count := high - low + 1` by `+`'s key and then `-`'s {right, subtract}.
     let src = format!(
         "{PROGRAM}\
          type Range {{\n\
-             {{low: Integer, high: Integer}},\n\
-             {{start: Integer, stop: Integer}},\n\
+             {{low: Integer, high: Integer}} constraint low <= high,\n\
+             {{start: Integer, stop: Integer}} constraint start < stop,\n\
+             {{first: Integer, count: Integer}} constraint count > 0,\n\
          }};\n\
-         implementation for type Range = {{ start := low, stop := high + 1 }} canonical {{low, high}};\n\
+         implementation for type Range = {{\n\
+             start := low,\n\
+             stop := high + 1,\n\
+             first := low,\n\
+             count := high - low + 1,\n\
+         }}\n\
+         canonical {{low, high}};\n\
+         procedure p{{}} [ var same := Range{{start: 3, stop: 6}} = Range{{first: 3, count: 3}}; ];"
+    );
+    assert_eq!(problems(&src), []);
+}
+
+#[test]
+fn an_implementation_says_how_the_representations_correspond() {
+    // Each representation must work out the canonical components, and those every other one,
+    // by the definitions, forwards or backwards: Integer `*` doesn't run backwards, and neither
+    // does a definition that names the component wanted twice.
+    let src = format!(
+        "{PROGRAM}\
+         type Scaled {{ {{unit: Integer}}, {{double: Integer}} }};\n\
+         implementation for type Scaled = {{ double := unit * 2 }} canonical {{unit}};\n\
+         type Twice {{ {{unit: Integer}}, {{double: Integer}} }};\n\
+         implementation for type Twice = {{ double := unit + unit }} canonical {{unit}};\n\
          type Pair {{ {{a: Integer, b: Integer}}, {{c: Integer, a: Integer}} }};\n\
          type Two {{ {{n: Integer}}, {{m: Integer}} }};\n\
          implementation for type Integer = {{}} canonical {{n}};\n\
@@ -4039,8 +4063,8 @@ fn an_implementation_says_how_the_representations_correspond() {
     assert_eq!(
         problems(&src),
         [
-            problem("`high` can't be worked out from {start, stop}", "Range"),
-            problem("`low` can't be worked out from {start, stop}", "Range"),
+            problem("`unit` can't be worked out from {double}", "Scaled"),
+            problem("`unit` can't be worked out from {double}", "Twice"),
             problem("`Pair` has more than one component named `a`", "Pair"),
             problem(
                 "`Pair` has several possible representations, so it needs an implementation, \

@@ -6,5 +6,6 @@ description = "Generates Rust from checked Detour programs"
 publish = false
 
 [dependencies]
+detour-algebra = { path = "../algebra" }
 detour-check = { path = "../check" }
 detour-syntax = { path = "../syntax" }

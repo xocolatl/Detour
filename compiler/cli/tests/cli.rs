@@ -449,6 +449,44 @@ program {} [
 }
 
 #[test]
+fn a_range_works_out_its_canonical_components_backwards() {
+    // Each check that holds adds its bit: the three ways of selecting a range give equal
+    // ranges, and each component reads as it should, whichever way the range was selected.
+    let file = program(
+        "range.detour",
+        r#"type Range {
+    {low: Integer, high: Integer}
+        constraint low <= high,
+    {start: Integer, stop: Integer}
+        constraint start < stop,
+    {first: Integer, count: Integer}
+        constraint count > 0,
+};
+
+implementation for type Range = {
+    start := low,
+    stop := high + 1,
+    first := low,
+    count := high - low + 1,
+}
+canonical {low, high};
+
+program {var exit_code} [
+    const a = Range{low: 3, high: 5};
+    const b = Range{start: 3, stop: 6};
+    const c = Range{first: 3, count: 3};
+    if a = b and b = c then [ exit_code := 1; ];
+    if c.high = 5 and a.count = 3 and b.low = 3 and c.stop = 6 then [
+        exit_code := exit_code + 2;
+    ];
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+}
+
+#[test]
 fn a_const_argument_is_the_value_when_the_call_is_made() {
     // `a` and `b` are both `t`, but changing `b` doesn't change `a`, which keeps the value
     // `t` had when the call was made, for a Text as for an Integer, and also when `a` is an

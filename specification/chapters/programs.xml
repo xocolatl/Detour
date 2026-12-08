@@ -267,9 +267,16 @@ function area{width: Integer, height: Integer} -> Integer;
 
     <p>A selector works out the canonical components from the components it is given, and
     <code>.</code> a component that isn't canonical from a value's canonical ones, each by
-    applying a definition once the components it uses are known, until the components wanted
-    are. Every representation's components must so work out the canonical ones, since a value
-    can be selected by any of them, and the canonical ones every other component, since
+    applying definitions until the components wanted are known. A definition works out the
+    component it defines once the components it uses are known. It also works backwards, giving
+    one of the components it uses from the one it defines and the others it uses, where its value
+    names that component once, with nothing between them but operations whose operand there is
+    determined by the operator's result and its other operands: <code>+</code> and
+    <code>-</code> on Integers, of either operand, <code>||</code> likewise, and prefix
+    <code>+</code> and <code>-</code>, but not <code>*</code> or <code>div</code>, nor
+    <code>+</code>, <code>-</code>, <code>*</code>, or <code>/</code> on Approximates, which
+    round. A value that is just a component gives that component too. Every representation's components must so work out the canonical ones, since
+    a value can be selected by any of them, and the canonical ones every other component, since
     <code>.</code> can read any of them. A type with several representations must have an
     implementation, which the file that declares it declares, and a type has at most one. One
     with a single representation needs none, since its components are the canonical ones.</p>
@@ -300,13 +307,39 @@ program {var exit_code} [
 
     <p><code>p.r</code> is worked out from <code>p</code>'s canonical components by the
     definition of <code>r</code>, and <code>q</code>'s canonical components from the polar
-    ones it is selected by, by those of <code>x</code> and <code>y</code>.</p>
+    ones it is selected by, by those of <code>x</code> and <code>y</code>, which are written,
+    since <code>sqrt</code> and <code>atan2</code> don't work backwards.</p>
 
-    <note>
-      <p>Working a definition out the other way, as <code>high</code> from <code>stop</code> by
-      <code>stop := high + 1</code>, isn't specified yet, so each direction a type needs is
-      written.</p>
-    </note>
+    <example kind="program" exit="3">
+type Range {
+    {low: Integer, high: Integer}
+        constraint low &lt;= high,
+    {start: Integer, stop: Integer}
+        constraint start &lt; stop,
+    {first: Integer, count: Integer}
+        constraint count > 0,
+};
+
+implementation for type Range = {
+    start := low,
+    stop := high + 1,
+    first := low,
+    count := high - low + 1,
+}
+canonical {low, high};
+
+program {var exit_code} [
+    if Range{start: 3, stop: 6} = Range{first: 3, count: 3} then [ exit_code := 1; ];
+    if Range{first: 3, count: 3}.high = 5 then [ exit_code := exit_code + 2; ];
+];
+    </example>
+
+    <p>Range defines only the components that aren't canonical. Selected by
+    <code>start</code> and <code>stop</code>, a range works out <code>low</code> from
+    <code>start := low</code>, and <code>high</code> from <code>stop := high + 1</code>;
+    selected by <code>first</code> and <code>count</code>, it works out <code>low</code> from
+    <code>first := low</code>, and then <code>high</code> from <code>count := high - low +
+    1</code>, all backwards.</p>
   </section>
 
   <section id="global-variables">

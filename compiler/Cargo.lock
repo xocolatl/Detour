@@ -209,6 +209,7 @@ dependencies = [
 name = "detour-codegen"
 version = "0.1.0"
 dependencies = [
+ "detour-algebra",
  "detour-check",
  "detour-syntax",
 ]

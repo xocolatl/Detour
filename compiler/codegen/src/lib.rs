@@ -108,10 +108,10 @@ use std::fmt;
 
 use detour_check::{Checked, Declaration, Source};
 use detour_syntax::ast::{
-    Argument, Assignment, BinaryOperator, Block, Call, Combiner, Computed, Constant, Expression,
-    File, IfStatement, Implementation, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind,
-    Parameter, Renaming, Restrictor, Span, Statement, Test, Transaction, TupleLiteral,
-    TypeExpression, UnaryOperator,
+    Argument, Assignment, BinaryOperator, Block, Call, Combiner, ComponentDefinition, Computed,
+    Constant, Expression, File, IfStatement, Implementation, Item, Jump, Local, Loop, Mode, Name,
+    Operator, OperatorKind, Parameter, Renaming, Restrictor, Span, Statement, Test, Transaction,
+    TupleLiteral, TypeExpression, UnaryOperator,
 };
 use detour_syntax::ast::{relation_type, tuple_type};
 use detour_syntax::parser::parse_type;
@@ -1635,6 +1635,9 @@ impl<'c> Generator<'c> {
                 &body,
                 out,
             )?;
+            for solved in self.program.solvable(ty, component) {
+                self.solver(ty, definition, &solved, out)?;
+            }
         }
 
         let Some(canonical) = self.canonical.get(ty) else {
@@ -1673,6 +1676,135 @@ impl<'c> Generator<'c> {
         Ok(())
     }
 
+    /// The function that works `definition`, in the implementation of the type called `ty`,
+    /// out backwards for the component `solved`, as a Rust item of the `program` module. Its
+    /// parameters are the component the definition defines and the others it uses, in the order
+    /// of their names after it. From the definition's value, it goes down to where it names
+    /// `solved`, which it does once, working out each operation's operand on the way from the
+    /// operation's result and its other operands, by the operator's relconst, from one of its
+    /// keys that lacks that operand (see `::detour_runtime::solve`). The checker makes sure every
+    /// operation on the way has such a key.
+    fn solver(
+        &self,
+        ty: &str,
+        definition: &ComponentDefinition,
+        solved: &str,
+        out: &mut String,
+    ) -> Result<(), InternalError> {
+        let defined = definition.name.text.as_str();
+        let mut parameters: Vec<String> = vec![defined.to_owned()];
+        parameters.extend(
+            self.program
+                .definition_uses(ty, defined)
+                .into_iter()
+                .filter(|used| used != solved),
+        );
+        let mut scope = Scope::new();
+        let mut heading = Vec::new();
+        for parameter in &parameters {
+            let text = self.component_type(ty, parameter)?;
+            let held = if is_copy(&text) { "" } else { "&" };
+            heading.push(format!(
+                "{}: {held}{}",
+                identifier(parameter),
+                rust_type(&text)?
+            ));
+            scope.insert(parameter.as_str(), (Held::Shared, text));
+        }
+        let Some(path) = path_to(&definition.value, solved) else {
+            return internal(format!("`{defined}` doesn't name `{solved}` once"));
+        };
+        let result = self.component_type(ty, solved)?;
+        let defined_type = self.component_type(ty, defined)?;
+        let start = if is_copy(&defined_type) {
+            identifier(defined)
+        } else {
+            format!("{}.clone()", identifier(defined))
+        };
+
+        self.temporaries.set(0);
+        let mut steps = Vec::new();
+        for (operation, child) in path {
+            let Some(declaration) = self.checked().function(&operation.span()) else {
+                return internal("an operation on the way that calls no function");
+            };
+            let (function, _) = self.callee(&declaration)?;
+            let Some(operator) = detour_algebra::Operator::ALL
+                .iter()
+                .copied()
+                .find(|operator| operator.name() == function.name.text)
+            else {
+                return internal(format!("no relconst for `{}`", function.name.text));
+            };
+            let mut types = Vec::new();
+            for role in &operator.roles()[..operator.arity()] {
+                let Some(parameter) = function.parameters.iter().find(|p| p.name.text == *role)
+                else {
+                    return internal(format!("`{}` has no `{role}`", function.name.text));
+                };
+                types.push(engine_scalar(&self.checked().type_text(&parameter.ty))?);
+            }
+            let Some(result_type) = &function.result else {
+                return internal(format!("`{}` has no result", function.name.text));
+            };
+            types.push(engine_scalar(&self.checked().type_text(result_type))?);
+            let Some(key) = operator
+                .keys(&types)
+                .iter()
+                .find(|key| !key.contains(&child))
+            else {
+                return internal(format!("no key of `{}` lacks its operand", operator.name()));
+            };
+            let operands: Vec<&Expression> = match operation {
+                Expression::Binary { left, right, .. } => vec![left, right],
+                Expression::Unary { operand, .. } => vec![operand],
+                _ => return internal("an operation on the way that isn't one"),
+            };
+            let mut known = Vec::new();
+            for &role in key.iter() {
+                if role == operator.arity() {
+                    known.push("__value".to_owned());
+                    continue;
+                }
+                let operand = operands[role];
+                let Some(operand_type) = self.checked().expression_type(&operand.span()) else {
+                    return internal("an operand without a type");
+                };
+                known.push(format!(
+                    "::detour_runtime::Value::from({})",
+                    self.value(&scope, operand, &operand_type)?
+                ));
+            }
+            steps.push(format!(
+                "        let __value = ::detour_runtime::solve(::detour_runtime::Operator::{operator:?}, \
+                 &{key:?}, ::std::vec![{}], {child}, \"{ty}\", \"{solved}\");\n",
+                known.join(", ")
+            ));
+        }
+
+        out.push_str(&format!(
+            "\n    /// `{solved}` of a `{ty}`, worked out backwards by the definition of `{defined}`.\n\
+             \x20   pub(super) fn __solve_{ty}_{solved}_by_{defined}({}) -> {} {{\n",
+            heading.join(", "),
+            rust_type(&result)?
+        ));
+        for temporary in self.pending.borrow_mut().drain(..) {
+            out.push_str(&format!("        let mut {temporary};\n"));
+        }
+        out.push_str(&format!(
+            "        let __value = ::detour_runtime::Value::from({start});\n"
+        ));
+        for step in steps {
+            out.push_str(&step);
+        }
+        out.push_str(&format!(
+            "        <{} as ::detour_runtime::FromValue>::from_value(&__value)\n    }}\n",
+            rust_type(&result)?
+        ));
+
+        Ok(())
+    }
+
     /// The canonical text of the type of `component` of the type called `ty`.
     fn component_type(&self, ty: &str, component: &str) -> Result<String, InternalError> {
         match self.component_types.get(&(ty, component)) {
@@ -1705,20 +1837,50 @@ impl<'c> Generator<'c> {
             .iter()
             .any(|component| !known.contains_key(*component))
         {
-            let ready = definitions.iter().find(|component| {
-                !known.contains_key(**component)
-                    && self
-                        .program
-                        .definition_uses(ty, component)
-                        .iter()
-                        .all(|used| known.contains_key(used))
-            });
-            let Some(component) = ready else {
+            // The steps that can be taken: a definition whose uses are known works out its
+            // component, and one whose component is known, and all of whose uses are but one,
+            // works that one out backwards. A step that works out a component wanted is taken
+            // first, so that nothing is worked out that isn't needed where that can be helped.
+            let mut steps: Vec<(String, String, Vec<String>)> = Vec::new();
+            for component in &definitions {
+                let uses = self.program.definition_uses(ty, component);
+                if !known.contains_key(*component)
+                    && uses.iter().all(|used| known.contains_key(used))
+                {
+                    steps.push((
+                        (*component).to_owned(),
+                        format!("__define_{ty}_{component}"),
+                        uses,
+                    ));
+                }
+            }
+            for defined in &definitions {
+                if !known.contains_key(*defined) {
+                    continue;
+                }
+                let uses = self.program.definition_uses(ty, defined);
+                for solved in self.program.solvable(ty, defined) {
+                    if !known.contains_key(&solved)
+                        && uses
+                            .iter()
+                            .all(|used| *used == solved || known.contains_key(used))
+                    {
+                        let mut given = vec![(*defined).to_owned()];
+                        given.extend(uses.iter().filter(|used| **used != solved).cloned());
+                        let function = format!("__solve_{ty}_{solved}_by_{defined}");
+                        steps.push((solved, function, given));
+                    }
+                }
+            }
+            let chosen = steps
+                .iter()
+                .position(|(component, _, _)| wanted.contains(&component.as_str()))
+                .unwrap_or(0);
+            if steps.is_empty() {
                 return internal(format!("`{ty}` can't work out what it needs"));
-            };
-            let arguments: Vec<String> = self
-                .program
-                .definition_uses(ty, component)
+            }
+            let (component, function, given) = steps.swap_remove(chosen);
+            let arguments: Vec<String> = given
                 .iter()
                 .map(|used| {
                     let text = self.component_type(ty, used)?;
@@ -1729,14 +1891,14 @@ impl<'c> Generator<'c> {
                     })
                 })
                 .collect::<Result<Vec<String>, InternalError>>()?;
-            let text = self.component_type(ty, component)?;
+            let text = self.component_type(ty, &component)?;
             out.push_str(&format!(
-                "{indent}let {}: {} = self::__define_{ty}_{component}({});\n",
-                identifier(component),
+                "{indent}let {}: {} = self::{function}({});\n",
+                identifier(&component),
                 rust_type(&text)?,
                 arguments.join(", ")
             ));
-            known.insert((*component).to_owned(), false);
+            known.insert(component, false);
         }
 
         Ok(())
@@ -3916,6 +4078,42 @@ fn selectors(file: &File) -> Vec<Selector> {
         .collect()
 }
 
+/// The operations from `expression` down to where it names `name`, each with the position of its
+/// operand on the way, outermost first, if `name` is reached through nothing but operations.
+fn path_to<'e>(expression: &'e Expression, name: &str) -> Option<Vec<(&'e Expression, usize)>> {
+    match expression {
+        Expression::Name(named) if named.text == name => Some(Vec::new()),
+        Expression::Binary { left, right, .. } => {
+            [left, right]
+                .into_iter()
+                .enumerate()
+                .find_map(|(position, operand)| {
+                    let mut path = path_to(operand, name)?;
+                    path.insert(0, (expression, position));
+                    Some(path)
+                })
+        }
+        Expression::Unary { operand, .. } => {
+            let mut path = path_to(operand, name)?;
+            path.insert(0, (expression, 0));
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
+/// The engine's type for one of the prelude's scalar types an operator's relconst takes, by name.
+fn engine_scalar(name: &str) -> Result<detour_algebra::Type, InternalError> {
+    use detour_algebra::Type;
+    match name {
+        "Boolean" => Ok(Type::Boolean),
+        "Integer" => Ok(Type::Integer),
+        "Text" => Ok(Type::Text),
+        "Approximate" => Ok(Type::Approximate),
+        _ => internal(format!("no relconst takes `{name}`")),
+    }
+}
+
 /// The components of a value known so far, as it is worked out, by name, each with whether it
 /// is held by reference, as a parameter that isn't cheap to copy is, rather than owned.
 type Known = BTreeMap<String, bool>;
@@ -4559,6 +4757,31 @@ mod program {
         contains(
             &rust,
             "self::__component_Double_half(&self::__select_Double_2(",
+        );
+    }
+
+    #[test]
+    fn a_definition_worked_out_backwards_runs_its_relconsts_from_other_keys() {
+        // Selected by `stop`, a Bound works out its canonical `high` by running `+` backwards,
+        // from its key {right, add}.
+        let rust = generated(
+            "type Bound {\n    {high: Integer},\n    {stop: Integer},\n};\n\
+             implementation for type Bound = {\n    stop := high + 1,\n}\ncanonical {high};\n\
+             program {var exit_code} [ exit_code := Bound{stop: 6}.high; ];",
+        );
+        contains(
+            &rust,
+            "    pub(super) fn __solve_Bound_high_by_stop(stop: &::detour_runtime::Integer) \
+             -> ::detour_runtime::Integer {\n        \
+             let __value = ::detour_runtime::Value::from(stop.clone());\n        \
+             let __value = ::detour_runtime::solve(::detour_runtime::Operator::Add, &[1, 2], \
+             ::std::vec![::detour_runtime::Value::from(::detour_runtime::Integer::from(1_i64)), \
+             __value], 0, \"Bound\", \"high\");\n        \
+             <::detour_runtime::Integer as ::detour_runtime::FromValue>::from_value(&__value)\n    }\n",
+        );
+        contains(
+            &rust,
+            "        let high: ::detour_runtime::Integer = self::__solve_Bound_high_by_stop(stop);\n",
         );
     }
 

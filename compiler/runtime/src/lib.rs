@@ -25,8 +25,8 @@ use std::process::{self, ExitCode};
 use detour_algebra::{Attribute, Relconst, Undefined, operators};
 
 pub use detour_algebra::{
-    Approximate, DefinedValue, Ephemeral, Heading, Integer, Procedure, Relation, Text, TupleValue,
-    Type, Value,
+    Approximate, DefinedValue, Ephemeral, Heading, Integer, Operator, Procedure, Relation, Text,
+    TupleValue, Type, Value,
 };
 
 /// What the runtime supplies to a program: one field for each attribute of the heading of the
@@ -254,6 +254,33 @@ pub fn select(ty: &str, components: Vec<(&str, Value)>) -> DefinedValue {
 pub fn unmet(ty: &str, components: Vec<(&str, Value)>) -> ! {
     let given = DefinedValue::new(ty, components).expect("components the checker accepted");
     fail(&format!("{given} doesn't meet a constraint of `{ty}`"))
+}
+
+/// The value of the role numbered `wanted` of `operator`'s relconst, worked out from `known`, the
+/// values of the roles of `key`, one of its keys, in role order, as a type's implementation works
+/// a definition out backwards for the component `component` of the type called `ty`. Where the
+/// relconst has no tuple with those values, the components given work out no value of the type,
+/// which halts the program.
+pub fn solve(
+    operator: Operator,
+    key: &[usize],
+    known: Vec<Value>,
+    wanted: usize,
+    ty: &str,
+    component: &str,
+) -> Value {
+    let known: Vec<&Value> = known.iter().collect();
+    let mut out = Vec::new();
+    if !operator.evaluate(key, &known, &mut out) {
+        fail(&format!(
+            "no `{component}` of a `{ty}` works out from the components given"
+        ));
+    }
+    let at = (0..operator.roles().len())
+        .filter(|role| !key.contains(role))
+        .position(|role| role == wanted)
+        .expect("a role outside the key");
+    out.swap_remove(at)
 }
 
 /// The values of `tuple`'s attributes, in the order of their names, as a tuple of a relation

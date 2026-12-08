@@ -83,6 +83,10 @@ pub struct Checked {
     /// `{type, component, uses}`: each component the checked file's type implementations
     /// define, and each component its definition's value uses, by name.
     pub definition_uses: Relation,
+    /// `{type, component, solved}`: each component the checked file's type implementations
+    /// define, and each component its definition can be worked out backwards for, given that one
+    /// and the others it uses.
+    pub solvable: Relation,
     /// The prelude's syntax tree.
     pub prelude: File,
     /// The program's syntax tree, as far as it parsed. It is empty when the prelude is checked
@@ -165,6 +169,23 @@ impl Checked {
         }
         uses.sort();
         uses
+    }
+
+    /// The components that the definition of `component` in the implementation of the type
+    /// called `ty` can be worked out backwards for, by name, in the order of their names.
+    pub fn solvable(&self, ty: &str, component: &str) -> Vec<String> {
+        let mut solved: Vec<String> = Vec::new();
+        for tuple in self.solvable.tuples() {
+            let text = |name: &str| match self.solvable.position(name).map(|at| &tuple[at]) {
+                Some(Value::Text(text)) => text.to_string(),
+                _ => String::new(),
+            };
+            if text("type") == ty && text("component") == component {
+                solved.push(text("solved"));
+            }
+        }
+        solved.sort();
+        solved
     }
 
     /// The type of the local or global variable whose name is at `position` in its declaration.
@@ -334,6 +355,11 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
             ("component", Type::Text),
             ("uses", Type::Text),
         ]),
+        solvable: empty(&[
+            ("type", Type::Text),
+            ("component", Type::Text),
+            ("solved", Type::Text),
+        ]),
     });
     diagnostics.extend(outcome.diagnostics);
 
@@ -353,6 +379,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
         needs: outcome.needs,
         type_uses: outcome.type_uses,
         definition_uses: outcome.definition_uses,
+        solvable: outcome.solvable,
         prelude,
         program: program.unwrap_or_default(),
         aliases,
