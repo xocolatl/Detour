@@ -318,6 +318,9 @@ enum Written {
     Program(String),
     /// As a call of the Rust function of this name that a prelude routine with a body is.
     Prelude(String),
+    /// As a call, from the prelude's module, of the Rust function of this name in the program's,
+    /// where every type's selectors are, whichever file declares the type.
+    Typed(String),
 }
 
 /// A call of `function`, written as `written` says, with `passed` its arguments, already written
@@ -331,6 +334,7 @@ fn call(
     Ok(match (written, passed) {
         (Written::Program(name), _) => format!("self::{name}({})", passed.join(", ")),
         (Written::Prelude(name), _) => format!("crate::prelude::{name}({})", passed.join(", ")),
+        (Written::Typed(name), _) => format!("crate::program::{name}({})", passed.join(", ")),
         (Written::Builtin(Builtin::Function(path)), _) => {
             format!("{path}({})", passed.join(", "))
         }
@@ -489,34 +493,17 @@ pub fn generate(
         first = false;
         out.push_str(&generator.constant_static(constant, ty)?);
     }
-    for selector in &selectors {
-        if !first {
-            out.push('\n');
-        }
-        first = false;
-        generator.selector(selector, &mut out)?;
-    }
     for item in &checked.program.items {
-        if let Item::Implementation(implementation) = item {
-            generator.implementation(implementation, &mut out)?;
-        }
-    }
-    for item in &checked.program.items {
-        let Item::Type(ty) = item else {
-            continue;
-        };
-        let name = ty.name.text.as_str();
-        if let Some(constraint) = generator.specializations.get(name) {
-            generator.specialization(name, constraint, &mut out)?;
-        }
-        if generator.lower.contains_key(name)
-            && generator.canonical.contains_key(name)
-            && generator.root(name) == name
-        {
-            generator.most_specific(name, &mut out)?;
-        }
-        if generator.canonical.contains_key(name) {
-            generator.readers(name, &mut out)?;
+        if let Item::Type(ty) = item {
+            let mut items = String::new();
+            generator.type_items(&ty.name.text, &selectors, &mut items)?;
+            if !items.is_empty() {
+                if !first {
+                    out.push('\n');
+                }
+                first = false;
+                out.push_str(items.trim_start_matches('\n'));
+            }
         }
     }
     for item in &checked.program.items {
@@ -547,12 +534,24 @@ pub fn generate(
         generator.routine(name, parameters, result, body, &mut out)?;
     }
 
-    // The prelude's routines and constants the program uses, and those they use in turn, and
-    // `__call`, which can call any procedure made a value, of either file. Generating any of
-    // them can call for more of the others, until nothing more is called for.
+    // The prelude's routines, constants, and types the program uses, and those they use in
+    // turn, and `__call`, which can call any procedure made a value, of either file. Generating
+    // any of them can call for more of the others, until nothing more is called for. A prelude
+    // type's functions are the program module's, with the program's types'.
     let mut routines: BTreeMap<usize, String> = BTreeMap::new();
     let mut constants: BTreeMap<&str, String> = BTreeMap::new();
+    let mut types: BTreeMap<&str, String> = BTreeMap::new();
     let dispatch = loop {
+        let used: Vec<&str> = generator.used_types.borrow().iter().copied().collect();
+        for name in used {
+            if types.contains_key(name) {
+                continue;
+            }
+            let mut items = String::new();
+            generator.type_items(name, &selectors, &mut items)?;
+            types.insert(name, items);
+        }
+
         let read: Vec<&str> = generator.used_constants.borrow().iter().copied().collect();
         for name in read {
             if constants.contains_key(name) {
@@ -602,10 +601,14 @@ pub fn generate(
         }
         if generator.used.borrow().len() == routines.len()
             && generator.used_constants.borrow().len() == constants.len()
+            && generator.used_types.borrow().len() == types.len()
         {
             break dispatch;
         }
     };
+    for items in types.into_values() {
+        out.push_str(&items);
+    }
     if !dispatch.is_empty() {
         out.push('\n');
         out.push_str(&dispatch);
@@ -687,10 +690,16 @@ struct Generator<'c> {
     used: RefCell<BTreeSet<usize>>,
     /// The program's operators, by where their names are, with their Rust names.
     procedures: HashMap<usize, (&'c Operator, String)>,
-    /// The selectors of the program's types, by where their possible representations are and
-    /// the names of the types they select: a subtype's by its supertypes' representations are
-    /// where those are, and a call names the type it selects.
-    selectors: HashMap<(usize, &'c str), &'c Selector>,
+    /// The selectors of the prelude's and the program's types, by the file that declares the
+    /// type, where their possible representations are, and the names of the types they select:
+    /// a subtype's by its supertypes' representations are where those are, and a call names the
+    /// type it selects.
+    selectors: HashMap<(Source, usize, &'c str), &'c Selector>,
+    /// The names of the prelude's types that the program uses so far, whose selectors and other
+    /// functions are generated where the program's are.
+    used_types: RefCell<BTreeSet<&'c str>>,
+    /// The names of the types the prelude declares.
+    prelude_types: BTreeSet<&'c str>,
     /// The canonical components of each type with a definition, of either file, by the type's
     /// name, in the order of their names, which is the order the values whose most specific type
     /// it is hold them in.
@@ -758,10 +767,20 @@ impl<'c> Generator<'c> {
             .iter()
             .map(|selector| {
                 let key = (
+                    selector.source,
                     selector.operator.span.start,
                     selector.operator.name.text.as_str(),
                 );
                 (key, selector)
+            })
+            .collect();
+        let prelude_types = checked
+            .prelude
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Type(ty) => Some(ty.name.text.as_str()),
+                _ => None,
             })
             .collect();
         let items = || {
@@ -879,6 +898,8 @@ impl<'c> Generator<'c> {
             used: RefCell::new(BTreeSet::new()),
             procedures,
             selectors,
+            used_types: RefCell::new(BTreeSet::new()),
+            prelude_types,
             canonical,
             component_types,
             implementations,
@@ -1382,6 +1403,7 @@ impl<'c> Generator<'c> {
             (callee, Written::Builtin(Builtin::Function(path))) => (callee, path.to_owned()),
             (callee, Written::Program(name)) => (callee, format!("self::{name}")),
             (callee, Written::Prelude(name)) => (callee, format!("crate::prelude::{name}")),
+            (callee, Written::Typed(name)) => (callee, format!("crate::program::{name}")),
             (callee, Written::Builtin(_)) => {
                 return internal(format!("`{}` isn't a runtime function", heading(callee)));
             }
@@ -1548,7 +1570,8 @@ impl<'c> Generator<'c> {
     }
 
     /// The static that holds the constant `name`, held as `held` says, from the file being
-    /// generated. A prelude's constant read is one the prelude module must have.
+    /// generated. A prelude's constant read is one the prelude module must have, and is read
+    /// through it, since a prelude type's functions are in the program's.
     fn constant_path(&self, name: &str, held: Held) -> String {
         let local = format!("__constant_{name}");
         if held == Held::Constant {
@@ -1558,10 +1581,7 @@ impl<'c> Generator<'c> {
         if let Some((name, _)) = self.prelude_constants.get_key_value(name) {
             self.used_constants.borrow_mut().insert(name);
         }
-        match self.file.get() {
-            Source::Program => format!("crate::prelude::{local}"),
-            Source::Prelude => format!("self::{local}"),
-        }
+        format!("crate::prelude::{local}")
     }
 
     /// `selector`, as Rust items of the `program` module: a function for its constraint, if it
@@ -1659,6 +1679,49 @@ impl<'c> Generator<'c> {
             given.join(", ")
         ));
 
+        Ok(())
+    }
+
+    /// The functions of the type called `ty`, as Rust items of the `program` module, each after a
+    /// blank line: its selectors, among `selectors`, its implementation's, its constraint of its
+    /// own's, if it has one, the one that works out the most specific type of a value of it, if
+    /// it is a root type with types below it, and those that read its components. A prelude
+    /// type's are generated with the prelude's check, as the prelude's routines are. The
+    /// prelude's types it is a subtype of are used too.
+    fn type_items(
+        &self,
+        ty: &str,
+        selectors: &[Selector],
+        out: &mut String,
+    ) -> Result<(), InternalError> {
+        let source = if self.prelude_types.contains(ty) {
+            Source::Prelude
+        } else {
+            Source::Program
+        };
+        let previous = self.file.replace(source);
+        for selector in selectors {
+            if selector.source == source && selector.operator.name.text == ty {
+                out.push('\n');
+                self.selector(selector, out)?;
+            }
+        }
+        if let Some(implementation) = self.implementations.get(ty) {
+            self.implementation(implementation, out)?;
+        }
+        if let Some(constraint) = self.specializations.get(ty) {
+            self.specialization(ty, constraint, out)?;
+        }
+        if self.lower.contains_key(ty) && self.canonical.contains_key(ty) && self.root(ty) == ty {
+            self.most_specific(ty, out)?;
+        }
+        if self.canonical.contains_key(ty) {
+            self.readers(ty, out)?;
+        }
+        for supertype in self.lineage(ty) {
+            self.use_type(&supertype);
+        }
+        self.file.set(previous);
         Ok(())
     }
 
@@ -2037,7 +2100,7 @@ impl<'c> Generator<'c> {
         for definition in &implementation.definitions {
             let component = definition.name.text.as_str();
             let parameters = self
-                .program
+                .check_of(ty)
                 .definition_uses(ty, component)
                 .iter()
                 .map(|used| {
@@ -2071,7 +2134,7 @@ impl<'c> Generator<'c> {
                 &body,
                 out,
             )?;
-            for solved in self.program.solvable(ty, component) {
+            for solved in self.check_of(ty).solvable(ty, component) {
                 self.solver(ty, definition, &solved, out)?;
             }
         }
@@ -2097,7 +2160,7 @@ impl<'c> Generator<'c> {
         let defined = definition.name.text.as_str();
         let mut parameters: Vec<String> = vec![defined.to_owned()];
         parameters.extend(
-            self.program
+            self.check_of(ty)
                 .definition_uses(ty, defined)
                 .into_iter()
                 .filter(|used| used != solved),
@@ -2246,7 +2309,9 @@ impl<'c> Generator<'c> {
             // first, so that nothing is worked out that isn't needed where that can be helped.
             let mut steps: Vec<(String, String, Vec<String>)> = Vec::new();
             for (implementing, component) in &definitions {
-                let uses = self.program.definition_uses(implementing, component);
+                let uses = self
+                    .check_of(implementing)
+                    .definition_uses(implementing, component);
                 if !known.contains_key(*component)
                     && uses.iter().all(|used| known.contains_key(used))
                 {
@@ -2261,8 +2326,10 @@ impl<'c> Generator<'c> {
                 if !known.contains_key(*defined) {
                     continue;
                 }
-                let uses = self.program.definition_uses(implementing, defined);
-                for solved in self.program.solvable(implementing, defined) {
+                let uses = self
+                    .check_of(implementing)
+                    .definition_uses(implementing, defined);
+                for solved in self.check_of(implementing).solvable(implementing, defined) {
                     if !known.contains_key(&solved)
                         && uses
                             .iter()
@@ -3726,8 +3793,11 @@ impl<'c> Generator<'c> {
                     self.used.borrow_mut().insert(declaration.position);
                     return Ok((*callee, Written::Prelude(name.clone())));
                 }
-                match self.builtins.get(&declaration.position) {
-                    Some(&callee) => Ok((callee, Written::Builtin(builtin(callee)?))),
+                if let Some(&callee) = self.builtins.get(&declaration.position) {
+                    return Ok((callee, Written::Builtin(builtin(callee)?)));
+                }
+                match self.selector_at(declaration, called) {
+                    Some(found) => Ok(found),
                     None => internal(format!("no built-in at {}", declaration.position)),
                 }
             }
@@ -3735,15 +3805,48 @@ impl<'c> Generator<'c> {
                 if let Some((callee, name)) = self.procedures.get(&declaration.position) {
                     return Ok((*callee, Written::Program(name.clone())));
                 }
-                let selector =
-                    called.and_then(|called| self.selectors.get(&(declaration.position, called)));
-                match selector {
-                    Some(selector) => {
-                        Ok((&selector.operator, Written::Program(selector.name.clone())))
-                    }
+                match self.selector_at(declaration, called) {
+                    Some(found) => Ok(found),
                     None => internal(format!("no operator at {}", declaration.position)),
                 }
             }
+        }
+    }
+
+    /// The selector declared at `declaration`, of the type called `called`, and how a call of
+    /// it is written from the file being generated: every type's selectors are generated in the
+    /// program's module, a prelude type's if the program uses the type.
+    fn selector_at(
+        &self,
+        declaration: &Declaration,
+        called: Option<&str>,
+    ) -> Option<(&'c Operator, Written)> {
+        let selector = self
+            .selectors
+            .get(&(declaration.source, declaration.position, called?))?;
+        self.use_type(&selector.operator.name.text);
+        let written = match self.file.get() {
+            Source::Program => Written::Program(selector.name.clone()),
+            Source::Prelude => Written::Typed(selector.name.clone()),
+        };
+        Some((&selector.operator, written))
+    }
+
+    /// Notes that the program uses the type called `ty`, which, if the prelude declares it,
+    /// has its selectors and other functions generated where the program's are.
+    fn use_type(&self, ty: &str) {
+        if let Some(&name) = self.prelude_types.get(ty) {
+            self.used_types.borrow_mut().insert(name);
+        }
+    }
+
+    /// The check of the file that declares the type called `ty`, which knows its
+    /// implementation.
+    fn check_of(&self, ty: &str) -> &'c Checked {
+        if self.prelude_types.contains(ty) {
+            self.prelude
+        } else {
+            self.program
         }
     }
 
@@ -3964,8 +4067,13 @@ impl<'c> Generator<'c> {
                 names
             }
             (_, Some(_)) if self.read_through(&tuple_type, &attribute.text) => {
+                self.use_type(&tuple_type);
+                let module = match self.file.get() {
+                    Source::Program => "self",
+                    Source::Prelude => "crate::program",
+                };
                 return Ok(format!(
-                    "self::__component_{tuple_type}_{}({})",
+                    "{module}::__component_{tuple_type}_{}({})",
                     attribute.text,
                     self.argument(scope, operand, &tuple_type)?
                 ));
@@ -4445,28 +4553,32 @@ fn is_copy(name: &str) -> bool {
 /// The Rust names of `operators`, all of one file, by where their names are. Each keeps its
 /// Detour name, unless several share it: overloads become `__show_1`, `__show_2`, and so on, in
 /// the order they are declared.
-/// A selector of one of the program's types with a definition: as an operator, a function named
-/// after the type, whose parameters are the components of a possible representation, its Rust
-/// name, and the constraint of that representation, if it has one, which it checks.
+/// A selector of a type with possible representations: as an operator, a function named after
+/// the type, whose parameters are the components of a possible representation, its Rust name,
+/// the constraint of that representation, if it has one, which it checks, and the file that
+/// declares the type.
 struct Selector {
     operator: Operator,
     name: String,
     constraint: Option<Expression>,
+    source: Source,
 }
 
-/// The selectors of the types the program, the second of `files`, declares with possible
+/// The selectors of the types the prelude and the program, `files`, declare with possible
 /// representations: one for each of a type's possible representations, its own and its
 /// supertypes'. A type with one has one, named after it; one with several, one for each,
 /// numbered.
 fn selectors(files: &[&File; 2]) -> Vec<Selector> {
-    files[1]
-        .items
+    files
         .iter()
-        .filter_map(|item| match item {
-            Item::Type(ty) => Some(&ty.name),
-            _ => None,
+        .zip([Source::Prelude, Source::Program])
+        .flat_map(|(file, source)| {
+            file.items.iter().filter_map(move |item| match item {
+                Item::Type(ty) => Some((&ty.name, source)),
+                _ => None,
+            })
         })
-        .flat_map(|name| {
+        .flat_map(|(name, source)| {
             let representations = representations(files, &name.text);
             let several = representations.len() > 1;
             representations
@@ -4496,6 +4608,7 @@ fn selectors(files: &[&File; 2]) -> Vec<Selector> {
                         format!("__select_{}", name.text)
                     },
                     constraint: representation.constraint.clone(),
+                    source,
                 })
         })
         .collect()
@@ -5244,7 +5357,43 @@ mod program {
             &rust,
             "pub(super) static __constant_tau: ::std::sync::LazyLock<::detour_runtime::Approximate>",
         );
-        contains(&rust, "*self::__constant_pi");
+        contains(&rust, "*crate::prelude::__constant_pi");
+    }
+
+    #[test]
+    fn a_prelude_type_has_its_selectors_generated_where_it_is_used() {
+        // A type of the prelude's, with a constraint, and a routine that selects one of its
+        // values. Its selector is generated in the program's module, with the program's types'
+        // functions, and only where it is used.
+        let prelude = format!(
+            "{PRELUDE}\
+             type Code {{\n    {{code: Integer}}\n        constraint code >= 0 and code <= 255,\n}};\n\
+             function code_of{{n: Integer}} -> Code [ Code{{code: n}} ];\n"
+        );
+        let rust = generated_with(
+            &prelude,
+            "program {var exit_code} [ exit_code := Code{code: 3}.code + code_of{n: 4}.code; ];",
+        );
+        contains(
+            &rust,
+            "    pub(super) fn __select_Code_constraint(code: &::detour_runtime::Integer) \
+             -> ::core::primitive::bool {",
+        );
+        contains(
+            &rust,
+            "    pub(super) fn __select_Code(code: &::detour_runtime::Integer) \
+             -> ::detour_runtime::DefinedValue {",
+        );
+        contains(&rust, "self::__select_Code(");
+        contains(&rust, "crate::program::__select_Code(");
+        assert!(
+            rust.find("fn __select_Code(") < rust.find("mod prelude"),
+            "the selector is in the program's module: {rust}"
+        );
+
+        // A program that doesn't use the type doesn't have its selector.
+        let rust = generated_with(&prelude, "program {var exit_code} [ exit_code := 3; ];");
+        assert!(!rust.contains("__select_Code"), "{rust}");
     }
 
     #[test]
