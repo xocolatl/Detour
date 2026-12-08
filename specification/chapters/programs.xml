@@ -162,15 +162,15 @@ type Name is Text;
     names: no name can be both, or two of either. The type an alias stands for can't be written
     with the alias itself, directly or through other aliases, since types aren't recursive.</p>
 
-    <example kind="program" exit="2">
+    <example kind="program" exit="0" output="2&#10;">
 type alias Pets = Relation {name: Text, legs: Integer};
 type alias Animals = Pets;
 
 function four{pets: Pets} -> Integer [ count{pets where legs = 4} ];
 
-program {var exit_code} [
+program {output} [
     var animals: Animals := Relation{ {name: "Rex", legs: 4}, {name: "Ann", legs: 4} };
-    exit_code := four{pets: animals};
+    call write_line{stream: output, line: to_text{four{pets: animals}}};
 ];
     </example>
 
@@ -351,7 +351,7 @@ function area{width: Integer, height: Integer} -> Integer;
     none, since its components are the canonical ones, and neither does one whose
     representations are all its supertypes'.</p>
 
-    <example kind="program" exit="7">
+    <example kind="program" exit="0" output="5e0&#10;2e0 0e0&#10;true&#10;">
 type Point {
     {x: Approximate, y: Approximate},
     {r: Approximate, theta: Approximate}
@@ -366,12 +366,12 @@ implementation for type Point {
 }
 canonical {x, y};
 
-program {var exit_code} [
+program {output} [
     const p = Point{x: 3e0, y: 4e0};
     const q = Point{r: 2e0, theta: 0e0};
-    if p.r = 5e0 then [ exit_code := 1; ];
-    if q.x = 2e0 and q.y = 0e0 then [ exit_code := exit_code + 2; ];
-    if Point{x: 2e0, y: 0e0} = q then [ exit_code := exit_code + 4; ];
+    call write_line{stream: output, line: to_text{p.r}};
+    call write_line{stream: output, line: to_text{q.x} || " " || to_text{q.y}};
+    call write_line{stream: output, line: to_text{Point{x: 2e0, y: 0e0} = q}};
 ];
     </example>
 
@@ -380,7 +380,7 @@ program {var exit_code} [
     ones it is selected by, by those of <code>x</code> and <code>y</code>, which are written,
     since <code>sqrt</code> and <code>atan2</code> don't work backwards.</p>
 
-    <example kind="program" exit="3">
+    <example kind="program" exit="0" output="true&#10;5&#10;">
 type Range {
     {low: Integer, high: Integer}
         constraint low &lt;= high,
@@ -398,9 +398,9 @@ implementation for type Range {
 }
 canonical {low, high};
 
-program {var exit_code} [
-    if Range{start: 3, stop: 6} = Range{first: 3, count: 3} then [ exit_code := 1; ];
-    if Range{first: 3, count: 3}.high = 5 then [ exit_code := exit_code + 2; ];
+program {output} [
+    call write_line{stream: output, line: to_text{Range{start: 3, stop: 6} = Range{first: 3, count: 3}}};
+    call write_line{stream: output, line: to_text{Range{first: 3, count: 3}.high}};
 ];
     </example>
 
@@ -414,7 +414,7 @@ program {var exit_code} [
     <p>A circle can also be represented by its radius and its center, and needs only those two
     held:</p>
 
-    <example kind="program" exit="3">
+    <example kind="program" exit="0" output="true&#10;2 2&#10;">
 type PlaneFigure;
 
 type Ellipse is PlaneFigure {
@@ -433,10 +433,13 @@ implementation for type Circle {
 }
 canonical {radius, center};
 
-program {var exit_code} [
+program {output} [
     var c: Ellipse := Circle{radius: 2, center: 0};
-    if c = Ellipse{a: 2, b: 2, center: 0} then [ exit_code := 1; ];
-    if Circle{a: 2, b: 2, center: 0}.radius = 2 and c.a = 2 then [ exit_code := exit_code + 2; ];
+    call write_line{stream: output, line: to_text{c = Ellipse{a: 2, b: 2, center: 0}}};
+    call write_line{
+        stream: output,
+        line: to_text{Circle{a: 2, b: 2, center: 0}.radius} || " " || to_text{c.a},
+    };
 ];
     </example>
 
@@ -472,17 +475,17 @@ program {var exit_code} [
     <p>A global variable can't be passed as <code>var</code> or <code>out</code>, since the
     procedure could change it by its own name as well as by the parameter.</p>
 
-    <example kind="program" exit="42">
+    <example kind="program" exit="0" output="2 2&#10;">
 var left: Integer := 3;
 var names: Relation {name: Text};
 
-program {var exit_code} [
+program {output} [
     transaction [
         names := names union Relation{ {name: "Ann"}, {name: "Bo"} };
         call take{n: 1};
     ];
     transaction [
-        exit_code := left * 20 + count{names};
+        call write_line{stream: output, line: to_text{left} || " " || to_text{count{names}}};
     ];
 ];
 
@@ -494,7 +497,7 @@ procedure take{n: Integer} [
     </example>
 
     <p><code>take</code> leaves <code>left</code> at 2, and the second transaction finds it so,
-    with two names, so the program ends with exit status 42.</p>
+    with two names, which the program writes.</p>
   </section>
 
   <section id="global-constants">
@@ -519,7 +522,7 @@ procedure take{n: Integer} [
 
     <p>The prelude declares constants too (see <ref to="prelude"/>).</p>
 
-    <example kind="program" exit="44">
+    <example kind="program" exit="0" output="Hello, world&#10;3 3&#10;">
 const greeting = "Hello, " || name;
 const name = "world";
 const sizes = Relation{ {size: 1}, {size: 2}, {size: 3} };
@@ -529,16 +532,15 @@ function largest{} -> Integer [
     max{size per sizes}
 ];
 
-program {var exit_code} [
-    if greeting = "Hello, world" then [
-        exit_code := largest{} * 10 + count{sizes} + 11;
-    ];
+program {output} [
+    call write_line{stream: output, line: greeting};
+    call write_line{stream: output, line: to_text{largest{}} || " " || to_text{count{sizes}}};
 ];
     </example>
 
     <p><code>greeting</code> uses <code>name</code>, declared after it, and the function
-    <code>largest</code> reads <code>sizes</code>, so the program ends with exit status 44.
-    <code>never</code> would be an error, but nothing reads it.</p>
+    <code>largest</code> reads <code>sizes</code>, so the program writes "Hello, world", and
+    then 3 and 3. <code>never</code> would be an error, but nothing reads it.</p>
   </section>
 
   <section id="program-declarations">

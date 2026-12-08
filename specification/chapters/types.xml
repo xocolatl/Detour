@@ -155,7 +155,7 @@
     of every type. A type can't have a component of its own type, directly or through other
     types' components.</p>
 
-    <example kind="program" exit="3">
+    <example kind="program" exit="0" output="true&#10;2&#10;">
 type Length {
     {value: Approximate}
         constraint value >= 0e0,
@@ -165,13 +165,11 @@ function greater_or_equal{left: Length, right: Length} -> Boolean [
     left.value >= right.value
 ];
 
-program {var exit_code} [
+program {output} [
     const a = Length{3e0};
     const b = Length{value: 4e0};
-    if b >= a and a = Length{3e0} and a &lt;> b then [ exit_code := 1; ];
-    if count{Relation{ {l: a}, {l: b}, {l: Length{3e0}} }} = 2 then [
-        exit_code := exit_code + 2;
-    ];
+    call write_line{stream: output, line: to_text{b >= a and a = Length{3e0} and a &lt;> b}};
+    call write_line{stream: output, line: to_text{count{Relation{ {l: a}, {l: b}, {l: Length{3e0}} }}}};
 ];
     </example>
 

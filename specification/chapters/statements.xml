@@ -91,7 +91,7 @@
     value, and when the procedure ends, the variable passed to it gets the parameter's value.
     The call statement is done when the procedure's block is.</p>
 
-    <example kind="program" exit="21">
+    <example kind="program" exit="0" output="2 1 4&#10;">
 -- Exchanges the values of `a` and `b`.
 procedure swap{var a: Integer, var b: Integer} [
     const old = a;
@@ -104,18 +104,18 @@ procedure double{n: Integer, out twice: Integer} [
     twice := n * 2;
 ];
 
-program {var exit_code} [
+program {output} [
     var x := 1;
     var y := 2;
     call swap{var a: x, var b: y};
     var z: Integer;
     call double{n: x, out twice: z};
-    exit_code := z * 5 + y;
+    call write_line{stream: output, line: to_text{x} || " " || to_text{y} || " " || to_text{z}};
 ];
     </example>
 
     <p>After the calls, <code>x</code> is 2 and <code>y</code> is 1, so <code>z</code> is 4,
-    and the program's exit status is 21.</p>
+    which the program writes.</p>
 
     <section id="call-resolution">
       <title>Choosing the procedure</title>
@@ -351,7 +351,7 @@ const found = square;
     <code>commit</code>. A function can't have a transaction, since it changes nothing. The
     transaction's block has a scope of its own, as any block does.</p>
 
-    <example kind="statements" exit="8">
+    <example kind="statements" exit="0" output="8&#10;">
 var found := 0;
 transaction [
     var n := 0;
@@ -363,12 +363,11 @@ transaction [
     if found > 5 then [ commit; ];
     found := 0;
 ];
-exit_code := found;
+call write_line{stream: output, line: to_text{found}};
     </example>
 
     <p>This commits with <code>found</code> 8, the first number whose square is over 50,
-    without reaching the assignment after the <code>commit</code>, and ends with exit status
-    8.</p>
+    without reaching the assignment after the <code>commit</code>, and writes 8.</p>
 
     <note>
       <p>A transaction does nothing yet beyond running its block, since any error ends the

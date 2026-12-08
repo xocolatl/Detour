@@ -242,18 +242,18 @@ less{left: "a", right: "b"}         -- true
 negate{operand: 7}                  -- -7
     </example>
 
-    <example kind="program" exit="25">
+    <example kind="program" exit="0" output="16 9&#10;">
 function square{n: Integer} -> Integer [
     n * n
 ];
 
-program {var exit_code} [
-    exit_code := square{n: 4} + square{3};
+program {output} [
+    call write_line{stream: output, line: to_text{square{n: 4}} || " " || to_text{square{3}}};
 ];
     </example>
 
-    <p>The second call's only argument goes to the only parameter, so the program ends with
-    exit status 16 + 9, which is 25.</p>
+    <p>The second call's only argument goes to the only parameter, so the program writes 16
+    and 9.</p>
   </section>
 
   <section id="function-values">
@@ -278,22 +278,24 @@ program {var exit_code} [
     only if its value is the result where it has an attribute named like the function already.
     A runtime error in the function's body is a runtime error of the expression.</p>
 
-    <example kind="program" exit="15">
+    <example kind="program" exit="0" output="2&#10;4&#10;1&#10;">
 function area{width: Integer, height: Integer} -> Integer [ width * height ];
 function xor{a: Boolean, b: Boolean} -> Boolean [ a &lt;> b ];
 
-program {var exit_code} [
+program {output} [
     const sizes = Relation{ {width: 2, height: 3}, {width: 4, height: 5} };
     const areas = sizes and area;             -- each size, with its area
     const sixes = sizes compose area and Relation{ {area: 6} };
-    exit_code := count{areas} + count{xor} * 2 + count{sixes} * 5;
+    call write_line{stream: output, line: to_text{count{areas}}};
+    call write_line{stream: output, line: to_text{count{xor}}};
+    call write_line{stream: output, line: to_text{count{sixes}}};
 ];
     </example>
 
     <p><code>areas</code> has a tuple for each tuple of <code>sizes</code>, with its area.
     <code>xor</code> has a tuple for each of the four combinations of two Booleans, which
     nothing needs to give it, and <code>sixes</code> keeps the one area that is 6, so the
-    program ends with exit status 2 + 8 + 5, which is 15.</p>
+    program writes 2, 4, and 1.</p>
   </section>
 
   <section id="procedure-values">
@@ -1167,25 +1169,27 @@ n &lt;> 0 implies 10 div n > 1 -- nor does this
     with those of the tuples given it that its left one has, and not at all when there are
     none.</p>
 
-    <example kind="program" exit="216">
+    <example kind="program" exit="0" output="2&#10;2&#10;1&#10;4&#10;1&#10;4&#10;">
 function area{width: Integer, height: Integer} -> Integer [ width * height ];
 function xor{a: Boolean, b: Boolean} -> Boolean [ a &lt;> b ];
 
-program {var exit_code} [
+program {output} [
     const nums = Relation{ {a: 1}, {a: 2}, {a: 3} };
     const one = Relation{ {a: 1} };
     const flags = Relation{ {f: true} };
     const sizes = Relation{ {width: 2, height: 3, area: 7}, {width: 2, height: 3, area: 6} };
-    exit_code := count{nums and not one}                    -- 2 and 3
-        + count{nums and (one or Relation{ {a: 3} })} * 10  -- 1 and 3
-        + count{not flags} * 100                            -- {f: false}
-        + count{nums and (one or flags)}                    -- 1 with both flags, 2 and 3 with true
-        + count{sizes and not area} * 10                    -- the area of 7
-        + count{not xor} * 20;                              -- 4 of the 8 tuples
+    call write_line{stream: output, line: to_text{count{nums and not one}}};       -- 2 and 3
+    call write_line{stream: output, line: to_text{count{nums and (one or Relation{ {a: 3} })}}};
+                                                                                    -- 1 and 3
+    call write_line{stream: output, line: to_text{count{not flags}}};              -- {f: false}
+    call write_line{stream: output, line: to_text{count{nums and (one or flags)}}};
+                                                -- 1 with both flags, 2 and 3 with true
+    call write_line{stream: output, line: to_text{count{sizes and not area}}};     -- the area of 7
+    call write_line{stream: output, line: to_text{count{not xor}}};                -- 4 of the 8
 ];
     </example>
 
-    <p>The program ends with exit status 2 + 20 + 100 + 4 + 10 + 80, which is 216.</p>
+    <p>The program writes 2, 2, 1, 4, 1, and 4, the number of tuples of each.</p>
 
     <example kind="declarations" valid="no">
 function area{width: Integer, height: Integer} -> Integer [ width * height ];
