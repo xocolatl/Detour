@@ -6793,10 +6793,10 @@ impl Variables {
         // result of the signature its operands fit, which depends on their types.
         let mut values = f.literals.clone();
 
-        // A local variable declared without a type has its value's: the type of a literal, an
-        // operation, or a call, or the type of the variable it is a copy of. That variable may be a
-        // copy in turn, so the closure of the copies leads from each such variable to one whose
-        // type is known. An `if` expression has its branches' type when they agree, an operation
+        // A local variable or a global declared without a type has its value's: the type of a
+        // literal, an operation, or a call, or the type of the variable or constant it is a copy
+        // of. That one may be a copy in turn, so the closure of the copies leads from each such
+        // variable to one whose type is known. An `if` expression has its branches' type when they agree, an operation
         // the result type of the signature its operands fit, a call the result type of the
         // function its arguments fit, a relation literal without a heading the type its values
         // give it, an operation of the relational chain the type it makes of its operands', a
@@ -6808,8 +6808,10 @@ impl Variables {
         /*
             var values: Relation {expression: Integer, type: Text} := f.literals;
 
-            const untyped: Relation {declaration: Integer, expression: Integer} =
-                f.initializers matching f.locals not matching f.local_types;
+            const untyped: Relation {declaration: Integer, expression: Integer} = union{
+                f.initializers matching f.locals not matching f.local_types,
+                f.global_initializers not matching f.global_types,
+            };
 
             const copies: Relation {declaration: Integer, source: Integer} =
                 untyped
@@ -6821,20 +6823,11 @@ impl Variables {
                 const from_values: Relation {declaration: Integer, type: Text} =
                     untyped join values project {declaration, type};
 
-                -- A global declared without a type has its value's.
-                const global_types: Relation {declaration: Integer, type: Text} = union{
-                    f.global_types,
-                    f.global_initializers
-                        not matching f.global_types
-                        join values
-                        project {declaration, type},
-                };
-
                 const known: Relation {declaration: Integer, type: Text} = union{
                     f.parameters project {declaration, type},
                     f.local_types,
+                    f.global_types,
                     from_values,
-                    global_types,
                 };
 
                 const from_copies: Relation {declaration: Integer, type: Text} =
@@ -6842,8 +6835,15 @@ impl Variables {
                     join (known rename {declaration as source})
                     project {declaration, type};
 
-                const local_types: Relation {declaration: Integer, type: Text} =
-                    union{f.local_types, from_values, from_copies};
+                const local_types: Relation {declaration: Integer, type: Text} = union{
+                    f.local_types,
+                    union{from_values, from_copies} matching f.locals,
+                };
+
+                const global_types: Relation {declaration: Integer, type: Text} = union{
+                    f.global_types,
+                    union{from_values, from_copies} matching f.globals,
+                };
 
                 const types: Relation {declaration: Integer, type: Text, variable_mode: Text} =
                     union{
@@ -6923,28 +6923,32 @@ impl Variables {
             .locals
             .project(&["declaration"])?
             .and(&f.initializers)?
-            .and_not(&f.local_types.project(&["declaration"])?)?;
+            .and_not(&f.local_types.project(&["declaration"])?)?
+            .or(&f
+                .global_initializers
+                .and_not(&f.global_types.project(&["declaration"])?)?)?;
         let copies = untyped
             .and(&bound.rename("declaration", "source")?)?
             .project(&["declaration", "source"])?
             .tclose()?;
         loop {
             let from_values = untyped.and(&values)?.project(&["declaration", "type"])?;
-            let global_types = f.global_types.or(&f
-                .global_initializers
-                .and_not(&f.global_types.project(&["declaration"])?)?
-                .and(&values)?
-                .project(&["declaration", "type"])?)?;
             let known = f
                 .parameters
                 .project(&["declaration", "type"])?
                 .or(&f.local_types)?
-                .or(&from_values)?
-                .or(&global_types)?;
+                .or(&f.global_types)?
+                .or(&from_values)?;
             let from_copies = copies
                 .and(&known.rename("declaration", "source")?)?
                 .project(&["declaration", "type"])?;
-            let local_types = f.local_types.or(&from_values)?.or(&from_copies)?;
+            let worked_out = from_values.or(&from_copies)?;
+            let local_types = f
+                .local_types
+                .or(&worked_out.and(&f.locals.project(&["declaration"])?)?)?;
+            let global_types = f
+                .global_types
+                .or(&worked_out.and(&f.globals.project(&["declaration"])?)?)?;
 
             let types = f
                 .parameters

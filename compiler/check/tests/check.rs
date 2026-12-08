@@ -3649,14 +3649,20 @@ fn global_constants_are_in_scope_everywhere_without_a_transaction() {
     let src = format!(
         "{PROGRAM}const twice: Integer = limit * 2;\nconst limit = 3;\nvar left: Integer := limit;\n\
          function area{{radius: Approximate}} -> Approximate [ pi * radius * radius ];\n\
-         procedure p{{}} [ var n := twice + limit; const limit = \"hidden\"; call print{{limit}}; ];"
+         procedure p{{}} [ var n := twice + limit; const limit = \"hidden\"; call print{{limit}}; ];\n\
+         const again = copy;\nconst copy = limit;\nvar right := again;\nconst half = pi;"
     );
     assert_eq!(problems(&src), []);
     let checked = check(&src);
+    // A global's type is its value's, also where its value is a copy of another constant's.
     for (constant, ty) in [
         ("twice:", "Integer"),
         ("limit =", "Integer"),
         ("limit = \"", "Text"),
+        ("again =", "Integer"),
+        ("copy =", "Integer"),
+        ("right :=", "Integer"),
+        ("half =", "Approximate"),
     ] {
         assert_eq!(
             checked.local_type(position(&src, constant, 0)).as_deref(),
@@ -3724,14 +3730,14 @@ fn global_constants_never_change() {
 
     // A prelude's constant declared without a type has its value's, as the prelude's own check
     // works it out, though the program's doesn't look at the value.
-    let prelude = format!("{PRELUDE}const tau = 2e0 * pi;");
+    let prelude = format!("{PRELUDE}const tau = 2e0 * pi;\nconst also = tau;");
     assert_eq!(prelude_problems(&prelude), []);
-    let src = in_program("var turn: Approximate := tau; var name: Text := tau;");
+    let src = in_program("var turn: Approximate := tau; var name: Text := also;");
     assert_eq!(
         found(check_with(&prelude, &src), &src),
         [problem(
             "`name` takes `Text`, but this value is `Approximate`",
-            "tau"
+            "also"
         )]
     );
 }
