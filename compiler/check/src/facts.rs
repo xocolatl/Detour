@@ -54,8 +54,8 @@ use std::collections::{HashMap, HashSet};
 use detour_algebra::{Approximate, Attribute, Error, Heading, Relation, Type, Value};
 use detour_syntax::ast::{
     Assignment, AttributeType, BinaryOperator, Block, Call, Computed, Constant, Expression, File,
-    Item, Jump, ListForm, Local, Loop, Mode, Name, OperatorKind, Parameter, Program, Span,
-    Statement, Test, TypeDefinition, TypeExpression, UnaryOperator, relation_type,
+    Implementation, Item, Jump, ListForm, Local, Loop, Mode, Name, OperatorKind, Parameter,
+    Program, Span, Statement, Test, TypeDefinition, TypeExpression, UnaryOperator, relation_type,
 };
 
 /// Where the statements being gathered are: their routine, the file it's in, the statements that
@@ -110,8 +110,8 @@ pub(crate) struct Facts {
     /// `{type, supertype}`: each declared type and each type it is declared an immediate
     /// subtype of.
     pub supertypes: Relation,
-    /// `{type, component, component_type}`: the components of each type's possible
-    /// representation, with their types.
+    /// `{type, component, component_type, selector}`: the components of each type's possible
+    /// representations, with their types, and the selector of the representation each is of.
     pub components: Relation,
     /// `{type, uses}`: each type with a definition, and each type named in its components'
     /// types.
@@ -123,6 +123,19 @@ pub(crate) struct Facts {
     /// has one, checked as the body of a function of the components, which ends with the
     /// condition and has no name, and the selector of the representation, which checks it.
     pub constraints: Relation,
+    /// `{selector, components}`: the components of the possible representation of each selector,
+    /// as messages write them, in braces, in the order they are declared.
+    pub representations: Relation,
+    /// `{implementation, type}`: each type implementation, by its declaration, which is where it
+    /// names its type, and the type it implements.
+    pub implementations: Relation,
+    /// `{routine, implementation, component, start, end}`: each component an implementation
+    /// defines, by where its name is, checked as the body of a function of all of the type's
+    /// components, which ends with the definition's value and has no name.
+    pub definitions: Relation,
+    /// `{implementation, component, start, end}`: each component an implementation names as
+    /// canonical, by where its name is.
+    pub canonical: Relation,
     /// `{statement, routine, start, end}`: each transaction statement, with its routine and
     /// where its keyword is.
     pub transactions: Relation,
@@ -390,6 +403,7 @@ impl Facts {
                     ("type", Text),
                     ("component", Text),
                     ("component_type", Text),
+                    ("selector", Integer),
                 ],
                 rows.components,
             )?,
@@ -398,6 +412,33 @@ impl Facts {
             constraints: relation(
                 &[("routine", Integer), ("type", Text), ("selector", Integer)],
                 rows.constraints,
+            )?,
+            representations: relation(
+                &[("selector", Integer), ("components", Text)],
+                rows.representations,
+            )?,
+            implementations: relation(
+                &[("implementation", Integer), ("type", Text)],
+                rows.implementations,
+            )?,
+            definitions: relation(
+                &[
+                    ("routine", Integer),
+                    ("implementation", Integer),
+                    ("component", Text),
+                    ("start", Integer),
+                    ("end", Integer),
+                ],
+                rows.definitions,
+            )?,
+            canonical: relation(
+                &[
+                    ("implementation", Integer),
+                    ("component", Text),
+                    ("start", Integer),
+                    ("end", Integer),
+                ],
+                rows.canonical,
             )?,
             transactions: relation(
                 &[
@@ -886,6 +927,10 @@ struct Rows {
     component_uses: Vec<Vec<Value>>,
     selectors: Vec<Vec<Value>>,
     constraints: Vec<Vec<Value>>,
+    representations: Vec<Vec<Value>>,
+    implementations: Vec<Vec<Value>>,
+    definitions: Vec<Vec<Value>>,
+    canonical: Vec<Vec<Value>>,
     transactions: Vec<Vec<Value>>,
     globals: Vec<Vec<Value>>,
     global_types: Vec<Vec<Value>>,
@@ -1043,6 +1088,9 @@ impl Rows {
 
                 Item::Global(global) => self.global(which, checked, global),
                 Item::Constant(constant) => self.global_constant(which, checked, constant),
+                Item::Implementation(implementation) => {
+                    self.implementation(file, which, checked, implementation);
+                }
             }
         }
     }
@@ -1171,18 +1219,29 @@ impl Rows {
                     span: component.span.clone(),
                 })
                 .collect();
+            // Each selector is declared where its representation is, which tells them apart.
+            let selector = self.declare(&representation.span, which);
+            let names: Vec<&str> = representation
+                .components
+                .iter()
+                .map(|component| component.name.text.as_str())
+                .collect();
+            self.representations.push(vec![
+                selector.into(),
+                format!("{{{}}}", names.join(", ")).into(),
+            ]);
             for component in &representation.components {
                 self.components.push(vec![
                     text(name),
                     text(&component.name),
                     self.alias_types.text(&component.ty).into(),
+                    selector.into(),
                 ]);
                 for used in component.ty.names() {
                     self.component_uses.push(vec![text(name), text(used)]);
                 }
             }
 
-            let selector = self.declare(&name.span, which);
             self.operators
                 .push(vec![selector.into(), text(name), "function".into()]);
             self.selectors.push(vec![selector.into(), text(name)]);
@@ -1207,6 +1266,66 @@ impl Rows {
                 };
                 self.body(routine, which, &body);
             }
+        }
+    }
+
+    /// The implementation `implementation`, in `file`. Its type is the one it names, and each of
+    /// its definitions is checked as the body of a function whose parameters are all of the
+    /// type's components, of each of its possible representations, as its declaration in the same
+    /// file has them: a type is implemented where it is declared.
+    fn implementation(
+        &mut self,
+        file: &File,
+        which: &str,
+        checked: bool,
+        implementation: &Implementation,
+    ) {
+        let number = self.declare(&implementation.ty.span, which);
+        self.implementations
+            .push(vec![number.into(), text(&implementation.ty)]);
+        if !checked {
+            return;
+        }
+
+        self.type_use(&implementation.ty);
+        for name in &implementation.canonical {
+            let [start, end] = span(&name.span);
+            self.canonical
+                .push(vec![number.into(), text(name), start, end]);
+        }
+        let parameters: Vec<Parameter> = file
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Type(ty) if ty.name.text == implementation.ty.text => ty.definition.as_ref(),
+                _ => None,
+            })
+            .flat_map(|definition| &definition.representations)
+            .flat_map(|representation| &representation.components)
+            .map(|component| Parameter {
+                mode: Mode::Const,
+                name: component.name.clone(),
+                ty: component.ty.clone(),
+                span: component.span.clone(),
+            })
+            .collect();
+        for definition in &implementation.definitions {
+            let routine = self.declare(&definition.span, which);
+            let [start, end] = span(&definition.name.span);
+            self.definitions.push(vec![
+                routine.into(),
+                number.into(),
+                text(&definition.name),
+                start,
+                end,
+            ]);
+            self.heading(routine, which, &parameters);
+            let body = Block {
+                statements: Vec::new(),
+                value: Some(definition.value.clone()),
+                span: definition.span.clone(),
+            };
+            self.body(routine, which, &body);
         }
     }
 

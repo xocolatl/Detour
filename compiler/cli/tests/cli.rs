@@ -385,6 +385,70 @@ program {output} [
 }
 
 #[test]
+fn a_point_is_selected_and_read_by_either_of_its_representations() {
+    // Each check that holds adds its bit: a point selected by cartesian coordinates is 5 from
+    // the origin; one selected by polar coordinates has the cartesian ones they work out to; and
+    // the two ways of selecting the same point give equal points.
+    let file = program(
+        "point.detour",
+        r#"type Point {
+    {x: Approximate, y: Approximate},
+    {r: Approximate, theta: Approximate}
+        constraint r >= 0e0,
+};
+
+implementation for type Point = {
+    x := r * cos{theta},
+    y := r * sin{theta},
+    r := sqrt{x * x + y * y},
+    theta := atan2{x, y},
+}
+canonical {x, y};
+
+program {var exit_code} [
+    const p = Point{x: 3e0, y: 4e0};
+    const q = Point{r: 2e0, theta: 0e0};
+    if p.r = 5e0 then [ exit_code := 1; ];
+    if q.x = 2e0 and q.y = 0e0 then [ exit_code := exit_code + 2; ];
+    if Point{x: 2e0, y: 0e0} = q then [ exit_code := exit_code + 4; ];
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+
+    // Each selector checks its own representation's constraint, and the error shows what it
+    // was given.
+    let file = program(
+        "point-negative.detour",
+        r#"type Point {
+    {x: Approximate, y: Approximate},
+    {r: Approximate, theta: Approximate}
+        constraint r >= 0e0,
+};
+
+implementation for type Point = {
+    x := r * cos{theta},
+    y := r * sin{theta},
+    r := sqrt{x * x + y * y},
+    theta := atan2{x, y},
+}
+canonical {x, y};
+
+program {} [
+    const negative = Point{r: -1e0, theta: 0e0};
+];
+"#,
+    );
+    let output = detour(&["run", "--release", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "error: Point{r: -1e0, theta: 0e0} doesn't meet a constraint of `Point`\n"
+    );
+}
+
+#[test]
 fn a_const_argument_is_the_value_when_the_call_is_made() {
     // `a` and `b` are both `t`, but changing `b` doesn't change `a`, which keeps the value
     // `t` had when the call was made, for a Text as for an Integer, and also when `a` is an

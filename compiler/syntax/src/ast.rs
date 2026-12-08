@@ -50,6 +50,9 @@ pub enum Item {
     /// `const name = value;` or `const name: Type = value;`: a global constant, written as a
     /// local constant is.
     Constant(Constant),
+    /// `implementation for type T = {...} canonical {...};`: how the possible representations of
+    /// a type correspond.
+    Implementation(Implementation),
 }
 
 /// `type Name;`, `type Name is Supertype;`, `type Name is {Supertype, ...};`, or
@@ -69,6 +72,27 @@ pub struct TypeDeclaration {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeDefinition {
     pub representations: Vec<Representation>,
+    pub span: Span,
+}
+
+/// `implementation for type T = { name := value, ... } canonical {name, ...};`: how the possible
+/// representations of the type `T` correspond, which its declaration doesn't say. It defines
+/// components from others, in no order, and names the canonical components, those of one
+/// possible representation, whose values decide whether two values of the type are equal, and
+/// which every other component is worked out from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Implementation {
+    pub ty: Name,
+    pub definitions: Vec<ComponentDefinition>,
+    pub canonical: Vec<Name>,
+    pub span: Span,
+}
+
+/// `name := value`: a component of a type, worked out from others, which `value` names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComponentDefinition {
+    pub name: Name,
+    pub value: Expression,
     pub span: Span,
 }
 

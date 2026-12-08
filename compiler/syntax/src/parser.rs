@@ -33,11 +33,12 @@
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::ast::{
-    Alias, Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner, Computed,
-    Constant, Expression, File, Generator, IfStatement, Item, Jump, Local, Loop, Mode, Name,
-    Operator, OperatorKind, Parameter, Program, ProgramParameter, Renaming, Representation,
-    Restrictor, Span, Statement, Test, Transaction, TupleAttribute, TupleLiteral, TypeDeclaration,
-    TypeDefinition, TypeExpression, UnaryOperator,
+    Alias, Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner,
+    ComponentDefinition, Computed, Constant, Expression, File, Generator, IfStatement,
+    Implementation, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter,
+    Program, ProgramParameter, Renaming, Representation, Restrictor, Span, Statement, Test,
+    Transaction, TupleAttribute, TupleLiteral, TypeDeclaration, TypeDefinition, TypeExpression,
+    UnaryOperator,
 };
 
 /// What a block holds: a statement, or the value it ends with.
@@ -85,7 +86,15 @@ pub fn parse_type(src: &str) -> Option<TypeExpression> {
 }
 
 /// Words that start a top-level declaration. Skipping past a broken declaration stops at one.
-const DECLARATION_STARTS: [&str; 6] = ["type", "function", "procedure", "program", "var", "const"];
+const DECLARATION_STARTS: [&str; 7] = [
+    "type",
+    "function",
+    "procedure",
+    "program",
+    "var",
+    "const",
+    "implementation",
+];
 
 /// Words that start statements the parser doesn't handle yet.
 const UNSUPPORTED_STATEMENTS: [&str; 1] = ["return"];
@@ -342,8 +351,11 @@ impl<'s> Parser<'s> {
             Some("program") => self.program(),
             Some("var") => self.local().map(Item::Global),
             Some("const") => self.constant().map(Item::Constant),
+            Some("implementation") => self.implementation(),
             _ => {
-                self.expected("a type, function, procedure, global, or program declaration");
+                self.expected(
+                    "a type, function, procedure, global, implementation, or program declaration",
+                );
                 None
             }
         }
@@ -427,8 +439,7 @@ impl<'s> Parser<'s> {
 
     /// `{ {name: Type, ...} constraint condition, ... }`: a type's possible representations, each
     /// followed by its constraint, if it has one, the condition its components must meet, where
-    /// `constraint` is a keyword. A trailing comma is allowed. A type with several possible
-    /// representations is valid Detour that isn't handled yet.
+    /// `constraint` is a keyword. A trailing comma is allowed.
     fn type_definition(&mut self) -> Option<TypeDefinition> {
         let start = self.expect_symbol("{")?.start;
         let mut representations: Vec<Representation> = Vec::new();
@@ -439,11 +450,6 @@ impl<'s> Parser<'s> {
                     return None;
                 }
                 break;
-            }
-            if !representations.is_empty() {
-                let span = self.here();
-                self.unsupported(span, "types with several possible representations");
-                return None;
             }
             let first = self.here().start;
             let (components, _, mut end) = self.attribute_types(Others::Representation)?;
@@ -480,6 +486,68 @@ impl<'s> Parser<'s> {
             representations,
             span: start..end,
         })
+    }
+
+    /// `implementation for type T = { name := value, ... } canonical {name, ...};`, where
+    /// `implementation`, `for`, and `type` are keywords, as is `canonical` where it follows the
+    /// definitions. A trailing comma is allowed in either list.
+    fn implementation(&mut self) -> Option<Item> {
+        let start = self.keyword().start;
+        for word in ["for", "type"] {
+            if self.word_at(0) != Some(word) {
+                self.expected(&format!("`{word}`"));
+                return None;
+            }
+            self.keyword();
+        }
+        let ty = self.name("a type name", Highlight::Type)?;
+        self.expect_symbol("=")?;
+
+        // How components are worked out from others, which have no order.
+        self.expect_symbol("{")?;
+        let mut definitions = Vec::new();
+        while !self.at_symbol("}") {
+            let name = self.name("a component name", Highlight::Parameter)?;
+            self.expect_symbol(":=")?;
+            let value = self.expression()?;
+            let span = name.span.start..value.span().end;
+            definitions.push(ComponentDefinition { name, value, span });
+            if !self.eat_symbol(",") {
+                break;
+            }
+        }
+        self.expect_symbol("}")?;
+
+        // The canonical components, a set of names.
+        if self.word_at(0) != Some("canonical") {
+            self.expected("`canonical`");
+            return None;
+        }
+        self.keyword();
+        self.expect_symbol("{")?;
+        let mut canonical: Vec<Name> = Vec::new();
+        while !self.at_symbol("}") {
+            let name = self.name("a component name", Highlight::Parameter)?;
+            if canonical.iter().any(|other| other.text == name.text) {
+                self.error(
+                    name.span.clone(),
+                    format!("`{}` is named as canonical more than once", name.text),
+                );
+            }
+            canonical.push(name);
+            if !self.eat_symbol(",") {
+                break;
+            }
+        }
+        self.expect_symbol("}")?;
+        let end = self.expect_symbol(";")?.end;
+
+        Some(Item::Implementation(Implementation {
+            ty,
+            definitions,
+            canonical,
+            span: start..end,
+        }))
     }
 
     /// `function name{heading} -> Type [ ... ];` or `procedure name{heading} [ ... ];`. Like
@@ -2221,7 +2289,16 @@ impl<'s> Parser<'s> {
         let mut depth = 0usize;
         while let Some(token) = self.peek() {
             let (kind, text) = (token.kind, self.text(token));
-            if depth == 0 && kind == TokenKind::Word && DECLARATION_STARTS.contains(&text) {
+            // `type` after `for` is `implementation for type`, not a declaration of its own.
+            let after_for = self.pos > 0
+                && self.tokens.get(self.pos - 1).is_some_and(|before| {
+                    before.kind == TokenKind::Word && self.text(before) == "for"
+                });
+            if depth == 0
+                && kind == TokenKind::Word
+                && DECLARATION_STARTS.contains(&text)
+                && !(text == "type" && after_for)
+            {
                 break;
             }
 
@@ -2390,7 +2467,8 @@ mod tests {
                 | Item::Alias(_)
                 | Item::Program(_)
                 | Item::Global(_)
-                | Item::Constant(_) => None,
+                | Item::Constant(_)
+                | Item::Implementation(_) => None,
             })
             .collect()
     }
@@ -3536,13 +3614,6 @@ mod tests {
             [problem("definitions of subtypes aren't supported yet", "{")]
         );
         assert_eq!(
-            problems("type Point { {x: Approximate} constraint x > 0e0, {r: Approximate} };"),
-            [problem(
-                "types with several possible representations aren't supported yet",
-                "{"
-            )]
-        );
-        assert_eq!(
             problems("procedure p{} [ call q{3.0}; ];"),
             [problem("rational numbers aren't supported yet", "3.0")]
         );
@@ -4130,6 +4201,7 @@ mod tests {
                 Item::Program(_) => "program".to_owned(),
                 Item::Global(g) => g.name.text.clone(),
                 Item::Constant(c) => c.name.text.clone(),
+                Item::Implementation(i) => i.ty.text.clone(),
             })
             .collect();
         assert_eq!(names, ["Text", "r"]);
@@ -4287,6 +4359,61 @@ mod tests {
                  `and`",
                 "constraint"
             )]
+        );
+    }
+
+    #[test]
+    fn an_implementation_defines_components_and_names_the_canonical_ones() {
+        let src = "type Point {\n    {x: Approximate, y: Approximate},\n    {r: Approximate},\n};\n\
+                   implementation for type Point = {\n    r := sqrt{x * x + y * y},\n}\n\
+                   canonical {x, y};\n\
+                   implementation for type Empty = {} canonical {only,};";
+        assert_eq!(problems(src), []);
+        let file = parse(src).file;
+        let Some(Item::Type(point)) = file.items.first() else {
+            panic!("the type comes first");
+        };
+        assert_eq!(point.definition.as_ref().unwrap().representations.len(), 2);
+        let implementations: Vec<(String, Vec<String>, Vec<String>)> = file
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Implementation(implementation) => Some((
+                    implementation.ty.text.clone(),
+                    implementation
+                        .definitions
+                        .iter()
+                        .map(|definition| definition.name.text.clone())
+                        .collect(),
+                    implementation
+                        .canonical
+                        .iter()
+                        .map(|name| name.text.clone())
+                        .collect(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            implementations,
+            [
+                (
+                    "Point".to_owned(),
+                    vec!["r".to_owned()],
+                    vec!["x".to_owned(), "y".to_owned()]
+                ),
+                ("Empty".to_owned(), vec![], vec!["only".to_owned()]),
+            ]
+        );
+
+        // The canonical components are a set, and an implementation says which they are.
+        assert_eq!(
+            problems("implementation for type T = {} canonical {a, a};"),
+            [problem("`a` is named as canonical more than once", "a")]
+        );
+        assert_eq!(
+            problems("implementation for type T = {};"),
+            [problem("expected `canonical`, found `;`", ";")]
         );
     }
 

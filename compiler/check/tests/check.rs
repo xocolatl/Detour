@@ -3977,6 +3977,106 @@ fn a_type_with_a_definition_has_a_selector_and_components() {
     }
 }
 
+/// A type with two possible representations, and its implementation, as the tests below declare
+/// them.
+const POINT: &str = "type Point {\n\
+    {x: Approximate, y: Approximate},\n\
+    {r: Approximate, theta: Approximate}\n\
+        constraint r >= 0e0,\n\
+};\n\
+implementation for type Point = {\n\
+    x := r * cos{theta},\n\
+    y := r * sin{theta},\n\
+    r := sqrt{x * x + y * y},\n\
+    theta := atan2{x, y},\n\
+}\n\
+canonical {x, y};\n";
+
+#[test]
+fn a_type_with_several_representations_has_a_selector_for_each() {
+    // Each representation's selector takes its components, and `.` reads any component.
+    let src = format!(
+        "{PROGRAM}{POINT}\
+         procedure p{{}} [\n\
+             const a = Point{{x: 3e0, y: 4e0}};\n\
+             const b = Point{{r: 5e0, theta: 0e0}};\n\
+             var far := a.r;\n\
+             var same := a = b;\n\
+         ];"
+    );
+    assert_eq!(problems(&src), []);
+    let checked = check(&src);
+    for (local, ty) in [
+        ("a =", "Point"),
+        ("b =", "Point"),
+        ("far :=", "Approximate"),
+        ("same :=", "Boolean"),
+    ] {
+        assert_eq!(
+            checked.local_type(position(&src, local, 0)).as_deref(),
+            Some(ty),
+            "{local}"
+        );
+    }
+}
+
+#[test]
+fn an_implementation_says_how_the_representations_correspond() {
+    // Each representation must work out the canonical components, and those every other one,
+    // by the definitions; working them out backwards, as Range would need, isn't done yet.
+    let src = format!(
+        "{PROGRAM}\
+         type Range {{\n\
+             {{low: Integer, high: Integer}},\n\
+             {{start: Integer, stop: Integer}},\n\
+         }};\n\
+         implementation for type Range = {{ start := low, stop := high + 1 }} canonical {{low, high}};\n\
+         type Pair {{ {{a: Integer, b: Integer}}, {{c: Integer, a: Integer}} }};\n\
+         type Two {{ {{n: Integer}}, {{m: Integer}} }};\n\
+         implementation for type Integer = {{}} canonical {{n}};\n\
+         implementation for type Two = {{ n := m, m := n, m := 1, z := 2, n := \"one\" }} canonical {{n, m}};"
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem("`high` can't be worked out from {start, stop}", "Range"),
+            problem("`low` can't be worked out from {start, stop}", "Range"),
+            problem("`Pair` has more than one component named `a`", "Pair"),
+            problem(
+                "`Pair` has several possible representations, so it needs an implementation, \
+                 which says how they correspond",
+                "Pair"
+            ),
+            problem(
+                "`Integer` has no definition, so it has no implementation",
+                "Integer"
+            ),
+            problem(
+                "the canonical components must be those of one of `Two`'s possible \
+                 representations",
+                "Two"
+            ),
+            problem("`n` is defined more than once", "n"),
+            problem("`m` is defined more than once", "m"),
+            problem("`m` is defined more than once", "m"),
+            problem("`Two` has no component `z`", "z"),
+            problem("`n` is defined more than once", "n"),
+            problem("`n` takes `Integer`, but this value is `Text`", "\"one\""),
+        ]
+    );
+
+    // A program can't implement the prelude's types.
+    assert_eq!(
+        problems_with_builtins(&format!(
+            "{PROGRAM}implementation for type Text = {{}} canonical {{t}};"
+        )),
+        [problem(
+            "`Text` has no definition, so it has no implementation",
+            "Text"
+        )]
+    );
+}
+
 #[test]
 fn types_with_definitions_are_checked() {
     // A constraint is a Boolean over its representation's components; a type isn't recursive;

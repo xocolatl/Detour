@@ -248,13 +248,12 @@ pub fn select(ty: &str, components: Vec<(&str, Value)>) -> DefinedValue {
     DefinedValue::new(ty, components).expect("a selection the checker accepted")
 }
 
-/// Halts the program because a selector was given components that don't meet one of the
-/// constraints of its possible representation, so that they select no value of the type.
-pub fn unmet(selected: &DefinedValue) -> ! {
-    fail(&format!(
-        "{selected} doesn't meet a constraint of `{}`",
-        selected.ty()
-    ))
+/// Halts the program because the selector of a possible representation of the type called `ty`
+/// was given `components`, each by name, that don't meet the representation's constraint, so
+/// that they select no value of the type.
+pub fn unmet(ty: &str, components: Vec<(&str, Value)>) -> ! {
+    let given = DefinedValue::new(ty, components).expect("components the checker accepted");
+    fail(&format!("{given} doesn't meet a constraint of `{ty}`"))
 }
 
 /// The values of `tuple`'s attributes, in the order of their names, as a tuple of a relation

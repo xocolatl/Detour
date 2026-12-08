@@ -109,9 +109,9 @@ use std::fmt;
 use detour_check::{Checked, Declaration, Source};
 use detour_syntax::ast::{
     Argument, Assignment, BinaryOperator, Block, Call, Combiner, Computed, Constant, Expression,
-    File, IfStatement, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter,
-    Renaming, Restrictor, Span, Statement, Test, Transaction, TupleLiteral, TypeExpression,
-    UnaryOperator,
+    File, IfStatement, Implementation, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind,
+    Parameter, Renaming, Restrictor, Span, Statement, Test, Transaction, TupleLiteral,
+    TypeExpression, UnaryOperator,
 };
 use detour_syntax::ast::{relation_type, tuple_type};
 use detour_syntax::parser::parse_type;
@@ -497,6 +497,11 @@ pub fn generate(
         generator.selector(selector, &mut out)?;
     }
     for item in &checked.program.items {
+        if let Item::Implementation(implementation) = item {
+            generator.implementation(implementation, &mut out)?;
+        }
+    }
+    for item in &checked.program.items {
         let (name, parameters, result, body) = match item {
             Item::Operator(operator) => match generator.procedures.get(&operator.name.span.start) {
                 Some((_, name)) => (
@@ -508,7 +513,11 @@ pub fn generate(
                 None => return internal(format!("`{}` has no Rust name", operator.name.text)),
             },
             Item::Program(program) => (PROGRAM, &program_parameters, None, &program.body),
-            Item::Type(_) | Item::Alias(_) | Item::Global(_) | Item::Constant(_) => continue,
+            Item::Type(_)
+            | Item::Alias(_)
+            | Item::Global(_)
+            | Item::Constant(_)
+            | Item::Implementation(_) => continue,
         };
         let Some(body) = body else {
             return internal(format!("`{name}` has no body"));
@@ -660,11 +669,16 @@ struct Generator<'c> {
     used: RefCell<BTreeSet<usize>>,
     /// The program's operators, by where their names are, with their Rust names.
     procedures: HashMap<usize, (&'c Operator, String)>,
-    /// The selectors of the program's types, by where the types' names are.
+    /// The selectors of the program's types, by where their possible representations are.
     selectors: HashMap<usize, &'c Selector>,
-    /// The components of each type with a definition, of either file, by the type's name, in the
-    /// order of their names, which is the order its values hold them in.
-    components: HashMap<&'c str, Vec<&'c str>>,
+    /// The canonical components of each type with a definition, of either file, by the type's
+    /// name, in the order of their names, which is the order its values hold them in: those its
+    /// implementation names, or those of its only possible representation.
+    canonical: HashMap<&'c str, Vec<&'c str>>,
+    /// The type of each component of each type with a definition, by the names of both.
+    component_types: HashMap<(&'c str, &'c str), &'c TypeExpression>,
+    /// The implementations of the program's types, by the types' names.
+    implementations: HashMap<&'c str, &'c Implementation>,
     /// How many temporaries the current routine has so far.
     temporaries: Cell<usize>,
     /// The temporaries the current statement needs declared before it.
@@ -699,7 +713,8 @@ impl<'c> Generator<'c> {
                 | Item::Alias(_)
                 | Item::Program(_)
                 | Item::Global(_)
-                | Item::Constant(_) => None,
+                | Item::Constant(_)
+                | Item::Implementation(_) => None,
             })
         };
 
@@ -711,24 +726,53 @@ impl<'c> Generator<'c> {
         let procedures = rust_names(operators(&checked.program));
         let selectors = selectors
             .iter()
-            .map(|selector| (selector.operator.name.span.start, selector))
+            .map(|selector| (selector.operator.span.start, selector))
             .collect();
-        let components = [&checked.prelude, &checked.program]
-            .into_iter()
-            .flat_map(|file| &file.items)
+        let items = || {
+            [&checked.prelude, &checked.program]
+                .into_iter()
+                .flat_map(|file| &file.items)
+        };
+        let implementations: HashMap<&str, &Implementation> = items()
             .filter_map(|item| match item {
-                Item::Type(ty) => {
-                    let definition = ty.definition.as_ref()?;
-                    let mut names: Vec<&str> = definition
+                Item::Implementation(implementation) => {
+                    Some((implementation.ty.text.as_str(), implementation))
+                }
+                _ => None,
+            })
+            .collect();
+        let defined = || {
+            items().filter_map(|item| match item {
+                Item::Type(ty) => Some((ty.name.text.as_str(), ty.definition.as_ref()?)),
+                _ => None,
+            })
+        };
+        let canonical = defined()
+            .map(|(name, definition)| {
+                let mut names: Vec<&str> = match implementations.get(name) {
+                    Some(implementation) => implementation
+                        .canonical
+                        .iter()
+                        .map(|component| component.text.as_str())
+                        .collect(),
+                    None => definition
                         .representations
                         .iter()
                         .flat_map(|representation| &representation.components)
                         .map(|component| component.name.text.as_str())
-                        .collect();
-                    names.sort();
-                    Some((ty.name.text.as_str(), names))
-                }
-                _ => None,
+                        .collect(),
+                };
+                names.sort();
+                (name, names)
+            })
+            .collect();
+        let component_types = defined()
+            .flat_map(|(name, definition)| {
+                definition
+                    .representations
+                    .iter()
+                    .flat_map(|representation| &representation.components)
+                    .map(move |component| ((name, component.name.text.as_str()), &component.ty))
             })
             .collect();
 
@@ -779,7 +823,9 @@ impl<'c> Generator<'c> {
             used: RefCell::new(BTreeSet::new()),
             procedures,
             selectors,
-            components,
+            canonical,
+            component_types,
+            implementations,
             temporaries: Cell::new(0),
             pending: RefCell::new(Vec::new()),
             labels: Cell::new(0),
@@ -1461,11 +1507,13 @@ impl<'c> Generator<'c> {
 
     /// `selector`, as Rust items of the `program` module: a function for its constraint, if it
     /// has one, which says whether it holds, as a function's body does, and the selector's own
-    /// function, which makes the value its components select and gives it back if the
-    /// constraint holds, and otherwise halts the program.
+    /// function. That halts the program if the constraint doesn't hold of the components it is
+    /// given, and otherwise works out the canonical components from them, if they aren't the
+    /// canonical ones, and gives back the value those select.
     fn selector(&self, selector: &Selector, out: &mut String) -> Result<(), InternalError> {
-        let name = selector.name();
+        let name = &selector.name;
         let operator = &selector.operator;
+        let ty = operator.name.text.as_str();
         let boolean = TypeExpression::Named(Name {
             text: "Boolean".to_owned(),
             span: operator.name.span.clone(),
@@ -1488,38 +1536,208 @@ impl<'c> Generator<'c> {
         // The components are taken as `const` arguments are: by value if they are cheap to
         // copy, and otherwise by reference.
         let mut parameters = Vec::new();
-        let mut passed = Vec::new();
-        let mut components = Vec::new();
+        let mut given = Vec::new();
+        let mut known = Known::new();
         for parameter in &operator.parameters {
             let variable = identifier(&parameter.name.text);
-            let ty = self.checked().type_text(&parameter.ty);
-            let (held, value) = if is_copy(&ty) {
-                ("", variable.clone())
-            } else {
-                ("&", format!("{variable}.clone()"))
-            };
-            parameters.push(format!("{variable}: {held}{}", rust_type(&ty)?));
-            components.push(format!(
-                "(\"{}\", ::detour_runtime::Value::from({value}))",
-                parameter.name.text
-            ));
-            passed.push(variable);
+            let text = self.checked().type_text(&parameter.ty);
+            let held = if is_copy(&text) { "" } else { "&" };
+            parameters.push(format!("{variable}: {held}{}", rust_type(&text)?));
+            given.push(component_value(&parameter.name.text, &text));
+            known.insert(parameter.name.text.clone(), !is_copy(&text));
         }
         out.push_str(&format!(
-            "    /// The selector of `{ty}`.\n\
-             \x20   pub(super) fn {name}({}) -> ::detour_runtime::DefinedValue {{\n\
-             \x20       let __selected = ::detour_runtime::select(\"{ty}\", ::std::vec![{}]);\n",
+            "    /// The selector of `{ty}` by {}.\n\
+             \x20   pub(super) fn {name}({}) -> ::detour_runtime::DefinedValue {{\n",
+            operator
+                .parameters
+                .iter()
+                .map(|parameter| format!("`{}`", parameter.name.text))
+                .collect::<Vec<_>>()
+                .join(", "),
             parameters.join(", "),
-            components.join(", "),
-            ty = operator.name.text,
         ));
         if let Some(check) = check {
+            let passed: Vec<String> = operator
+                .parameters
+                .iter()
+                .map(|parameter| identifier(&parameter.name.text))
+                .collect();
             out.push_str(&format!(
-                "        if !self::{check}({}) {{\n            ::detour_runtime::unmet(&__selected);\n        }}\n",
-                passed.join(", ")
+                "        if !self::{check}({}) {{\n            \
+                 ::detour_runtime::unmet(\"{ty}\", ::std::vec![{}]);\n        }}\n",
+                passed.join(", "),
+                given.join(", ")
             ));
         }
-        out.push_str("        __selected\n    }\n");
+        let Some(canonical) = self.canonical.get(ty) else {
+            return internal(format!("`{ty}` has no canonical components"));
+        };
+        self.worked_out(ty, &mut known, canonical, "        ", out)?;
+        let selected = canonical
+            .iter()
+            .map(|component| {
+                let text = self.component_type(ty, component)?;
+                Ok(component_value(component, &text))
+            })
+            .collect::<Result<Vec<String>, InternalError>>()?;
+        out.push_str(&format!(
+            "        ::detour_runtime::select(\"{ty}\", ::std::vec![{}])\n    }}\n",
+            selected.join(", ")
+        ));
+
+        Ok(())
+    }
+
+    /// `implementation`, as Rust items of the `program` module: a function for each of its
+    /// definitions, of the components it uses, and one for each component that isn't canonical,
+    /// which works it out from a value's canonical components.
+    fn implementation(
+        &self,
+        implementation: &Implementation,
+        out: &mut String,
+    ) -> Result<(), InternalError> {
+        let ty = implementation.ty.text.as_str();
+        for definition in &implementation.definitions {
+            let component = definition.name.text.as_str();
+            let parameters = self
+                .program
+                .definition_uses(ty, component)
+                .iter()
+                .map(|used| {
+                    let Some(parsed) = self.component_types.get(&(ty, used.as_str())) else {
+                        return internal(format!("`{ty}` has no component `{used}`"));
+                    };
+                    Ok(Parameter {
+                        mode: Mode::Const,
+                        name: Name {
+                            text: used.clone(),
+                            span: definition.span.clone(),
+                        },
+                        ty: (*parsed).clone(),
+                        span: definition.span.clone(),
+                    })
+                })
+                .collect::<Result<Vec<Parameter>, InternalError>>()?;
+            let Some(result) = self.component_types.get(&(ty, component)) else {
+                return internal(format!("`{ty}` has no component `{component}`"));
+            };
+            let body = Block {
+                statements: Vec::new(),
+                value: Some(definition.value.clone()),
+                span: definition.span.clone(),
+            };
+            out.push('\n');
+            self.routine(
+                &format!("__define_{ty}_{component}"),
+                &parameters,
+                Some(result),
+                &body,
+                out,
+            )?;
+        }
+
+        let Some(canonical) = self.canonical.get(ty) else {
+            return internal(format!("`{ty}` has no canonical components"));
+        };
+        let mut others: Vec<&str> = self
+            .component_types
+            .keys()
+            .filter(|(of, component)| *of == ty && !canonical.contains(component))
+            .map(|(_, component)| *component)
+            .collect();
+        others.sort();
+        for component in others {
+            let text = self.component_type(ty, component)?;
+            out.push_str(&format!(
+                "\n    /// `{component}` of a `{ty}`, worked out from its canonical components.\n\
+                 \x20   pub(super) fn __component_{ty}_{component}(value: &::detour_runtime::DefinedValue) \
+                 -> {} {{\n",
+                rust_type(&text)?
+            ));
+            let mut known = Known::new();
+            for (position, held) in canonical.iter().enumerate() {
+                let held_text = self.component_type(ty, held)?;
+                out.push_str(&format!(
+                    "        let {}: {} = <{} as ::detour_runtime::FromValue>::from_value(&value.values()[{position}]);\n",
+                    identifier(held),
+                    rust_type(&held_text)?,
+                    rust_type(&held_text)?
+                ));
+                known.insert((*held).to_owned(), false);
+            }
+            self.worked_out(ty, &mut known, &[component], "        ", out)?;
+            out.push_str(&format!("        {}\n    }}\n", identifier(component)));
+        }
+
+        Ok(())
+    }
+
+    /// The canonical text of the type of `component` of the type called `ty`.
+    fn component_type(&self, ty: &str, component: &str) -> Result<String, InternalError> {
+        match self.component_types.get(&(ty, component)) {
+            Some(parsed) => Ok(self.checked().type_text(parsed)),
+            None => internal(format!("`{ty}` has no component `{component}`")),
+        }
+    }
+
+    /// Rust `let`s that work out `wanted`, components of the type called `ty`, from those
+    /// `known` holds, by calling the functions of its implementation's definitions, each once
+    /// the components it uses are known, until every one wanted is. The checker makes sure they
+    /// can be.
+    fn worked_out(
+        &self,
+        ty: &str,
+        known: &mut Known,
+        wanted: &[&str],
+        indent: &str,
+        out: &mut String,
+    ) -> Result<(), InternalError> {
+        let definitions: Vec<&str> = match self.implementations.get(ty) {
+            Some(implementation) => implementation
+                .definitions
+                .iter()
+                .map(|definition| definition.name.text.as_str())
+                .collect(),
+            None => Vec::new(),
+        };
+        while wanted
+            .iter()
+            .any(|component| !known.contains_key(*component))
+        {
+            let ready = definitions.iter().find(|component| {
+                !known.contains_key(**component)
+                    && self
+                        .program
+                        .definition_uses(ty, component)
+                        .iter()
+                        .all(|used| known.contains_key(used))
+            });
+            let Some(component) = ready else {
+                return internal(format!("`{ty}` can't work out what it needs"));
+            };
+            let arguments: Vec<String> = self
+                .program
+                .definition_uses(ty, component)
+                .iter()
+                .map(|used| {
+                    let text = self.component_type(ty, used)?;
+                    let by_reference = known.get(used).copied().unwrap_or(false);
+                    Ok(match (is_copy(&text), by_reference) {
+                        (true, _) | (false, true) => identifier(used),
+                        (false, false) => format!("&{}", identifier(used)),
+                    })
+                })
+                .collect::<Result<Vec<String>, InternalError>>()?;
+            let text = self.component_type(ty, component)?;
+            out.push_str(&format!(
+                "{indent}let {}: {} = self::__define_{ty}_{component}({});\n",
+                identifier(component),
+                rust_type(&text)?,
+                arguments.join(", ")
+            ));
+            known.insert((*component).to_owned(), false);
+        }
 
         Ok(())
     }
@@ -2940,7 +3158,9 @@ impl<'c> Generator<'c> {
                     return Ok((*callee, Written::Program(name.clone())));
                 }
                 match self.selectors.get(&declaration.position) {
-                    Some(selector) => Ok((&selector.operator, Written::Program(selector.name()))),
+                    Some(selector) => {
+                        Ok((&selector.operator, Written::Program(selector.name.clone())))
+                    }
                     None => internal(format!("no operator at {}", declaration.position)),
                 }
             }
@@ -3152,16 +3372,23 @@ impl<'c> Generator<'c> {
         ) else {
             return internal("an extraction without a type");
         };
-        // A tuple's attributes and a value's components are both held in the order of their
-        // names.
+        // A tuple's attributes and a value's canonical components are both held in the order of
+        // their names. A value's other components are worked out from its canonical ones.
         let parsed = parse_type(&tuple_type);
-        let names: Vec<&str> = match (&parsed, self.components.get(tuple_type.as_str())) {
+        let names: Vec<&str> = match (&parsed, self.canonical.get(tuple_type.as_str())) {
             (Some(TypeExpression::Tuple { heading, .. }), _) => {
                 let mut names: Vec<&str> = heading.iter().map(|a| a.name.text.as_str()).collect();
                 names.sort();
                 names
             }
-            (_, Some(components)) => components.clone(),
+            (_, Some(canonical)) if !canonical.contains(&attribute.text.as_str()) => {
+                return Ok(format!(
+                    "self::__component_{tuple_type}_{}({})",
+                    attribute.text,
+                    self.argument(scope, operand, &tuple_type)?
+                ));
+            }
+            (_, Some(canonical)) => canonical.clone(),
             _ => return internal(format!("an extraction from `{tuple_type}`")),
         };
         let Some(position) = names.iter().position(|name| *name == attribute.text) else {
@@ -3637,21 +3864,16 @@ fn is_copy(name: &str) -> bool {
 /// Detour name, unless several share it: overloads become `__show_1`, `__show_2`, and so on, in
 /// the order they are declared.
 /// A selector of one of the program's types with a definition: as an operator, a function named
-/// after the type, whose parameters are the components of a possible representation, and the
-/// constraint of that representation, if it has one, which it checks.
+/// after the type, whose parameters are the components of a possible representation, its Rust
+/// name, and the constraint of that representation, if it has one, which it checks.
 struct Selector {
     operator: Operator,
+    name: String,
     constraint: Option<Expression>,
 }
 
-impl Selector {
-    /// The Rust name of the selector's function.
-    fn name(&self) -> String {
-        format!("__select_{}", self.operator.name.text)
-    }
-}
-
-/// The selectors of the types `file` declares with definitions.
+/// The selectors of the types `file` declares with definitions. A type with one possible
+/// representation has one, named after it; one with several, one for each, numbered.
 fn selectors(file: &File) -> Vec<Selector> {
     file.items
         .iter()
@@ -3660,10 +3882,12 @@ fn selectors(file: &File) -> Vec<Selector> {
             _ => None,
         })
         .flat_map(|(name, definition)| {
+            let several = definition.representations.len() > 1;
             definition
                 .representations
                 .iter()
-                .map(move |representation| Selector {
+                .enumerate()
+                .map(move |(i, representation)| Selector {
                     operator: Operator {
                         kind: OperatorKind::Function,
                         name: name.clone(),
@@ -3681,10 +3905,31 @@ fn selectors(file: &File) -> Vec<Selector> {
                         body: None,
                         span: representation.span.clone(),
                     },
+                    name: if several {
+                        format!("__select_{}_{}", name.text, i + 1)
+                    } else {
+                        format!("__select_{}", name.text)
+                    },
                     constraint: representation.constraint.clone(),
                 })
         })
         .collect()
+}
+
+/// The components of a value known so far, as it is worked out, by name, each with whether it
+/// is held by reference, as a parameter that isn't cheap to copy is, rather than owned.
+type Known = BTreeMap<String, bool>;
+
+/// The Rust for the component `name`, of type `ty`, as an engine value, with its name, as the
+/// value a selector makes is made of: copied if it is cheap to copy, and cloned otherwise.
+fn component_value(name: &str, ty: &str) -> String {
+    let variable = identifier(name);
+    let value = if is_copy(ty) {
+        variable
+    } else {
+        format!("{variable}.clone()")
+    };
+    format!("(\"{name}\", ::detour_runtime::Value::from({value}))")
 }
 
 fn rust_names<'c>(
@@ -3872,8 +4117,8 @@ mod program {
                     ty.name.text
                 ),
                 Item::Global(global) => panic!("the prelude declares `{}`", global.name.text),
-                // A constant is Detour, and needs nothing of the runtime.
-                Item::Constant(_) => {}
+                // A constant and an implementation are Detour, and need nothing of the runtime.
+                Item::Constant(_) | Item::Implementation(_) => {}
                 // An alias needs nothing of its own: it is the type it stands for.
                 Item::Alias(_) => {}
             }
@@ -4263,10 +4508,11 @@ mod program {
             &rust,
             "    pub(super) fn __select_Length(value: ::detour_runtime::Approximate) \
              -> ::detour_runtime::DefinedValue {\n        \
-             let __selected = ::detour_runtime::select(\"Length\", \
-             ::std::vec![(\"value\", ::detour_runtime::Value::from(value))]);\n        \
              if !self::__select_Length_constraint(value) {\n            \
-             ::detour_runtime::unmet(&__selected);\n        }\n        __selected\n    }\n",
+             ::detour_runtime::unmet(\"Length\", \
+             ::std::vec![(\"value\", ::detour_runtime::Value::from(value))]);\n        }\n        \
+             ::detour_runtime::select(\"Length\", \
+             ::std::vec![(\"value\", ::detour_runtime::Value::from(value))])\n    }\n",
         );
         contains(
             &rust,
@@ -4275,6 +4521,44 @@ mod program {
         contains(
             &rust,
             "<::detour_runtime::Approximate as ::detour_runtime::FromValue>::from_value(&(&a).values()[0])",
+        );
+    }
+
+    #[test]
+    fn a_selector_works_out_the_canonical_components_and_a_reader_the_others() {
+        // Selected by `half`, a Double works out its canonical `whole` with the definition, and
+        // `half` read from it is worked out from `whole`.
+        let rust = generated(
+            "type Double {\n    {whole: Integer},\n    {half: Integer},\n};\n\
+             implementation for type Double = {\n    whole := half * 2,\n    half := whole div 2,\n}\n\
+             canonical {whole};\n\
+             program {var exit_code} [ exit_code := Double{half: 3}.half; ];",
+        );
+        contains(
+            &rust,
+            "    pub(super) fn __select_Double_2(half: &::detour_runtime::Integer) \
+             -> ::detour_runtime::DefinedValue {\n        \
+             let whole: ::detour_runtime::Integer = self::__define_Double_whole(half);\n        \
+             ::detour_runtime::select(\"Double\", \
+             ::std::vec![(\"whole\", ::detour_runtime::Value::from(whole.clone()))])\n    }\n",
+        );
+        contains(
+            &rust,
+            "    pub(super) fn __define_Double_whole(half: &::detour_runtime::Integer) \
+             -> ::detour_runtime::Integer {",
+        );
+        contains(
+            &rust,
+            "    pub(super) fn __component_Double_half(value: &::detour_runtime::DefinedValue) \
+             -> ::detour_runtime::Integer {\n        \
+             let whole: ::detour_runtime::Integer = <::detour_runtime::Integer as \
+             ::detour_runtime::FromValue>::from_value(&value.values()[0]);\n        \
+             let half: ::detour_runtime::Integer = self::__define_Double_half(&whole);\n        \
+             half\n    }\n",
+        );
+        contains(
+            &rust,
+            "self::__component_Double_half(&self::__select_Double_2(",
         );
     }
 

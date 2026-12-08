@@ -80,6 +80,9 @@ pub struct Checked {
     /// `"program"`, and `type` is the byte position of the type's name in its declaration
     /// there.
     pub type_uses: Relation,
+    /// `{type, component, uses}`: each component the checked file's type implementations
+    /// define, and each component its definition's value uses, by name.
+    pub definition_uses: Relation,
     /// The prelude's syntax tree.
     pub prelude: File,
     /// The program's syntax tree, as far as it parsed. It is empty when the prelude is checked
@@ -145,6 +148,23 @@ impl Checked {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The components that the definition of `component` in the implementation of the type
+    /// called `ty` uses, by name, in the order of their names.
+    pub fn definition_uses(&self, ty: &str, component: &str) -> Vec<String> {
+        let mut uses: Vec<String> = Vec::new();
+        for tuple in self.definition_uses.tuples() {
+            let text = |name: &str| match self.definition_uses.position(name).map(|at| &tuple[at]) {
+                Some(Value::Text(text)) => text.to_string(),
+                _ => String::new(),
+            };
+            if text("type") == ty && text("component") == component {
+                uses.push(text("uses"));
+            }
+        }
+        uses.sort();
+        uses
     }
 
     /// The type of the local or global variable whose name is at `position` in its declaration.
@@ -309,6 +329,11 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
             ("file", Type::Text),
             ("type", Type::Integer),
         ]),
+        definition_uses: empty(&[
+            ("type", Type::Text),
+            ("component", Type::Text),
+            ("uses", Type::Text),
+        ]),
     });
     diagnostics.extend(outcome.diagnostics);
 
@@ -327,6 +352,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
         functions: outcome.functions,
         needs: outcome.needs,
         type_uses: outcome.type_uses,
+        definition_uses: outcome.definition_uses,
         prelude,
         program: program.unwrap_or_default(),
         aliases,

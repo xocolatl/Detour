@@ -88,6 +88,8 @@ pub(crate) struct Outcome {
     pub needs: Relation,
     /// `{use, file, type}`, as described for [`crate::Checked::type_uses`].
     pub type_uses: Relation,
+    /// `{type, component, uses}`, as described for [`crate::Checked::definition_uses`].
+    pub definition_uses: Relation,
 }
 
 pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
@@ -114,6 +116,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     relation_literals(f, &v, &mut found)?;
     extractions(f, &v, &mut found)?;
     definitions(f, &v, &mut found)?;
+    let definition_uses = implementations(f, &v, &mut found)?;
     memberships(f, &v, &mut found)?;
     relational_chain(f, &v, &mut found)?;
     combinations(f, &v, &mut found)?;
@@ -266,6 +269,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
         functions,
         needs,
         type_uses,
+        definition_uses,
     })
 }
 
@@ -2400,6 +2404,405 @@ fn definitions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
     Ok(())
 }
 
+/// Type implementations. An implementation implements a type with a definition, declared in the
+/// same file, and a type has at most one; a type with several possible representations must have
+/// one, to say how they correspond. Each definition defines a component of the type, once, with
+/// a value of its type, and the canonical components are those of one possible representation.
+/// A value can be selected by any representation, so each one's components must work out the
+/// canonical ones, by applying definitions whose components are known until nothing more is; and
+/// `.` can read any component, so the canonical ones must work out every other. Two of a type's
+/// representations can't have components of the same name, since `.` reads a component by its
+/// name. Returns `{type, component, uses}`: the components each definition of the checked file
+/// uses.
+fn implementations(
+    f: &Facts,
+    v: &Variables,
+    found: &mut Vec<Diagnostic>,
+) -> Result<Relation, Error> {
+    // The types with definitions, each with the file that declares it.
+    /*
+        const defined: Relation {type: Text, file: Text} =
+            f.selectors
+            join (f.declarations rename {declaration as routine})
+            project {type, file};
+
+        const declared: Relation {
+            implementation: Integer, type: Text, file: Text, start: Integer, end: Integer,
+        } = f.implementations rename {implementation as declaration}
+            join f.declarations
+            rename {declaration as implementation};
+    */
+    let defined = f
+        .selectors
+        .and(&f.declarations.rename("declaration", "routine")?)?
+        .project(&["type", "file"])?;
+    let declared = f
+        .implementations
+        .rename("implementation", "declaration")?
+        .and(&f.declarations)?
+        .rename("declaration", "implementation")?;
+
+    // Implementations of what they can't implement.
+    /*
+        const elsewhere: Relation {
+            implementation: Integer, type: Text, file: Text, start: Integer, end: Integer,
+        } = declared
+            where file = f.checked
+            not matching defined
+            matching (defined project {type});
+
+        const undefined: Relation {
+            implementation: Integer, type: Text, file: Text, start: Integer, end: Integer,
+        } = declared
+            where file = f.checked
+            not matching (defined project {type})
+            matching ((f.types union f.aliases) project {type});
+    */
+    let here = declared.and(&constant("file", f.checked))?;
+    let elsewhere = here.and_not(&defined)?.and(&defined.project(&["type"])?)?;
+    report(found, &elsewhere, |row| {
+        format!(
+            "`{}` is declared in another file, which alone can implement it",
+            row.text("type")
+        )
+    });
+    let undefined = here
+        .and_not(&defined.project(&["type"])?)?
+        .and(&f.types.or(&f.aliases)?.project(&["type"])?)?;
+    report(found, &undefined, |row| {
+        format!(
+            "`{}` has no definition, so it has no implementation",
+            row.text("type")
+        )
+    });
+
+    // What follows is about the implementations of types with definitions, in the same file.
+    /*
+        const valid: Relation {implementation: Integer, type: Text} =
+            here matching defined project {implementation, type};
+    */
+    let valid = here.and(&defined)?.project(&["implementation", "type"])?;
+
+    // At most one implementation of a type, and one for each type with several representations.
+    /*
+        const doubled: Relation {
+            implementation: Integer, type: Text, file: Text, start: Integer, end: Integer,
+        } = here where count{f.implementations{type}} > 1;
+
+        const unimplemented: Relation {
+            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+        } = f.types
+            matching (f.selectors where count{f.selectors{type}} > 1 project {type})
+            not matching f.implementations
+            join f.declarations
+            where file = f.checked;
+    */
+    let doubled = here.and(&more_than_one(
+        &f.implementations,
+        "implementation",
+        &["implementation", "type"],
+    )?)?;
+    report(found, &doubled, |row| {
+        format!(
+            "there is more than one implementation of `{}`",
+            row.text("type")
+        )
+    });
+    let several =
+        more_than_one(&f.selectors, "routine", &["routine", "type"])?.project(&["type"])?;
+    let unimplemented = f
+        .types
+        .and(&several)?
+        .and_not(&f.implementations.project(&["type"])?)?;
+    report(found, &in_checked(&unimplemented, f)?, |row| {
+        format!(
+            "`{}` has several possible representations, so it needs an implementation, which \
+             says how they correspond",
+            row.text("type")
+        )
+    });
+
+    // No two components of one name.
+    /*
+        const shared: Relation {
+            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+            component: Text,
+        } = f.components
+            project {type, component, selector}
+            where count{f.components{type, component}} > 1
+            project {type, component}
+            join f.types
+            join f.declarations
+            where file = f.checked;
+    */
+    let shared = more_than_one(
+        &f.components.project(&["type", "component", "selector"])?,
+        "selector",
+        &["type", "component"],
+    )?
+    .project(&["type", "component"])?
+    .and(&f.types)?;
+    report(found, &in_checked(&shared, f)?, |row| {
+        format!(
+            "`{}` has more than one component named `{}`",
+            row.text("type"),
+            row.text("component")
+        )
+    });
+
+    // Each definition defines one of the type's components, once, with a value of its type.
+    /*
+        const definitions: Relation {
+            routine: Integer, implementation: Integer, component: Text, start: Integer,
+            end: Integer, type: Text,
+        } = f.definitions join valid;
+
+        const strangers: Relation {
+            routine: Integer, implementation: Integer, component: Text, start: Integer,
+            end: Integer, type: Text,
+        } = definitions not matching f.components;
+
+        const redefined: Relation {
+            routine: Integer, implementation: Integer, component: Text, start: Integer,
+            end: Integer, type: Text,
+        } = definitions where count{definitions{implementation, component}} > 1;
+
+        const mistyped: Relation {
+            routine: Integer, component: Text, defined: Text, component_type: Text,
+            expression: Integer, type: Text, start: Integer, end: Integer,
+        } = join{
+                definitions project {routine, component, type as defined},
+                f.components project {type as defined, component, component_type},
+                f.returned,
+                v.expression_types,
+            }
+            where type <> component_type
+            not matching (proper_supertypes{f} rename {supertype as component_type})
+            join f.expression_spans;
+    */
+    let definitions = f.definitions.and(&valid)?;
+    let strangers = definitions.and_not(&f.components.project(&["type", "component"])?)?;
+    report(found, &strangers, |row| {
+        format!(
+            "`{}` has no component `{}`",
+            row.text("type"),
+            row.text("component")
+        )
+    });
+    let redefined = definitions.and(&more_than_one(
+        &definitions.project(&["routine", "implementation", "component"])?,
+        "routine",
+        &["routine"],
+    )?)?;
+    report(found, &redefined, |row| {
+        format!("`{}` is defined more than once", row.text("component"))
+    });
+    let mistyped = unfitting(
+        f,
+        &definitions
+            .project(&["routine", "component", "type"])?
+            .rename("type", "defined")?
+            .and(
+                &f.components
+                    .project(&["type", "component", "component_type"])?
+                    .rename("type", "defined")?,
+            )?
+            .and(&f.returned)?
+            .and(&v.expression_types)?,
+        "type",
+        "component_type",
+    )?
+    .and(&f.expression_spans)?;
+    report(found, &mistyped, |row| {
+        format!(
+            "`{}` takes `{}`, but this value is `{}`",
+            row.text("component"),
+            row.text("component_type"),
+            row.text("type")
+        )
+    });
+
+    // The canonical components are one representation's.
+    /*
+        const named: Relation {
+            implementation: Integer, component: Text, start: Integer, end: Integer, type: Text,
+        } = f.canonical join valid;
+
+        const unknown: Relation {
+            implementation: Integer, component: Text, start: Integer, end: Integer, type: Text,
+        } = named not matching f.components;
+
+        const pairs: Relation {implementation: Integer, type: Text, selector: Integer} =
+            valid join (f.selectors rename {routine as selector});
+
+        const unnamed: Relation {implementation: Integer, selector: Integer} =
+            join{pairs, f.components project {type, component, selector}}
+            not matching named
+            project {implementation, selector};
+
+        const unrepresented: Relation {implementation: Integer, selector: Integer} =
+            join{pairs, named project {implementation, component}}
+            not matching (f.components project {component, selector})
+            project {implementation, selector};
+
+        const chosen: Relation {implementation: Integer, type: Text, selector: Integer} =
+            pairs not matching unnamed not matching unrepresented;
+
+        const uncanonical: Relation {
+            implementation: Integer, type: Text, file: Text, start: Integer, end: Integer,
+        } = here matching valid not matching chosen;
+    */
+    let named = f.canonical.and(&valid)?;
+    let unknown = named.and_not(&f.components.project(&["type", "component"])?)?;
+    report(found, &unknown, |row| {
+        format!(
+            "`{}` has no component `{}`",
+            row.text("type"),
+            row.text("component")
+        )
+    });
+    let pairs = valid.and(&f.selectors.rename("routine", "selector")?)?;
+    let unnamed = pairs
+        .and(&f.components.project(&["type", "component", "selector"])?)?
+        .and_not(&named.project(&["implementation", "component"])?)?
+        .project(&["implementation", "selector"])?;
+    let unrepresented = pairs
+        .and(&named.project(&["implementation", "component"])?)?
+        .and_not(&f.components.project(&["component", "selector"])?)?
+        .project(&["implementation", "selector"])?;
+    let chosen = pairs.and_not(&unnamed)?.and_not(&unrepresented)?;
+    let uncanonical = here
+        .and(&valid)?
+        .and_not(&chosen.project(&["implementation"])?)?;
+    report(found, &uncanonical, |row| {
+        format!(
+            "the canonical components must be those of one of `{}`'s possible representations",
+            row.text("type")
+        )
+    });
+
+    // What each definition uses: the components its value names.
+    /*
+        const uses: Relation {routine: Integer, uses: Text} =
+            v.bound
+            join f.expressions
+            join (f.parameters project {routine, parameter, declaration})
+            matching definitions
+            project {routine, parameter as uses};
+    */
+    let uses = v
+        .bound
+        .and(&f.expressions.project(&["expression", "routine"])?)?
+        .and(
+            &f.parameters
+                .project(&["routine", "parameter", "declaration"])?,
+        )?
+        .and(&definitions.project(&["routine"])?)?
+        .project(&["routine", "parameter"])?
+        .rename("parameter", "uses")?;
+
+    // What each representation's components work out, applying every definition whose components
+    // are known, until a round finds nothing more. Only the implementations whose canonical
+    // components are one representation's are worked out.
+    /*
+        const sources: Relation {selector: Integer, type: Text} =
+            chosen project {type} join (f.selectors rename {routine as selector});
+
+        const defining: Relation {type: Text, component: Text, routine: Integer} =
+            definitions project {type, component, routine};
+
+        var known: Relation {selector: Integer, component: Text} :=
+            f.components matching sources project {selector, component};
+        loop [
+            const waiting: Relation {selector: Integer, type: Text, component: Text, routine: Integer} =
+                join{sources, defining} not matching known;
+
+            const unmet: Relation {selector: Integer, routine: Integer} =
+                join{waiting project {selector, routine}, uses rename {uses as component}}
+                not matching known
+                project {selector, routine};
+
+            const more: Relation {selector: Integer, component: Text} =
+                union{known, waiting not matching unmet project {selector, component}};
+            if more = known then [ break; ];
+            known := more;
+        ] while true;
+    */
+    let sources = chosen
+        .project(&["type"])?
+        .and(&f.selectors.rename("routine", "selector")?)?;
+    let defining = definitions.project(&["type", "component", "routine"])?;
+    let mut known = f
+        .components
+        .and(&sources)?
+        .project(&["selector", "component"])?;
+    loop {
+        let waiting = sources.and(&defining)?.and_not(&known)?;
+        let unmet = waiting
+            .project(&["selector", "routine"])?
+            .and(&uses.rename("uses", "component")?)?
+            .and_not(&known)?
+            .project(&["selector", "routine"])?;
+        let more = known.or(&waiting
+            .and_not(&unmet)?
+            .project(&["selector", "component"])?)?;
+        if more == known {
+            break;
+        }
+        known = more;
+    }
+
+    // Each representation must work out the canonical components, and the canonical one every
+    // component.
+    /*
+        const required: Relation {selector: Integer, implementation: Integer, component: Text} =
+            union{
+                join{sources, chosen project {implementation, type}, named project {implementation, component}}
+                    project {selector, implementation, component},
+                join{
+                    chosen project {implementation, selector},
+                    f.components project {component, selector},
+                },
+            };
+
+        const missing: Relation {
+            selector: Integer, implementation: Integer, component: Text, type: Text, file: Text,
+            start: Integer, end: Integer, components: Text,
+        } = required not matching known join here join f.representations;
+    */
+    let required = sources
+        .and(&chosen.project(&["implementation", "type"])?)?
+        .and(&named.project(&["implementation", "component"])?)?
+        .project(&["selector", "implementation", "component"])?
+        .or(&chosen
+            .project(&["implementation", "selector"])?
+            .and(&f.components.project(&["component", "selector"])?)?)?;
+    let missing = required
+        .and_not(&known)?
+        .and(&here)?
+        .and(&f.representations)?;
+    report(found, &missing, |row| {
+        format!(
+            "`{}` can't be worked out from {}",
+            row.text("component"),
+            row.text("components")
+        )
+    });
+
+    // What the code generator needs to work out components in the order they can be.
+    /*
+        const definition_uses: Relation {type: Text, component: Text, uses: Text} =
+            definitions join here project {type, component, routine}
+            join uses
+            project {type, component, uses};
+    */
+    definitions
+        .and(&here.project(&["implementation"])?)?
+        .project(&["type", "component", "routine"])?
+        .and(&uses)?
+        .project(&["type", "component", "uses"])
+}
+
 /// `in` takes a relation on its right, and on its left, a tuple with the relation's attributes,
 /// or a value of the type of its only attribute.
 fn memberships(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
@@ -2566,14 +2969,19 @@ fn parts(f: &Facts, types: &Relation) -> Result<Relation, Error> {
         const parts: Relation {type: Text, attribute: Text, attribute_type: Text} = union{
             headings_of_tuple_types{types},
             f.components
+                project {type, component, component_type}
                 matching types
                 rename {component as attribute, component_type as attribute_type},
         };
     */
-    headings_of_tuple_types(types)?.or(&f.components.and(types)?.rename_all(&[
-        ("component", "attribute"),
-        ("component_type", "attribute_type"),
-    ])?)
+    headings_of_tuple_types(types)?.or(&f
+        .components
+        .project(&["type", "component", "component_type"])?
+        .and(types)?
+        .rename_all(&[
+            ("component", "attribute"),
+            ("component_type", "attribute_type"),
+        ])?)
 }
 
 /// The operations of the relational chain take relations, and the attributes they name must be

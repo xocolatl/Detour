@@ -3,12 +3,12 @@
   <title>Programs and declarations</title>
 
   <p>A program is a source text made of <term>declarations</term>, each of which declares a
-  type, another name for one, a procedure, a function, a global variable, a global constant, or
-  where the program starts:</p>
+  type, another name for one, a type's implementation, a procedure, a function, a global
+  variable, a global constant, or where the program starts:</p>
 
   <grammar>
     <production name="program-text"><nt>declaration</nt>*</production>
-    <production name="declaration"><nt>type-declaration</nt> | <nt>alias-declaration</nt> | <nt>procedure-declaration</nt> | <nt>function-declaration</nt> | <nt>global-variable</nt> | <nt>global-constant</nt> | <nt>program-declaration</nt></production>
+    <production name="declaration"><nt>type-declaration</nt> | <nt>alias-declaration</nt> | <nt>procedure-declaration</nt> | <nt>function-declaration</nt> | <nt>global-variable</nt> | <nt>global-constant</nt> | <nt>type-implementation</nt> | <nt>program-declaration</nt></production>
   </grammar>
 
   <p>The order of the declarations has no meaning: a declaration can use what any other
@@ -49,7 +49,7 @@
       <production name="type-declaration"><t>type</t> <nt>name</nt> ( <t>is</t> <nt>supertypes</nt> | <nt>type-definition</nt> )? <t>;</t></production>
       <production name="supertypes"><nt>type-name</nt> | <t>{</t> <nt>type-name</nt> ( <t>,</t> <nt>type-name</nt> )* <t>,</t>? <t>}</t></production>
       <production name="type-name"><nt>name</nt></production>
-      <production name="type-definition"><t>{</t> <nt>possible-representation</nt> <t>,</t>? <t>}</t></production>
+      <production name="type-definition"><t>{</t> <nt>possible-representation</nt> ( <t>,</t> <nt>possible-representation</nt> )* <t>,</t>? <t>}</t></production>
       <production name="possible-representation"><t>{</t> <nt>name</nt> <t>:</t> <nt>type</nt> ( <t>,</t> <nt>name</nt> <t>:</t> <nt>type</nt> )* <t>,</t>? <t>}</t> ( <t>constraint</t> <nt>expression</nt> )?</production>
     </grammar>
 
@@ -247,6 +247,66 @@ function area{width: Integer, height: Integer} -> Integer;
 
     <p>Without a body, this would declare a built-in function, so outside the prelude it is an
     error.</p>
+  </section>
+
+  <section id="type-implementations">
+    <title>Type implementations</title>
+
+    <grammar>
+      <production name="type-implementation"><t>implementation</t> <t>for</t> <t>type</t> <nt>type-name</nt> <t>=</t> <t>{</t> ( <nt>component-definition</nt> ( <t>,</t> <nt>component-definition</nt> )* <t>,</t>? )? <t>}</t> <t>canonical</t> <t>{</t> <nt>name</nt> ( <t>,</t> <nt>name</nt> )* <t>,</t>? <t>}</t> <t>;</t></production>
+      <production name="component-definition"><nt>name</nt> <t>:=</t> <nt>expression</nt></production>
+    </grammar>
+
+    <p>A type's <term>implementation</term> says how its possible representations correspond,
+    which its declaration doesn't (see <ref to="defined-types"/>). It names the type's
+    <term>canonical components</term>, those of one of its representations, whose values decide
+    whether two values of the type are equal, and which every other component is worked out
+    from. And it defines components from others, in no order: each definition gives one of the
+    type's components, at most once, a value of its type, as a function's body does, with every
+    component of the type in scope as its parameters are.</p>
+
+    <p>A selector works out the canonical components from the components it is given, and
+    <code>.</code> a component that isn't canonical from a value's canonical ones, each by
+    applying a definition once the components it uses are known, until the components wanted
+    are. Every representation's components must so work out the canonical ones, since a value
+    can be selected by any of them, and the canonical ones every other component, since
+    <code>.</code> can read any of them. A type with several representations must have an
+    implementation, which the file that declares it declares, and a type has at most one. One
+    with a single representation needs none, since its components are the canonical ones.</p>
+
+    <example kind="program" exit="7">
+type Point {
+    {x: Approximate, y: Approximate},
+    {r: Approximate, theta: Approximate}
+        constraint r >= 0e0,
+};
+
+implementation for type Point = {
+    x := r * cos{theta},
+    y := r * sin{theta},
+    r := sqrt{x * x + y * y},
+    theta := atan2{x, y},
+}
+canonical {x, y};
+
+program {var exit_code} [
+    const p = Point{x: 3e0, y: 4e0};
+    const q = Point{r: 2e0, theta: 0e0};
+    if p.r = 5e0 then [ exit_code := 1; ];
+    if q.x = 2e0 and q.y = 0e0 then [ exit_code := exit_code + 2; ];
+    if Point{x: 2e0, y: 0e0} = q then [ exit_code := exit_code + 4; ];
+];
+    </example>
+
+    <p><code>p.r</code> is worked out from <code>p</code>'s canonical components by the
+    definition of <code>r</code>, and <code>q</code>'s canonical components from the polar
+    ones it is selected by, by those of <code>x</code> and <code>y</code>.</p>
+
+    <note>
+      <p>Working a definition out the other way, as <code>high</code> from <code>stop</code> by
+      <code>stop := high + 1</code>, isn't specified yet, so each direction a type needs is
+      written.</p>
+    </note>
   </section>
 
   <section id="global-variables">
