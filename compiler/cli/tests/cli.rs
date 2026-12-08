@@ -4,11 +4,14 @@
 
 mod common;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use common::{detour, detour_with_input, program, scratch, stderr, stdout};
+use common::{
+    detour, detour_with_environment, detour_with_input, program, scratch, stderr, stdout,
+};
 
 const HELLO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/hello.detour");
 
@@ -752,6 +755,44 @@ program {var exit_code} [
 "#,
     );
     let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+}
+
+#[test]
+fn a_program_reads_its_environment() {
+    // The example writes the home directory, or says there is none.
+    let example = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/environment.detour"
+    );
+    let home = OsStr::new("/home/ann");
+    let output = detour_with_environment(&["run", example], &[("HOME", home)], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "/home/ann\n");
+    let output = detour_with_environment(&["run", example], &[], &["HOME"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "HOME isn't set\n");
+
+    // Each name is there once, and one whose value isn't text is left out.
+    let file = program(
+        "environment.detour",
+        r#"program {var exit_code, environment} [
+    var bits := 0;
+    if "DETOUR_TEXT" in environment project {name} then [ bits := bits + 1; ];
+    if not ("DETOUR_BYTES" in environment project {name}) then [ bits := bits + 2; ];
+    if count{environment where name = "DETOUR_TEXT"} = 1 then [ bits := bits + 4; ];
+    exit_code := bits;
+];
+"#,
+    );
+    // Only on Unix can a variable's value be bytes that aren't UTF-8.
+    let mut set = vec![("DETOUR_TEXT", OsStr::new("yes"))];
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        set.push(("DETOUR_BYTES", OsStr::from_bytes(b"caf\xe9")));
+    }
+    let output = detour_with_environment(&["run", &file], &set, &[]);
     assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
 }
 

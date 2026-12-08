@@ -1,0 +1,13 @@
+-- Reads an environment variable: it writes the home directory, or says that there is none.
+--
+-- The program's heading asks the runtime for standard output and for the environment, a
+-- relation of the variables' names and values, each name once. `in` asks whether a name is
+-- among them, `tuple_from` takes the one tuple with that name, and `.value` its value.
+
+program {output, environment} [
+    if "HOME" in environment project {name} then [
+        call write_line{stream: output, line: tuple_from{environment where name = "HOME"}.value};
+    ] else [
+        call write_line{stream: output, line: "HOME isn't set"};
+    ];
+];

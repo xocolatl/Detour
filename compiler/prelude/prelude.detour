@@ -119,12 +119,15 @@ function any{relation: Relation {any: Boolean, ...}} -> Boolean;
 -- any of these, declared as here, though a constant can be of a supertype of its type.
 -- `exit_code` is the status the program ends with, starting at 0; it must be from 0 to 255 by
 -- the time the program ends. `input`, `output`, and `error` are standard input, standard
--- output, and standard error, whose types are the streams', at the end.
+-- output, and standard error, whose types are the streams', at the end. `environment` is the
+-- environment variables the program started with, each name once, but those whose name or
+-- value isn't text, which are left out.
 program {
     var exit_code: Integer,
     const input: ReadStream,
     const output: WriteStream,
     const error: WriteStream,
+    const environment: Relation {name: Text, value: Text},
 };
 
 

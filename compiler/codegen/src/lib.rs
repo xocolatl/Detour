@@ -355,6 +355,7 @@ const SUPPLIED: &[(&str, &str)] = &[
     ("input", "input"),
     ("output", "output"),
     ("error", "error"),
+    ("environment", "environment"),
 ];
 
 /// The ephemeral types, whose values are all held as a `::detour_runtime::Ephemeral`, the number

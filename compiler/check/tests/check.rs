@@ -3132,10 +3132,7 @@ fn the_runtime_supplies_a_value_of_a_subtype_as_a_constant() {
     // asked for as what it is, since the runtime would be given back a value of another type.
     let src = "program {const output: Stream, const input: ReadStream} [ ];";
     assert_eq!(problems(src), []);
-    let prelude = PRELUDE.replace(
-        "    const error: WriteStream,\n};",
-        "    const error: WriteStream,\n    var port: ReadWriteStream,\n};",
-    );
+    let prelude = PRELUDE.replace("program {\n", "program {\n    var port: ReadWriteStream,\n");
     assert_ne!(prelude, PRELUDE);
     let src = "program {var port: ReadStream, const output: ReadStream} [ ];";
     assert_eq!(

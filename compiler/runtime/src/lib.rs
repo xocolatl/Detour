@@ -18,6 +18,7 @@
 //! Errors halt the program. Until rollback is designed, a runtime error writes a message to
 //! standard error and ends the program with a failure status (see [`fail`]).
 
+use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
 use std::process::{self, ExitCode};
 
@@ -40,6 +41,9 @@ pub struct Supplied {
     pub output: Ephemeral,
     /// `const error: WriteStream`: standard error.
     pub error: Ephemeral,
+    /// `const environment: Relation {name: Text, value: Text}`: the environment variables the
+    /// program started with (see [`environment`]).
+    pub environment: Relation,
 }
 
 /// The standard streams, numbered as the operating system numbers them.
@@ -56,6 +60,7 @@ pub fn run(program: impl FnOnce(&mut Supplied)) -> ExitCode {
         input: INPUT,
         output: OUTPUT,
         error: ERROR,
+        environment: environment(),
     };
     program(&mut supplied);
 
@@ -75,6 +80,24 @@ pub fn run(program: impl FnOnce(&mut Supplied)) -> ExitCode {
             supplied.exit_code
         )),
     }
+}
+
+/// The process's environment variables, as a relation of their names and values. A variable
+/// whose name or value isn't UTF-8 is left out, since a Text can't hold it, until Detour has a
+/// type for bytes. Should a name be there twice, the first is the variable, as the operating
+/// system's own lookup has it, so each name is in the relation once.
+fn environment() -> Relation {
+    let mut seen = HashSet::new();
+    let mut variables: Vec<Vec<Value>> = Vec::new();
+    for (name, value) in std::env::vars_os() {
+        let (Some(name), Some(value)) = (name.to_str(), value.to_str()) else {
+            continue;
+        };
+        if seen.insert(name.to_owned()) {
+            variables.push(vec![Value::from(name), Value::from(value)]);
+        }
+    }
+    relation(&[("name", Type::Text), ("value", Type::Text)], variables)
 }
 
 /// `procedure write{stream: WriteStream, text: Text}`: writes `text` to `stream`.

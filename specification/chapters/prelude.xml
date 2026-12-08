@@ -83,6 +83,7 @@ program {
     const input: ReadStream,
     const output: WriteStream,
     const error: WriteStream,
+    const environment: Relation {name: Text, value: Text},
 };
 
 type Stream is Ephemeral;
@@ -165,6 +166,11 @@ if rex.legs = 4 and tuple_from{true} = {} then [ ];
     <row>
       <cell><code>const error: WriteStream</code></cell>
       <cell>standard error</cell>
+    </row>
+    <row>
+      <cell><code>const environment: Relation {name: Text, value: Text}</code></cell>
+      <cell>the environment variables the program started with, by name, each once; a variable
+      whose name or value isn't text is left out</cell>
     </row>
   </table>
 
