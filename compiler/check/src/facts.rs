@@ -51,6 +51,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
+use crate::{inherited_components, representations};
 use detour_algebra::{Approximate, Attribute, Error, Heading, Relation, Type, Value};
 use detour_syntax::ast::{
     Assignment, AttributeType, BinaryOperator, Block, Call, Computed, Constant, Expression, File,
@@ -116,9 +117,17 @@ pub(crate) struct Facts {
     /// `{type, uses}`: each type with a definition, and each type named in its components'
     /// types.
     pub component_uses: Relation,
-    /// `{routine, type}`: the selector of each type with a definition, a function named after
-    /// the type, whose parameters are its components.
+    /// `{routine, type}`: the selectors of each type with a definition, functions named after
+    /// the type, one for each of its possible representations, its own and its supertypes',
+    /// whose parameters are their components.
     pub selectors: Relation,
+    /// `{routine}`: the selectors that types have by their supertypes' possible
+    /// representations.
+    pub inherited: Relation,
+    /// `{routine, type}`: each subtype's constraint of its own, which says which of its
+    /// supertypes' values are its, checked as the body of a function of the components of their
+    /// possible representations, which ends with the condition and has no name.
+    pub specializations: Relation,
     /// `{routine, type, selector}`: the constraint of each type's possible representation that
     /// has one, checked as the body of a function of the components, which ends with the
     /// condition and has no name, and the selector of the representation, which checks it.
@@ -439,6 +448,11 @@ impl Facts {
                     ("end", Integer),
                 ],
                 rows.canonical,
+            )?,
+            inherited: relation(&[("routine", Integer)], rows.inherited)?,
+            specializations: relation(
+                &[("routine", Integer), ("type", Text)],
+                rows.specializations,
             )?,
             transactions: relation(
                 &[
@@ -931,6 +945,8 @@ struct Rows {
     implementations: Vec<Vec<Value>>,
     definitions: Vec<Vec<Value>>,
     canonical: Vec<Vec<Value>>,
+    inherited: Vec<Vec<Value>>,
+    specializations: Vec<Vec<Value>>,
     transactions: Vec<Vec<Value>>,
     globals: Vec<Vec<Value>>,
     global_types: Vec<Vec<Value>>,
@@ -1057,7 +1073,8 @@ impl Rows {
                         }
                     }
                     if let Some(definition) = &declaration.definition {
-                        self.definition(which, checked, &declaration.name, definition);
+                        let files: Vec<&File> = prelude.into_iter().chain([file]).collect();
+                        self.definition(&files, which, checked, &declaration.name, definition);
                     }
                 }
 
@@ -1089,7 +1106,7 @@ impl Rows {
                 Item::Global(global) => self.global(which, checked, global),
                 Item::Constant(constant) => self.global_constant(which, checked, constant),
                 Item::Implementation(implementation) => {
-                    self.implementation(file, which, checked, implementation);
+                    self.implementation(file, prelude, which, checked, implementation);
                 }
             }
         }
@@ -1203,12 +1220,22 @@ impl Rows {
             .push(vec![number.into(), expression.into()]);
     }
 
-    /// The definition of the type called `name`: for each of its possible representations, its
-    /// components, its selector, which is a function named after the type, whose parameters are
-    /// the components, and its constraint, if it has one, checked as the body of a function of
-    /// the components that has no name, and so can't be called.
-    fn definition(&mut self, which: &str, checked: bool, name: &Name, definition: &TypeDefinition) {
-        for representation in &definition.representations {
+    /// The definition of the type called `name`, among the types of `files`: for each of its
+    /// possible representations, its own and its supertypes', its components, its selector,
+    /// which is a function named after the type, whose parameters are the components, and the
+    /// constraint of each of its own, if it has one, checked as the body of a function of the
+    /// components that has no name, and so can't be called; and its constraint of its own, if it
+    /// has one, checked as the body of a function of its supertypes' components.
+    fn definition(
+        &mut self,
+        files: &[&File],
+        which: &str,
+        checked: bool,
+        name: &Name,
+        definition: &TypeDefinition,
+    ) {
+        for (owner, representation) in representations(files, &name.text) {
+            let own = owner.name.text == name.text;
             let parameters: Vec<Parameter> = representation
                 .components
                 .iter()
@@ -1219,8 +1246,11 @@ impl Rows {
                     span: component.span.clone(),
                 })
                 .collect();
-            // Each selector is declared where its representation is, which tells them apart.
+            // Each selector is declared where its representation is, which tells a type's apart.
             let selector = self.declare(&representation.span, which);
+            if !own {
+                self.inherited.push(vec![selector.into()]);
+            }
             let names: Vec<&str> = representation
                 .components
                 .iter()
@@ -1247,7 +1277,7 @@ impl Rows {
             self.selectors.push(vec![selector.into(), text(name)]);
             self.heading(selector, which, &parameters);
             self.results.push(vec![selector.into(), text(name)]);
-            if !checked {
+            if !checked || !own {
                 continue;
             }
 
@@ -1267,15 +1297,39 @@ impl Rows {
                 self.body(routine, which, &body);
             }
         }
+
+        if let Some(constraint) = &definition.constraint {
+            let routine = self.declare(&constraint.span(), which);
+            self.specializations.push(vec![routine.into(), text(name)]);
+            if checked {
+                let parameters: Vec<Parameter> = inherited_components(files, &name.text)
+                    .into_iter()
+                    .map(|component| Parameter {
+                        mode: Mode::Const,
+                        name: component.name.clone(),
+                        ty: component.ty.clone(),
+                        span: component.span.clone(),
+                    })
+                    .collect();
+                self.heading(routine, which, &parameters);
+                let body = Block {
+                    statements: Vec::new(),
+                    value: Some(constraint.clone()),
+                    span: constraint.span(),
+                };
+                self.body(routine, which, &body);
+            }
+        }
     }
 
     /// The implementation `implementation`, in `file`. Its type is the one it names, and each of
     /// its definitions is checked as the body of a function whose parameters are all of the
-    /// type's components, of each of its possible representations, as its declaration in the same
-    /// file has them: a type is implemented where it is declared.
+    /// type's components, of each of its possible representations, its own and its supertypes',
+    /// as its declaration in the same file has them: a type is implemented where it is declared.
     fn implementation(
         &mut self,
         file: &File,
+        prelude: Option<&File>,
         which: &str,
         checked: bool,
         implementation: &Implementation,
@@ -1283,25 +1337,27 @@ impl Rows {
         let number = self.declare(&implementation.ty.span, which);
         self.implementations
             .push(vec![number.into(), text(&implementation.ty)]);
+        for name in implementation.canonical.iter().flatten() {
+            let [start, end] = span(&name.span);
+            self.canonical
+                .push(vec![number.into(), text(name), start, end]);
+        }
         if !checked {
             return;
         }
 
         self.type_use(&implementation.ty);
-        for name in &implementation.canonical {
-            let [start, end] = span(&name.span);
-            self.canonical
-                .push(vec![number.into(), text(name), start, end]);
-        }
-        let parameters: Vec<Parameter> = file
+        let declared = file
             .items
             .iter()
-            .filter_map(|item| match item {
-                Item::Type(ty) if ty.name.text == implementation.ty.text => ty.definition.as_ref(),
-                _ => None,
-            })
-            .flat_map(|definition| &definition.representations)
-            .flat_map(|representation| &representation.components)
+            .any(|item| matches!(item, Item::Type(ty) if ty.name.text == implementation.ty.text));
+        let files: Vec<&File> = prelude.into_iter().chain([file]).collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let parameters: Vec<Parameter> = representations(&files, &implementation.ty.text)
+            .into_iter()
+            .filter(|_| declared)
+            .flat_map(|(_, representation)| &representation.components)
+            .filter(|component| seen.insert(component.name.text.as_str()))
             .map(|component| Parameter {
                 mode: Mode::Const,
                 name: component.name.clone(),

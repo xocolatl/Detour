@@ -92,6 +92,8 @@ pub(crate) struct Outcome {
     pub definition_uses: Relation,
     /// `{type, component, solved}`, as described for [`crate::Checked::solvable`].
     pub solvable: Relation,
+    /// `{type, component}`, as described for [`crate::Checked::canonical`].
+    pub canonical: Relation,
 }
 
 pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
@@ -118,7 +120,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     relation_literals(f, &v, &mut found)?;
     extractions(f, &v, &mut found)?;
     definitions(f, &v, &mut found)?;
-    let (definition_uses, solvable) = implementations(f, &v, &catalog, &mut found)?;
+    let (definition_uses, solvable, canonical) = implementations(f, &v, &catalog, &mut found)?;
     memberships(f, &v, &mut found)?;
     relational_chain(f, &v, &mut found)?;
     combinations(f, &v, &mut found)?;
@@ -273,6 +275,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
         type_uses,
         definition_uses,
         solvable,
+        canonical,
     })
 }
 
@@ -326,6 +329,7 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
         } = f.types
             not matching f.selectors
+            not matching f.specializations
             join f.declarations
             where file = f.checked;
 
@@ -339,7 +343,12 @@ fn builtins(f: &Facts, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
             type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
         } = undefined matching f.supertypes;
     */
-    let undefined = in_checked(&f.types.and_not(&f.selectors.project(&["type"])?)?, f)?;
+    let undefined = in_checked(
+        &f.types
+            .and_not(&f.selectors.project(&["type"])?)?
+            .and_not(&f.specializations.project(&["type"])?)?,
+        f,
+    )?;
     let empty = undefined
         .and_not(&f.supertypes.project(&["type"])?)?
         .and_not(
@@ -2354,15 +2363,18 @@ fn extractions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
 
 /// Types with definitions. A constraint is a condition, so a Boolean. A type can't have a
 /// component of its own type, directly or through the components of other types, since types
-/// aren't recursive. `=` and `<>` are the language's own for every type a program declares, so a
-/// program can't declare the functions the prelude's types have them call.
+/// aren't recursive. A type with a definition is a subtype of dummy types, or of one type with
+/// possible representations, whose values it constrains with a constraint of its own, by the
+/// components of one of those representations. `=` and `<>` are the language's own for every
+/// type a program declares, so a program can't declare the functions the prelude's types have
+/// them call.
 fn definitions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
     /*
         const unconditional: Relation {
             routine: Integer, defined: Text, expression: Integer, type: Text, start: Integer,
             end: Integer,
-        } = f.constraints
-            project {routine, type as defined}
+        } = (f.constraints project {routine, type} union f.specializations)
+            rename {type as defined}
             join f.returned
             join v.expression_types
             where type <> "Boolean"
@@ -2371,6 +2383,7 @@ fn definitions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
     let unconditional = f
         .constraints
         .project(&["routine", "type"])?
+        .or(&f.specializations)?
         .rename("type", "defined")?
         .and(&f.returned)?
         .and(&v.expression_types)?
@@ -2418,45 +2431,181 @@ fn definitions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
             where file = f.checked and file <> "prelude";
     */
     // A type with a definition can be a subtype of dummy types, whose values are only their
-    // subtypes', and has representations of its own then. A subtype of a type with values of its
-    // own would be defined by constraining that type, which isn't supported yet.
+    // subtypes', and has possible representations of its own then, or of one type with possible
+    // representations, which are its too, whose values it constrains with a constraint of its
+    // own, by their components. A subtype of a built-in type, which has no possible
+    // representation to constrain, or of several types with them, isn't supported yet.
     /*
-        const dummies: Relation {type: Text} =
+        const defined: Relation {type: Text} =
+            f.selectors project {type} union f.specializations project {type};
+
+        const represented: Relation {supertype: Text} =
+            f.selectors project {type as supertype};
+
+        const dummies: Relation {supertype: Text} =
             f.types
-            not matching f.selectors
+            not matching defined
             not matching f.supertypes
             join f.declarations
             where file = "program"
-            project {type};
+            project {type as supertype};
+
+        const subtypes: Relation {
+            type: Text, supertype: Text, declaration: Integer, file: Text, start: Integer,
+            end: Integer,
+        } = f.supertypes
+            matching defined
+            join f.types
+            join f.declarations
+            where file = f.checked;
+
+        const unrepresented: Relation {
+            type: Text, supertype: Text, declaration: Integer, file: Text, start: Integer,
+            end: Integer,
+        } = subtypes not matching represented not matching dummies;
 
         const specialized: Relation {
             type: Text, supertype: Text, declaration: Integer, file: Text, start: Integer,
             end: Integer,
-        } = f.supertypes
-            matching f.selectors
-            not matching (dummies rename {type as supertype})
-            join f.types
-            join f.declarations
+        } = subtypes matching represented;
+
+        const several: Relation {
+            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
+        } = specialized
+            where count{specialized{type}} > 1
+            project {type, declaration, file, start, end};
+
+        const unconstrained: Relation {
+            type: Text, supertype: Text, declaration: Integer, file: Text, start: Integer,
+            end: Integer,
+        } = specialized not matching f.specializations;
+
+        const unrelated: Relation {
+            routine: Integer, type: Text, file: Text, start: Integer, end: Integer,
+        } = f.specializations
+            not matching (f.selectors matching f.inherited)
+            not matching unrepresented
+            join (f.declarations rename {declaration as routine})
             where file = f.checked;
     */
+    let defined = f
+        .selectors
+        .project(&["type"])?
+        .or(&f.specializations.project(&["type"])?)?;
+    let represented = f
+        .selectors
+        .project(&["type"])?
+        .rename("type", "supertype")?;
     let dummies = f
         .types
-        .and_not(&f.selectors.project(&["type"])?)?
+        .and_not(&defined)?
         .and_not(&f.supertypes.project(&["type"])?)?
         .and(&f.declarations.and(&constant("file", PROGRAM))?)?
-        .project(&["type"])?;
-    let specialized = f
-        .supertypes
-        .and(&f.selectors.project(&["type"])?)?
-        .and_not(&dummies.rename("type", "supertype")?)?
-        .and(&f.types)?;
-    report(found, &in_checked(&specialized, f)?, |row| {
+        .project(&["type"])?
+        .rename("type", "supertype")?;
+    let subtypes = in_checked(&f.supertypes.and(&defined)?.and(&f.types)?, f)?;
+    let unrepresented = subtypes.and_not(&represented)?.and_not(&dummies)?;
+    report(found, &unrepresented, |row| {
         format!(
-            "`{}` is a subtype of `{}`, which has values of its own, and definitions of such \
-             subtypes aren't supported yet",
+            "`{}` is a subtype of `{}`, which has no possible representation, and definitions \
+             of such subtypes aren't supported yet",
             row.text("type"),
             row.text("supertype")
         )
+    });
+    let specialized = subtypes.and(&represented)?;
+    let several = specialized
+        .and(&more_than_one(&specialized, "supertype", &["type"])?)?
+        .project(&["type", "declaration", "file", "start", "end"])?;
+    report(found, &several, |row| {
+        format!(
+            "`{}` has more than one supertype with possible representations, which a type with \
+             a definition can't have yet",
+            row.text("type")
+        )
+    });
+    let unconstrained = specialized.and_not(&f.specializations.project(&["type"])?)?;
+    report(found, &unconstrained, |row| {
+        format!(
+            "`{}` is a subtype of `{}`, so its definition needs a constraint of its own, which \
+             says which of `{}`'s values are its",
+            row.text("type"),
+            row.text("supertype"),
+            row.text("supertype")
+        )
+    });
+    let unrelated = f
+        .specializations
+        .and_not(&f.selectors.and(&f.inherited)?.project(&["type"])?)?
+        .and_not(&unrepresented.project(&["type"])?)?
+        .rename("routine", "declaration")?;
+    report(found, &in_checked(&unrelated, f)?, |row| {
+        format!(
+            "`{}` has no supertype with possible representations, so each of its constraints \
+             belongs to one of its own",
+            row.text("type")
+        )
+    });
+
+    // A constraint of its own is limited to the components of one of the possible
+    // representations its type has from its supertypes, as a representation's constraint is
+    // limited to that representation's.
+    /*
+        const uses: Relation {routine: Integer, component: Text} =
+            v.bound
+            join f.expressions
+            join (f.parameters project {routine, parameter as component, declaration})
+            matching f.specializations
+            project {routine, component};
+
+        const pairs: Relation {routine: Integer, selector: Integer} =
+            f.specializations
+            join (f.selectors matching f.inherited rename {routine as selector})
+            project {routine, selector};
+
+        const uncovered: Relation {routine: Integer, selector: Integer} =
+            join{pairs, uses}
+            not matching (f.components project {component, selector})
+            project {routine, selector};
+
+        const mixed: Relation {routine: Integer, type: Text, file: Text, start: Integer, end: Integer} =
+            f.specializations
+            matching uses
+            not matching (pairs not matching uncovered)
+            join (f.declarations rename {declaration as routine})
+            where file = f.checked;
+    */
+    let uses = v
+        .bound
+        .and(&f.expressions.project(&["expression", "routine"])?)?
+        .and(
+            &f.parameters
+                .project(&["routine", "parameter", "declaration"])?,
+        )?
+        .and(&f.specializations.project(&["routine"])?)?
+        .project(&["routine", "parameter"])?
+        .rename("parameter", "component")?;
+    let pairs = f
+        .specializations
+        .and(
+            &f.selectors
+                .and(&f.inherited)?
+                .rename("routine", "selector")?,
+        )?
+        .project(&["routine", "selector"])?;
+    let uncovered = pairs
+        .and(&uses)?
+        .and_not(&f.components.project(&["component", "selector"])?)?
+        .project(&["routine", "selector"])?;
+    let mixed = f
+        .specializations
+        .and(&uses.project(&["routine"])?)?
+        .and_not(&pairs.and_not(&uncovered)?.project(&["routine"])?)?
+        .rename("routine", "declaration")?;
+    report(found, &in_checked(&mixed, f)?, |_| {
+        "a type's constraint of its own is limited to the components of one of its supertypes' \
+         possible representations"
+            .to_owned()
     });
 
     if f.checked != PRELUDE {
@@ -2477,23 +2626,27 @@ fn definitions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
 }
 
 /// Type implementations. An implementation implements a type with a definition, declared in the
-/// same file, and a type has at most one; a type with several possible representations must have
-/// one, to say how they correspond. Each definition defines a component of the type, once, with
-/// a value of its type, and the canonical components are those of one possible representation.
-/// A value can be selected by any representation, so each one's components must work out the
-/// canonical ones, by applying definitions whose components are known until nothing more is; and
-/// `.` can read any component, so the canonical ones must work out every other. Two of a type's
-/// representations can't have components of the same name, since `.` reads a component by its
-/// name. A definition also works out backwards, giving one of the components it uses from the
+/// same file, and a type has at most one; a type with several possible representations, at least
+/// one of them its own, must have one, to say how they correspond. A type's representations are
+/// its own and its supertypes'. Each definition defines a component of the type, once, with a
+/// value of its type, and the canonical components are those of one possible representation: the
+/// ones the implementation names, or, where it names none, its supertype's, which only a subtype
+/// can leave them to (see [`canonical`]). A value can be selected by any representation, so each
+/// one's components must work out the canonical ones, by applying definitions whose components
+/// are known until nothing more is, the type's own and its supertypes'; and `.` can read any
+/// component, so the canonical ones must work out every other. Components of one name, in two of
+/// a type's representations, are one component, which `.` reads by its name, so they have one
+/// type. A definition also works out backwards, giving one of the components it uses from the
 /// one it defines and the others it uses, where Algebra A's keys allow it (see [`solvable`]).
 /// Returns `{type, component, uses}`, the components each definition of the checked file uses,
-/// and `{type, component, solved}`, those it can be worked out backwards for.
+/// `{type, component, solved}`, those it can be worked out backwards for, and `{type,
+/// component}`, the canonical components of each type with a definition.
 fn implementations(
     f: &Facts,
     v: &Variables,
     catalog: &Catalog,
     found: &mut Vec<Diagnostic>,
-) -> Result<(Relation, Relation), Error> {
+) -> Result<(Relation, Relation, Relation), Error> {
     // The types with definitions, each with the file that declares it.
     /*
         const defined: Relation {type: Text, file: Text} =
@@ -2568,6 +2721,7 @@ fn implementations(
             type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
         } = f.types
             matching (f.selectors where count{f.selectors{type}} > 1 project {type})
+            matching (f.selectors not matching f.inherited)
             not matching f.implementations
             join f.declarations
             where file = f.checked;
@@ -2588,6 +2742,7 @@ fn implementations(
     let unimplemented = f
         .types
         .and(&several)?
+        .and(&f.selectors.and_not(&f.inherited)?.project(&["type"])?)?
         .and_not(&f.implementations.project(&["type"])?)?;
     report(found, &in_checked(&unimplemented, f)?, |row| {
         format!(
@@ -2597,29 +2752,31 @@ fn implementations(
         )
     });
 
-    // No two components of one name.
+    // Components of one name are one component, of one type.
     /*
-        const shared: Relation {
-            type: Text, declaration: Integer, file: Text, start: Integer, end: Integer,
-            component: Text,
-        } = f.components
-            project {type, component, selector}
-            where count{f.components{type, component}} > 1
+        const typed: Relation {type: Text, component: Text, component_type: Text} =
+            f.components project {type, component, component_type};
+
+        const mistyped_components: Relation {
+            type: Text, component: Text, declaration: Integer, file: Text, start: Integer,
+            end: Integer,
+        } = typed
+            where count{typed{type, component}} > 1
             project {type, component}
             join f.types
             join f.declarations
             where file = f.checked;
     */
-    let shared = more_than_one(
-        &f.components.project(&["type", "component", "selector"])?,
-        "selector",
+    let mistyped_components = more_than_one(
+        &f.components
+            .project(&["type", "component", "component_type"])?,
+        "component_type",
         &["type", "component"],
     )?
-    .project(&["type", "component"])?
     .and(&f.types)?;
-    report(found, &in_checked(&shared, f)?, |row| {
+    report(found, &in_checked(&mistyped_components, f)?, |row| {
         format!(
-            "`{}` has more than one component named `{}`",
+            "`{}` has components named `{}` of more than one type",
             row.text("type"),
             row.text("component")
         )
@@ -2697,7 +2854,9 @@ fn implementations(
         )
     });
 
-    // The canonical components are one representation's.
+    // The canonical components are one representation's. A type without a supertype with
+    // possible representations has no canonical components to take, so its implementation names
+    // them.
     /*
         const named: Relation {
             implementation: Integer, component: Text, start: Integer, end: Integer, type: Text,
@@ -2707,16 +2866,25 @@ fn implementations(
             implementation: Integer, component: Text, start: Integer, end: Integer, type: Text,
         } = named not matching f.components;
 
+        const unnamed_roots: Relation {
+            implementation: Integer, type: Text, file: Text, start: Integer, end: Integer,
+        } = here
+            matching valid
+            not matching named
+            not matching (f.selectors matching f.inherited);
+
+        const stored: Relation {type: Text, component: Text} = canonical{f};
+
         const pairs: Relation {implementation: Integer, type: Text, selector: Integer} =
             valid join (f.selectors rename {routine as selector});
 
         const unnamed: Relation {implementation: Integer, selector: Integer} =
             join{pairs, f.components project {type, component, selector}}
-            not matching named
+            not matching stored
             project {implementation, selector};
 
         const unrepresented: Relation {implementation: Integer, selector: Integer} =
-            join{pairs, named project {implementation, component}}
+            join{pairs, stored}
             not matching (f.components project {component, selector})
             project {implementation, selector};
 
@@ -2725,7 +2893,7 @@ fn implementations(
 
         const uncanonical: Relation {
             implementation: Integer, type: Text, file: Text, start: Integer, end: Integer,
-        } = here matching valid not matching chosen;
+        } = here matching valid not matching chosen not matching unnamed_roots;
     */
     let named = f.canonical.and(&valid)?;
     let unknown = named.and_not(&f.components.project(&["type", "component"])?)?;
@@ -2736,19 +2904,32 @@ fn implementations(
             row.text("component")
         )
     });
+    let unnamed_roots = here
+        .and(&valid)?
+        .and_not(&named.project(&["implementation"])?)?
+        .and_not(&f.selectors.and(&f.inherited)?.project(&["type"])?)?;
+    report(found, &unnamed_roots, |row| {
+        format!(
+            "`{}` has no supertype to take canonical components from, so its implementation \
+             names them",
+            row.text("type")
+        )
+    });
+    let stored = canonical(f)?;
     let pairs = valid.and(&f.selectors.rename("routine", "selector")?)?;
     let unnamed = pairs
         .and(&f.components.project(&["type", "component", "selector"])?)?
-        .and_not(&named.project(&["implementation", "component"])?)?
+        .and_not(&stored)?
         .project(&["implementation", "selector"])?;
     let unrepresented = pairs
-        .and(&named.project(&["implementation", "component"])?)?
+        .and(&stored)?
         .and_not(&f.components.project(&["component", "selector"])?)?
         .project(&["implementation", "selector"])?;
     let chosen = pairs.and_not(&unnamed)?.and_not(&unrepresented)?;
     let uncanonical = here
         .and(&valid)?
-        .and_not(&chosen.project(&["implementation"])?)?;
+        .and_not(&chosen.project(&["implementation"])?)?
+        .and_not(&unnamed_roots)?;
     report(found, &uncanonical, |row| {
         format!(
             "the canonical components must be those of one of `{}`'s possible representations",
@@ -2784,14 +2965,20 @@ fn implementations(
     let solved_by = solvable(f, v, catalog, &naming)?;
 
     // What each representation's components work out, applying every definition whose components
-    // are known, until a round finds nothing more. Only the implementations whose canonical
-    // components are one representation's are worked out.
+    // are known, the type's own and its supertypes', until a round finds nothing more. Only the
+    // implementations whose canonical components are one representation's are worked out.
     /*
         const sources: Relation {selector: Integer, type: Text} =
             chosen project {type} join (f.selectors rename {routine as selector});
 
         const defining: Relation {type: Text, component: Text, routine: Integer} =
-            definitions project {type, component, routine};
+            definitions project {type, component, routine}
+            union (
+                definitions
+                project {type as supertype, component, routine}
+                join proper_supertypes{f}
+                project {type, component, routine}
+            );
 
         var known: Relation {selector: Integer, component: Text} :=
             f.components matching sources project {selector, component};
@@ -2829,7 +3016,11 @@ fn implementations(
     let sources = chosen
         .project(&["type"])?
         .and(&f.selectors.rename("routine", "selector")?)?;
-    let defining = definitions.project(&["type", "component", "routine"])?;
+    let own = definitions.project(&["type", "component", "routine"])?;
+    let defining = own.or(&own
+        .rename("type", "supertype")?
+        .and(&proper_supertypes(f)?)?
+        .project(&["type", "component", "routine"])?)?;
     let mut known = f
         .components
         .and(&sources)?
@@ -2871,12 +3062,10 @@ fn implementations(
     /*
         const required: Relation {selector: Integer, implementation: Integer, component: Text} =
             union{
-                join{sources, chosen project {implementation, type}, named project {implementation, component}}
+                join{sources, chosen project {implementation, type}, stored}
                     project {selector, implementation, component},
-                join{
-                    chosen project {implementation, selector},
-                    f.components project {component, selector},
-                },
+                join{chosen, f.components project {type, component}}
+                    project {selector, implementation, component},
             };
 
         const missing: Relation {
@@ -2886,11 +3075,11 @@ fn implementations(
     */
     let required = sources
         .and(&chosen.project(&["implementation", "type"])?)?
-        .and(&named.project(&["implementation", "component"])?)?
+        .and(&stored)?
         .project(&["selector", "implementation", "component"])?
         .or(&chosen
-            .project(&["implementation", "selector"])?
-            .and(&f.components.project(&["component", "selector"])?)?)?;
+            .and(&f.components.project(&["type", "component"])?)?
+            .project(&["selector", "implementation", "component"])?)?;
     let missing = required
         .and_not(&known)?
         .and(&here)?
@@ -2925,7 +3114,71 @@ fn implementations(
         checked
             .and(&solved_by)?
             .project(&["type", "component", "solved"])?,
+        stored,
     ))
+}
+
+/// `{type, component}`: the canonical components of each type with a definition, which the
+/// values whose most specific type it is hold: those its implementation names; or those of its
+/// only possible representation, if that is its own; or else those of its supertype with
+/// possible representations, which a type with a definition has one of at most.
+fn canonical(f: &Facts) -> Result<Relation, Error> {
+    /*
+        const single: Relation {type: Text} =
+            f.selectors where count{f.selectors{type}} = 1 project {type};
+
+        const named: Relation {type: Text, component: Text} =
+            f.canonical join f.implementations project {type, component};
+
+        var canonical: Relation {type: Text, component: Text} := union{
+            named,
+            f.components
+                matching single
+                not matching (f.inherited rename {routine as selector})
+                not matching (named project {type})
+                project {type, component},
+        };
+        loop [
+            const more: Relation {type: Text, component: Text} = union{
+                canonical,
+                f.supertypes
+                    matching f.selectors
+                    not matching canonical
+                    join (canonical rename {type as supertype})
+                    project {type, component},
+            };
+            if more = canonical then [ break; ];
+            canonical := more;
+        ] while true;
+    */
+    let single = f.selectors.project(&["type"])?.and_not(&more_than_one(
+        &f.selectors,
+        "routine",
+        &["type"],
+    )?)?;
+    let named = f
+        .canonical
+        .and(&f.implementations)?
+        .project(&["type", "component"])?;
+    let mut canonical = named.or(&f
+        .components
+        .and(&single)?
+        .and_not(&f.inherited.rename("routine", "selector")?)?
+        .and_not(&named.project(&["type"])?)?
+        .project(&["type", "component"])?)?;
+    loop {
+        let more = canonical.or(&f
+            .supertypes
+            .and(&f.selectors.project(&["type"])?)?
+            .and_not(&canonical.project(&["type"])?)?
+            .and(&canonical.rename("type", "supertype")?)?
+            .project(&["type", "component"])?)?;
+        if more == canonical {
+            break;
+        }
+        canonical = more;
+    }
+    Ok(canonical)
 }
 
 /// `{routine, solved}`: the components each definition of a type's implementation can be worked

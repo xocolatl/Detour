@@ -49,7 +49,8 @@
       <production name="type-declaration"><t>type</t> <nt>name</nt> ( <t>is</t> <nt>supertypes</nt> )? <nt>type-definition</nt>? <t>;</t></production>
       <production name="supertypes"><nt>type-name</nt> | <t>{</t> <nt>type-name</nt> ( <t>,</t> <nt>type-name</nt> )* <t>,</t>? <t>}</t></production>
       <production name="type-name"><nt>name</nt></production>
-      <production name="type-definition"><t>{</t> <nt>possible-representation</nt> ( <t>,</t> <nt>possible-representation</nt> )* <t>,</t>? <t>}</t></production>
+      <production name="type-definition"><t>{</t> <nt>definition-part</nt> ( <t>,</t> <nt>definition-part</nt> )* <t>,</t>? <t>}</t></production>
+      <production name="definition-part"><nt>possible-representation</nt> | <t>constraint</t> <nt>expression</nt></production>
       <production name="possible-representation"><t>{</t> <nt>name</nt> <t>:</t> <nt>type</nt> ( <t>,</t> <nt>name</nt> <t>:</t> <nt>type</nt> )* <t>,</t>? <t>}</t> ( <t>constraint</t> <nt>expression</nt> )?</production>
     </grammar>
 
@@ -69,8 +70,16 @@
     type's <term>supertypes</term> are the types it is an immediate subtype of, their supertypes,
     and so on. No type can be its own supertype. A type is a <term>subtype</term> of each of its
     supertypes, and every value of a type is a value of each of its supertypes too (see <ref
-    to="subtypes"/>). A type with a definition can be a subtype of dummy types, as an ellipse is
-    a plane figure:</p>
+    to="subtypes"/>).</p>
+
+    <p>A type with a definition can be a subtype of dummy types, and has possible
+    representations of its own then, as an ellipse is a plane figure. Or it can be a subtype of a
+    type with possible representations, which are its too, with their selectors, by its
+    <term>constraint of its own</term>: a condition on the components of one of those
+    representations, written on its own in its definition, after a comma if anything comes
+    before it, which says which of its supertype's values are its. A type has at most one, and
+    it is a Boolean, as a representation's constraint is. A circle is an ellipse whose semiaxes
+    are equal:</p>
 
     <example kind="declarations">
 type PlaneFigure;
@@ -79,13 +88,31 @@ type Ellipse is PlaneFigure {
     {a: Integer, b: Integer}
         constraint a >= b,
 };
+
+type Circle is Ellipse {
+    constraint a = b,
+};
     </example>
 
+    <p>Every value of a type with a definition has a <term>most specific type</term>: the most
+    specific of the types it is a value of, whose constraints of their own it meets.
+    <code>Ellipse{a: 2, b: 2}</code> is a circle, since it meets Circle's constraint, and so is
+    <code>Circle{a: 2, b: 2}</code>, by the selector Circle has from Ellipse's representation,
+    which also checks Circle's constraint, so that <code>Circle{a: 2, b: 1}</code> is a runtime
+    error (see <ref to="errors"/>). A value that meets the constraints of two immediate subtypes
+    of its type would have no most specific type, since no type is a subtype of both, which is a
+    runtime error too.</p>
+
+    <p>A subtype can have possible representations of its own too, which an implementation
+    relates to its supertype's (see <ref to="type-implementations"/>). Its components and its
+    supertype's that have the same name are the same components.</p>
+
     <note>
-      <p>A subtype of a type with values of its own, which would be defined by constraining that
-      type, and a program's type with supertypes but no definition, whose values would be those
-      its supertypes have in common, aren't specified yet. Only the prelude can declare such
-      types for now.</p>
+      <p>A subtype of a built-in type, which has no possible representation to constrain, a
+      type with a definition and more than one supertype with possible representations, and a
+      program's type with supertypes but no definition, whose values would be those its
+      supertypes have in common, aren't specified yet. Only the prelude can declare a type with
+      supertypes and no definition for now.</p>
     </note>
 
     <example kind="declarations" valid="no">
@@ -267,16 +294,18 @@ function area{width: Integer, height: Integer} -> Integer;
     <title>Type implementations</title>
 
     <grammar>
-      <production name="type-implementation"><t>implementation</t> <t>for</t> <t>type</t> <nt>type-name</nt> <t>{</t> ( <nt>component-definition</nt> ( <t>,</t> <nt>component-definition</nt> )* <t>,</t>? )? <t>}</t> <t>canonical</t> <t>{</t> <nt>name</nt> ( <t>,</t> <nt>name</nt> )* <t>,</t>? <t>}</t> <t>;</t></production>
+      <production name="type-implementation"><t>implementation</t> <t>for</t> <t>type</t> <nt>type-name</nt> <t>{</t> ( <nt>component-definition</nt> ( <t>,</t> <nt>component-definition</nt> )* <t>,</t>? )? <t>}</t> ( <t>canonical</t> <t>{</t> <nt>name</nt> ( <t>,</t> <nt>name</nt> )* <t>,</t>? <t>}</t> )? <t>;</t></production>
       <production name="component-definition"><nt>name</nt> <t>=</t> <nt>expression</nt></production>
     </grammar>
 
     <p>A type's <term>implementation</term> says how its possible representations correspond,
-    which its declaration doesn't (see <ref to="defined-types"/>). It names the type's
-    <term>canonical components</term>, those of one of its representations, whose values decide
-    whether two values of the type are equal, and which every other component is worked out
-    from. And it defines components from others, in no order: each definition gives one of the
-    type's components, at most once, a value of its type, as a function's body does, with every
+    its own and its supertypes', which its declaration doesn't (see <ref to="defined-types"/>).
+    It names the type's <term>canonical components</term>, those of one of its representations,
+    which the values whose most specific type it is hold, so that their values decide whether two
+    such values are equal, and every other component is worked out from them. A subtype's
+    implementation can leave them out, and its values are held as its supertype's are then. And
+    it defines components from others, in no order: each definition gives one of the type's
+    components, at most once, a value of its type, as a function's body does, with every
     component of the type in scope as its parameters are.</p>
 
     <p>A selector works out the canonical components from the components it is given, and
@@ -289,11 +318,14 @@ function area{width: Integer, height: Integer} -> Integer;
     <code>-</code> on Integers, of either operand, <code>||</code> likewise, and prefix
     <code>+</code> and <code>-</code>, but not <code>*</code> or <code>div</code>, nor
     <code>+</code>, <code>-</code>, <code>*</code>, or <code>/</code> on Approximates, which
-    round. A value that is just a component gives that component too. Every representation's components must so work out the canonical ones, since
-    a value can be selected by any of them, and the canonical ones every other component, since
-    <code>.</code> can read any of them. A type with several representations must have an
-    implementation, which the file that declares it declares, and a type has at most one. One
-    with a single representation needs none, since its components are the canonical ones.</p>
+    round. A value that is just a component gives that component too. A subtype's
+    supertypes' definitions apply to its values too. Every representation's components must so
+    work out the canonical ones, since a value can be selected by any of them, and the canonical
+    ones every other component, since <code>.</code> can read any of them. A type with several
+    representations, at least one of them its own, must have an implementation, which the file
+    that declares it declares, and a type has at most one. One with a single representation needs
+    none, since its components are the canonical ones, and neither does one whose
+    representations are all its supertypes'.</p>
 
     <example kind="program" exit="7">
 type Point {
@@ -352,8 +384,43 @@ program {var exit_code} [
     <code>start</code> and <code>stop</code>, a range works out <code>low</code> from
     <code>start = low</code>, and <code>high</code> from <code>stop = high + 1</code>;
     selected by <code>first</code> and <code>count</code>, it works out <code>low</code> from
-    <code>first = low</code>, and then <code>high</code> from <code>count := high - low +
+    <code>first = low</code>, and then <code>high</code> from <code>count = high - low +
     1</code>, all backwards.</p>
+
+    <p>A circle can also be represented by its radius and its center, and needs only those two
+    held:</p>
+
+    <example kind="program" exit="3">
+type PlaneFigure;
+
+type Ellipse is PlaneFigure {
+    {a: Integer, b: Integer, center: Integer}
+        constraint a >= b,
+};
+
+type Circle is Ellipse {
+    {radius: Integer, center: Integer},
+    constraint a = b,
+};
+
+implementation for type Circle {
+    a = radius,
+    b = radius,
+}
+canonical {radius, center};
+
+program {var exit_code} [
+    var c: Ellipse := Circle{radius: 2, center: 0};
+    if c = Ellipse{a: 2, b: 2, center: 0} then [ exit_code := 1; ];
+    if Circle{a: 2, b: 2, center: 0}.radius = 2 and c.a = 2 then [ exit_code := exit_code + 2; ];
+];
+    </example>
+
+    <p>Circle has two representations: its own, and Ellipse's, which share
+    <code>center</code>. Selected by its radius, a circle works out its semiaxes forwards, to
+    check that it is a circle; selected by its semiaxes, by Ellipse's selector or by Circle's, it
+    works out its radius from <code>a = radius</code>, backwards. Either way it holds its radius
+    and its center, and <code>c.a</code> is worked out from them.</p>
   </section>
 
   <section id="global-variables">

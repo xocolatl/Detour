@@ -515,6 +515,93 @@ program {var exit_code} [
     assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
 }
 
+/// Ellipses, circles, which are ellipses whose semiaxes are equal, held by their radius and
+/// center, unit circles, and flat ellipses, followed by `body`.
+fn circles(name: &str, body: &str) -> String {
+    program(
+        name,
+        &format!(
+            r#"type PlaneFigure;
+
+type Ellipse is PlaneFigure {{
+    {{a: Integer, b: Integer, center: Integer}}
+        constraint a >= b,
+}};
+
+type Circle is Ellipse {{
+    {{radius: Integer, center: Integer}},
+    constraint a = b,
+}};
+
+implementation for type Circle {{
+    a = radius,
+    b = radius,
+}}
+canonical {{radius, center}};
+
+type Unit is Circle {{ constraint radius = 1 }};
+type Flat is Ellipse {{ constraint b = 0 }};
+
+{body}
+"#
+        ),
+    )
+}
+
+#[test]
+fn a_circle_is_an_ellipse() {
+    // Each check that holds adds its bit: a circle selected by its radius, by its semiaxes, and
+    // an ellipse whose semiaxes are equal are the same value, as is a unit circle, two levels
+    // down; a circle's semiaxes and an ellipse's radius, read through its most specific type,
+    // are what they were selected with; and a flat ellipse is no circle.
+    let file = circles(
+        "circle.detour",
+        r#"program {var exit_code} [
+    const c = Circle{radius: 1, center: 5};
+    var by_semiaxes: Ellipse := Circle{a: 1, b: 1, center: 5};
+    var ellipse: Ellipse := Ellipse{a: 1, b: 1, center: 5};
+    var unit: Ellipse := Unit{radius: 1, center: 5};
+    var circle: Ellipse := c;
+    if circle = by_semiaxes and circle = ellipse and circle = unit then [ exit_code := 1; ];
+    if c.a = 1 and c.b = 1 and ellipse.a = 1 and Unit{a: 1, b: 1, center: 5}.radius = 1 then [
+        exit_code := exit_code + 2;
+    ];
+    var flat: Ellipse := Ellipse{a: 3, b: 0, center: 0};
+    if flat.a = 3 and flat.b = 0 and not (flat = circle) then [ exit_code := exit_code + 4; ];
+];"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+}
+
+#[test]
+fn a_subtype_halts_on_values_it_doesnt_have() {
+    // Circle's selector by its supertype's representation still checks that the value is a
+    // circle, and a value of two sibling subtypes has no most specific type.
+    let file = circles(
+        "not-a-circle.detour",
+        "program {} [ const c = Circle{a: 2, b: 1, center: 0}; ];",
+    );
+    let output = detour(&["run", "--release", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "error: Circle{a: 2, b: 1, center: 0} doesn't meet a constraint of `Circle`\n"
+    );
+
+    let file = circles(
+        "point-ellipse.detour",
+        "program {} [ const e = Ellipse{a: 0, b: 0, center: 0}; ];",
+    );
+    let output = detour(&["run", "--release", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "error: Ellipse{a: 0, b: 0, center: 0} is of the types `Circle` and `Flat`, and no type \
+         is a subtype of both, so it has no most specific type\n"
+    );
+}
+
 #[test]
 fn a_const_argument_is_the_value_when_the_call_is_made() {
     // `a` and `b` are both `t`, but changing `b` doesn't change `a`, which keeps the value

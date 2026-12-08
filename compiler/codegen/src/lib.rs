@@ -103,10 +103,10 @@
 //! didn't resolve, is a bug in the compiler, reported as an [`InternalError`].
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 
-use detour_check::{Checked, Declaration, Source};
+use detour_check::{Checked, Declaration, Source, inherited_components, representations};
 use detour_syntax::ast::{
     Argument, Assignment, BinaryOperator, Block, Call, Combiner, ComponentDefinition, Computed,
     Constant, Expression, File, IfStatement, Implementation, Item, Jump, Local, Loop, Mode, Name,
@@ -439,7 +439,7 @@ pub fn generate(
         return internal("the program was checked against another prelude");
     }
 
-    let selectors = selectors(&checked.program);
+    let selectors = selectors(&[&checked.prelude, &checked.program]);
     let generator = Generator::new(checked, prelude, &selectors);
     let mut out = String::new();
     out.push_str(&format!(
@@ -499,6 +499,21 @@ pub fn generate(
     for item in &checked.program.items {
         if let Item::Implementation(implementation) = item {
             generator.implementation(implementation, &mut out)?;
+        }
+    }
+    for item in &checked.program.items {
+        let Item::Type(ty) = item else {
+            continue;
+        };
+        let name = ty.name.text.as_str();
+        if let Some(constraint) = generator.specializations.get(name) {
+            generator.specialization(name, constraint, &mut out)?;
+        }
+        if generator.specialized.contains_key(name) && generator.canonical.contains_key(name) {
+            generator.most_specific(name, &mut out)?;
+        }
+        if generator.canonical.contains_key(name) {
+            generator.readers(name, &mut out)?;
         }
     }
     for item in &checked.program.items {
@@ -669,16 +684,26 @@ struct Generator<'c> {
     used: RefCell<BTreeSet<usize>>,
     /// The program's operators, by where their names are, with their Rust names.
     procedures: HashMap<usize, (&'c Operator, String)>,
-    /// The selectors of the program's types, by where their possible representations are.
-    selectors: HashMap<usize, &'c Selector>,
+    /// The selectors of the program's types, by where their possible representations are and
+    /// the names of the types they select: a subtype's by its supertypes' representations are
+    /// where those are, and a call names the type it selects.
+    selectors: HashMap<(usize, &'c str), &'c Selector>,
     /// The canonical components of each type with a definition, of either file, by the type's
-    /// name, in the order of their names, which is the order its values hold them in: those its
-    /// implementation names, or those of its only possible representation.
-    canonical: HashMap<&'c str, Vec<&'c str>>,
-    /// The type of each component of each type with a definition, by the names of both.
+    /// name, in the order of their names, which is the order the values whose most specific type
+    /// it is hold them in.
+    canonical: HashMap<&'c str, Vec<String>>,
+    /// The type of each component of each type with a definition, its own and its supertypes',
+    /// by the names of both.
     component_types: HashMap<(&'c str, &'c str), &'c TypeExpression>,
     /// The implementations of the program's types, by the types' names.
     implementations: HashMap<&'c str, &'c Implementation>,
+    /// The types each type is declared an immediate subtype of, by their names.
+    supertypes: HashMap<&'c str, Vec<&'c str>>,
+    /// The constraint of its own of each type with one, by the type's name.
+    specializations: HashMap<&'c str, &'c Expression>,
+    /// The immediate subtypes of each type that have constraints of their own, which say which
+    /// of its values are theirs, by the names of both, in the order of the subtypes' names.
+    specialized: HashMap<&'c str, Vec<&'c str>>,
     /// How many temporaries the current routine has so far.
     temporaries: Cell<usize>,
     /// The temporaries the current statement needs declared before it.
@@ -726,7 +751,13 @@ impl<'c> Generator<'c> {
         let procedures = rust_names(operators(&checked.program));
         let selectors = selectors
             .iter()
-            .map(|selector| (selector.operator.span.start, selector))
+            .map(|selector| {
+                let key = (
+                    selector.operator.span.start,
+                    selector.operator.name.text.as_str(),
+                );
+                (key, selector)
+            })
             .collect();
         let items = || {
             [&checked.prelude, &checked.program]
@@ -741,40 +772,53 @@ impl<'c> Generator<'c> {
                 _ => None,
             })
             .collect();
-        let defined = || {
+        let files = [&checked.prelude, &checked.program];
+        let types = || {
             items().filter_map(|item| match item {
-                Item::Type(ty) => Some((ty.name.text.as_str(), ty.definition.as_ref()?)),
+                Item::Type(ty) => Some(ty),
                 _ => None,
             })
         };
-        let canonical = defined()
-            .map(|(name, definition)| {
-                let mut names: Vec<&str> = match implementations.get(name) {
-                    Some(implementation) => implementation
-                        .canonical
-                        .iter()
-                        .map(|component| component.text.as_str())
-                        .collect(),
-                    None => definition
-                        .representations
-                        .iter()
-                        .flat_map(|representation| &representation.components)
-                        .map(|component| component.name.text.as_str())
-                        .collect(),
-                };
-                names.sort();
-                (name, names)
+        let canonical = types()
+            .filter(|ty| !representations(&files, &ty.name.text).is_empty())
+            .map(|ty| (ty.name.text.as_str(), checked.canonical(&ty.name.text)))
+            .collect();
+        let mut component_types = HashMap::new();
+        for ty in types() {
+            for (_, representation) in representations(&files, &ty.name.text) {
+                for component in &representation.components {
+                    component_types
+                        .entry((ty.name.text.as_str(), component.name.text.as_str()))
+                        .or_insert(&component.ty);
+                }
+            }
+        }
+        let supertypes = types()
+            .map(|ty| {
+                let names = ty.supertypes.iter().map(|s| s.text.as_str()).collect();
+                (ty.name.text.as_str(), names)
             })
             .collect();
-        let component_types = defined()
-            .flat_map(|(name, definition)| {
-                definition
-                    .representations
-                    .iter()
-                    .flat_map(|representation| &representation.components)
-                    .map(move |component| ((name, component.name.text.as_str()), &component.ty))
+        let specializations: HashMap<&str, &Expression> = types()
+            .filter_map(|ty| {
+                Some((
+                    ty.name.text.as_str(),
+                    ty.definition.as_ref()?.constraint.as_ref()?,
+                ))
             })
             .collect();
+        let mut specialized: HashMap<&str, Vec<&str>> = HashMap::new();
+        for ty in types().filter(|ty| specializations.contains_key(ty.name.text.as_str())) {
+            for supertype in &ty.supertypes {
+                specialized
+                    .entry(supertype.text.as_str())
+                    .or_default()
+                    .push(ty.name.text.as_str());
+            }
+        }
+        for subtypes in specialized.values_mut() {
+            subtypes.sort();
+        }
 
         // The checker has worked out every global variable's type, declared or not, so one it
         // doesn't know of can't be.
@@ -826,6 +870,9 @@ impl<'c> Generator<'c> {
             canonical,
             component_types,
             implementations,
+            supertypes,
+            specializations,
+            specialized,
             temporaries: Cell::new(0),
             pending: RefCell::new(Vec::new()),
             labels: Cell::new(0),
@@ -880,7 +927,7 @@ impl<'c> Generator<'c> {
         );
         let values = self.values.borrow().clone();
         for (number, declaration) in values.iter().enumerate() {
-            let (function, written) = self.callee(declaration)?;
+            let (function, written) = self.callee(declaration, None)?;
             let mut passed = Vec::new();
             for parameter in &function.parameters {
                 let ty = self.checked().type_text(&parameter.ty);
@@ -917,7 +964,7 @@ impl<'c> Generator<'c> {
         declaration: Declaration,
         arguments: &[(usize, String, &Expression)],
     ) -> Result<String, InternalError> {
-        let (function, _) = self.callee(&declaration)?;
+        let (function, _) = self.callee(&declaration, None)?;
         let mut bound = Vec::new();
         for (_, parameter, value) in arguments {
             let Some(declared) = function
@@ -1319,7 +1366,7 @@ impl<'c> Generator<'c> {
         let Some(declaration) = self.checked().resolution(call.name.span.start) else {
             return internal(format!("`{}` didn't resolve", call.name.text));
         };
-        let (callee, path) = match self.callee(&declaration)? {
+        let (callee, path) = match self.callee(&declaration, Some(&call.name.text))? {
             (callee, Written::Builtin(Builtin::Function(path))) => (callee, path.to_owned()),
             (callee, Written::Program(name)) => (callee, format!("self::{name}")),
             (callee, Written::Prelude(name)) => (callee, format!("crate::prelude::{name}")),
@@ -1508,8 +1555,10 @@ impl<'c> Generator<'c> {
     /// `selector`, as Rust items of the `program` module: a function for its constraint, if it
     /// has one, which says whether it holds, as a function's body does, and the selector's own
     /// function. That halts the program if the constraint doesn't hold of the components it is
-    /// given, and otherwise works out the canonical components from them, if they aren't the
-    /// canonical ones, and gives back the value those select.
+    /// given, or if a constraint of its own of its type, or of one of its supertypes, doesn't,
+    /// which say that the value is one of the type's, and otherwise works out the type's
+    /// canonical components from them, and gives back the value those select, of the type or of
+    /// the most specific of its subtypes whose constraints of their own it meets.
     fn selector(&self, selector: &Selector, out: &mut String) -> Result<(), InternalError> {
         let name = &selector.name;
         let operator = &selector.operator;
@@ -1570,10 +1619,38 @@ impl<'c> Generator<'c> {
                 given.join(", ")
             ));
         }
+        for specialized in self.lineage(ty) {
+            if !self.specializations.contains_key(specialized.as_str()) {
+                continue;
+            }
+            let holds = self.specialization_call(ty, &specialized, &mut known, "        ", out)?;
+            out.push_str(&format!(
+                "        if !{holds} {{\n            \
+                 ::detour_runtime::unmet(\"{ty}\", ::std::vec![{}]);\n        }}\n",
+                given.join(", ")
+            ));
+        }
+        let selected = self.selected(ty, &mut known, "        ", out)?;
+        out.push_str(&format!("        {selected}\n    }}\n"));
+
+        Ok(())
+    }
+
+    /// Rust `let`s that work out the canonical components of the type called `ty`, from those
+    /// `known` holds, and the Rust expression for the value they select, of `ty` or of the most
+    /// specific of its subtypes whose constraints of their own it meets.
+    fn selected(
+        &self,
+        ty: &str,
+        known: &mut Known,
+        indent: &str,
+        out: &mut String,
+    ) -> Result<String, InternalError> {
         let Some(canonical) = self.canonical.get(ty) else {
             return internal(format!("`{ty}` has no canonical components"));
         };
-        self.worked_out(ty, &mut known, canonical, "        ", out)?;
+        let wanted: Vec<&str> = canonical.iter().map(String::as_str).collect();
+        self.worked_out(ty, known, &wanted, indent, out)?;
         let selected = canonical
             .iter()
             .map(|component| {
@@ -1581,17 +1658,257 @@ impl<'c> Generator<'c> {
                 Ok(component_value(component, &text))
             })
             .collect::<Result<Vec<String>, InternalError>>()?;
-        out.push_str(&format!(
-            "        ::detour_runtime::select(\"{ty}\", ::std::vec![{}])\n    }}\n",
+        let value = format!(
+            "::detour_runtime::select(\"{ty}\", ::std::vec![{}])",
             selected.join(", ")
-        ));
+        );
+        Ok(if self.specialized.contains_key(ty) {
+            format!("self::__most_specific_{ty}({value})")
+        } else {
+            value
+        })
+    }
 
+    /// Rust `let`s that work out what the constraint of its own of the type called
+    /// `specialized` is a condition on, the components of its supertypes' possible
+    /// representations, from those `known` holds, components of the type called `ty`, which is
+    /// `specialized`, one of its subtypes, or one of its supertypes, and the Rust expression that
+    /// says whether it holds.
+    fn specialization_call(
+        &self,
+        ty: &str,
+        specialized: &str,
+        known: &mut Known,
+        indent: &str,
+        out: &mut String,
+    ) -> Result<String, InternalError> {
+        let files = [&self.program.prelude, &self.program.program];
+        let parameters = inherited_components(&files, specialized);
+        let wanted: Vec<&str> = parameters.iter().map(|p| p.name.text.as_str()).collect();
+        self.worked_out(ty, known, &wanted, indent, out)?;
+        let arguments: Vec<String> = parameters
+            .iter()
+            .map(|parameter| {
+                let name = parameter.name.text.as_str();
+                let text = self.checked().type_text(&parameter.ty);
+                let by_reference = known.get(name).copied().unwrap_or(false);
+                match (is_copy(&text), by_reference) {
+                    (true, _) | (false, true) => identifier(name),
+                    (false, false) => format!("&{}", identifier(name)),
+                }
+            })
+            .collect();
+        Ok(format!(
+            "self::__specialization_{specialized}({})",
+            arguments.join(", ")
+        ))
+    }
+
+    /// The constraint of its own of the type called `ty`, `constraint`, as a Rust item of the
+    /// `program` module: a function of the components of its supertypes' possible
+    /// representations that says whether it holds, as a function's body does.
+    fn specialization(
+        &self,
+        ty: &str,
+        constraint: &Expression,
+        out: &mut String,
+    ) -> Result<(), InternalError> {
+        let files = [&self.program.prelude, &self.program.program];
+        let parameters: Vec<Parameter> = inherited_components(&files, ty)
+            .into_iter()
+            .map(|component| Parameter {
+                mode: Mode::Const,
+                name: component.name.clone(),
+                ty: component.ty.clone(),
+                span: component.span.clone(),
+            })
+            .collect();
+        let boolean = TypeExpression::Named(Name {
+            text: "Boolean".to_owned(),
+            span: constraint.span(),
+        });
+        let body = Block {
+            statements: Vec::new(),
+            value: Some(constraint.clone()),
+            span: constraint.span(),
+        };
+        out.push('\n');
+        self.routine(
+            &format!("__specialization_{ty}"),
+            &parameters,
+            Some(&boolean),
+            &body,
+            out,
+        )
+    }
+
+    /// The function that gives back the value it is given, of the type called `ty`, as a value of
+    /// the most specific of `ty`'s subtypes whose constraints of their own it meets, held as that
+    /// subtype's values are, as a Rust item of the `program` module. It halts the program if the
+    /// value meets the constraints of more than one immediate subtype, since no type is a subtype
+    /// of both, and so the value would have no most specific type.
+    fn most_specific(&self, ty: &str, out: &mut String) -> Result<(), InternalError> {
+        let (Some(subtypes), Some(canonical)) = (self.specialized.get(ty), self.canonical.get(ty))
+        else {
+            return internal(format!("`{ty}` has no subtypes by constraint"));
+        };
+        out.push_str(&format!(
+            "\n    /// A value of `{ty}`, as a value of the most specific of its subtypes that it is.\n\
+             \x20   pub(super) fn __most_specific_{ty}(value: ::detour_runtime::DefinedValue) \
+             -> ::detour_runtime::DefinedValue {{\n"
+        ));
+        let mut known = self.held(ty, canonical, "        ", out)?;
+        let mut holding = Vec::new();
+        for (i, subtype) in subtypes.iter().enumerate() {
+            let holds = self.specialization_call(ty, subtype, &mut known, "        ", out)?;
+            out.push_str(&format!("        let __is_{i} = {holds};\n"));
+            holding.push(format!("__is_{i}"));
+        }
+        if subtypes.len() > 1 {
+            let names: Vec<String> = subtypes.iter().map(|name| format!("\"{name}\"")).collect();
+            out.push_str(&format!(
+                "        if [{}].iter().filter(|is| **is).count() > 1 {{\n            \
+                 ::detour_runtime::overlapping(&value, &[{}]);\n        }}\n",
+                holding.join(", "),
+                names.join(", ")
+            ));
+        }
+        for (i, subtype) in subtypes.iter().enumerate() {
+            out.push_str(&format!("        if __is_{i} {{\n"));
+            let mut inner = known.clone();
+            let selected = self.selected(subtype, &mut inner, "            ", out)?;
+            out.push_str(&format!("            return {selected};\n        }}\n"));
+        }
+        out.push_str("        value\n    }\n");
         Ok(())
     }
 
+    /// Rust `let`s that read `canonical`, the canonical components of the type called `ty`, from
+    /// `value`, which holds them in that order, and what they make known.
+    fn held(
+        &self,
+        ty: &str,
+        canonical: &[String],
+        indent: &str,
+        out: &mut String,
+    ) -> Result<Known, InternalError> {
+        let mut known = Known::new();
+        for (position, held) in canonical.iter().enumerate() {
+            let rust = rust_type(&self.component_type(ty, held)?)?;
+            out.push_str(&format!(
+                "{indent}let {}: {rust} = <{rust} as ::detour_runtime::FromValue>::from_value(\
+                 &value.values()[{position}]);\n",
+                identifier(held),
+            ));
+            known.insert(held.clone(), false);
+        }
+        Ok(known)
+    }
+
+    /// The functions that read the components of the type called `ty` that `.` doesn't read
+    /// from where its values hold them, as Rust items of the `program` module: one for each
+    /// component that isn't canonical, or, where `ty` has subtypes by constraint, whose values
+    /// hold their own canonical components, for every component. Each works out its component
+    /// from the canonical components of the value's most specific type.
+    fn readers(&self, ty: &str, out: &mut String) -> Result<(), InternalError> {
+        let mut components: Vec<&str> = self
+            .component_types
+            .keys()
+            .filter(|(of, component)| *of == ty && self.read_through(ty, component))
+            .map(|(_, component)| *component)
+            .collect();
+        components.sort();
+        let descendants = self.descendants(ty);
+        for component in components {
+            let text = self.component_type(ty, component)?;
+            out.push_str(&format!(
+                "\n    /// `{component}` of a `{ty}`, worked out from its canonical components.\n\
+                 \x20   pub(super) fn __component_{ty}_{component}(value: &::detour_runtime::DefinedValue) \
+                 -> {} {{\n",
+                rust_type(&text)?
+            ));
+            if let [only] = descendants.as_slice() {
+                self.reader_body(only, component, "        ", out)?;
+                out.push_str("    }\n");
+                continue;
+            }
+            out.push_str("        match value.ty() {\n");
+            for most_specific in &descendants {
+                out.push_str(&format!("            \"{most_specific}\" => {{\n"));
+                self.reader_body(most_specific, component, "                ", out)?;
+                out.push_str("            }\n");
+            }
+            out.push_str(&format!(
+                "            _ => ::std::unreachable!(\"a value of `{ty}` of another type\"),\n        \
+                 }}\n    }}\n"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The Rust that reads `component` of `value`, whose most specific type is the one called
+    /// `ty`, from its canonical components, and ends with its value.
+    fn reader_body(
+        &self,
+        ty: &str,
+        component: &str,
+        indent: &str,
+        out: &mut String,
+    ) -> Result<(), InternalError> {
+        let Some(canonical) = self.canonical.get(ty) else {
+            return internal(format!("`{ty}` has no canonical components"));
+        };
+        let mut known = self.held(ty, canonical, indent, out)?;
+        self.worked_out(ty, &mut known, &[component], indent, out)?;
+        out.push_str(&format!("{indent}{}\n", identifier(component)));
+        Ok(())
+    }
+
+    /// Whether `.` reads `component` of a value of the type called `ty` with a function of its
+    /// own, rather than from where values of `ty` hold it.
+    fn read_through(&self, ty: &str, component: &str) -> bool {
+        self.specialized.contains_key(ty)
+            || !self
+                .canonical
+                .get(ty)
+                .is_some_and(|canonical| canonical.iter().any(|held| held == component))
+    }
+
+    /// The type called `ty` and its proper supertypes, nearer ones first, each once.
+    fn lineage(&self, ty: &str) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        let mut waiting: VecDeque<&str> = VecDeque::from([ty]);
+        while let Some(name) = waiting.pop_front() {
+            if found.iter().any(|seen| seen == name) {
+                continue;
+            }
+            found.push(name.to_owned());
+            if let Some(supertypes) = self.supertypes.get(name) {
+                waiting.extend(supertypes.iter().copied());
+            }
+        }
+        found
+    }
+
+    /// The type called `ty` and its subtypes by constraint, theirs, and so on, each once.
+    fn descendants(&self, ty: &str) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        let mut waiting: VecDeque<&str> = VecDeque::from([ty]);
+        while let Some(name) = waiting.pop_front() {
+            if found.iter().any(|seen| seen == name) {
+                continue;
+            }
+            found.push(name.to_owned());
+            if let Some(subtypes) = self.specialized.get(name) {
+                waiting.extend(subtypes.iter().copied());
+            }
+        }
+        found
+    }
+
     /// `implementation`, as Rust items of the `program` module: a function for each of its
-    /// definitions, of the components it uses, and one for each component that isn't canonical,
-    /// which works it out from a value's canonical components.
+    /// definitions, of the components it uses, and one for each component it can be worked out
+    /// backwards for.
     fn implementation(
         &self,
         implementation: &Implementation,
@@ -1638,39 +1955,6 @@ impl<'c> Generator<'c> {
             for solved in self.program.solvable(ty, component) {
                 self.solver(ty, definition, &solved, out)?;
             }
-        }
-
-        let Some(canonical) = self.canonical.get(ty) else {
-            return internal(format!("`{ty}` has no canonical components"));
-        };
-        let mut others: Vec<&str> = self
-            .component_types
-            .keys()
-            .filter(|(of, component)| *of == ty && !canonical.contains(component))
-            .map(|(_, component)| *component)
-            .collect();
-        others.sort();
-        for component in others {
-            let text = self.component_type(ty, component)?;
-            out.push_str(&format!(
-                "\n    /// `{component}` of a `{ty}`, worked out from its canonical components.\n\
-                 \x20   pub(super) fn __component_{ty}_{component}(value: &::detour_runtime::DefinedValue) \
-                 -> {} {{\n",
-                rust_type(&text)?
-            ));
-            let mut known = Known::new();
-            for (position, held) in canonical.iter().enumerate() {
-                let held_text = self.component_type(ty, held)?;
-                out.push_str(&format!(
-                    "        let {}: {} = <{} as ::detour_runtime::FromValue>::from_value(&value.values()[{position}]);\n",
-                    identifier(held),
-                    rust_type(&held_text)?,
-                    rust_type(&held_text)?
-                ));
-                known.insert((*held).to_owned(), false);
-            }
-            self.worked_out(ty, &mut known, &[component], "        ", out)?;
-            out.push_str(&format!("        {}\n    }}\n", identifier(component)));
         }
 
         Ok(())
@@ -1728,7 +2012,7 @@ impl<'c> Generator<'c> {
             let Some(declaration) = self.checked().function(&operation.span()) else {
                 return internal("an operation on the way that calls no function");
             };
-            let (function, _) = self.callee(&declaration)?;
+            let (function, _) = self.callee(&declaration, None)?;
             let Some(operator) = detour_algebra::Operator::ALL
                 .iter()
                 .copied()
@@ -1814,9 +2098,9 @@ impl<'c> Generator<'c> {
     }
 
     /// Rust `let`s that work out `wanted`, components of the type called `ty`, from those
-    /// `known` holds, by calling the functions of its implementation's definitions, each once
-    /// the components it uses are known, until every one wanted is. The checker makes sure they
-    /// can be.
+    /// `known` holds, by calling the functions of the definitions of its implementation and of
+    /// its supertypes', each once the components it uses are known, until every one wanted is.
+    /// The checker makes sure they can be.
     fn worked_out(
         &self,
         ty: &str,
@@ -1825,14 +2109,14 @@ impl<'c> Generator<'c> {
         indent: &str,
         out: &mut String,
     ) -> Result<(), InternalError> {
-        let definitions: Vec<&str> = match self.implementations.get(ty) {
-            Some(implementation) => implementation
-                .definitions
-                .iter()
-                .map(|definition| definition.name.text.as_str())
-                .collect(),
-            None => Vec::new(),
-        };
+        let mut definitions: Vec<(String, &str)> = Vec::new();
+        for implementing in self.lineage(ty) {
+            if let Some(implementation) = self.implementations.get(implementing.as_str()) {
+                for definition in &implementation.definitions {
+                    definitions.push((implementing.clone(), definition.name.text.as_str()));
+                }
+            }
+        }
         while wanted
             .iter()
             .any(|component| !known.contains_key(*component))
@@ -1842,24 +2126,24 @@ impl<'c> Generator<'c> {
             // works that one out backwards. A step that works out a component wanted is taken
             // first, so that nothing is worked out that isn't needed where that can be helped.
             let mut steps: Vec<(String, String, Vec<String>)> = Vec::new();
-            for component in &definitions {
-                let uses = self.program.definition_uses(ty, component);
+            for (implementing, component) in &definitions {
+                let uses = self.program.definition_uses(implementing, component);
                 if !known.contains_key(*component)
                     && uses.iter().all(|used| known.contains_key(used))
                 {
                     steps.push((
                         (*component).to_owned(),
-                        format!("__define_{ty}_{component}"),
+                        format!("__define_{implementing}_{component}"),
                         uses,
                     ));
                 }
             }
-            for defined in &definitions {
+            for (implementing, defined) in &definitions {
                 if !known.contains_key(*defined) {
                     continue;
                 }
-                let uses = self.program.definition_uses(ty, defined);
-                for solved in self.program.solvable(ty, defined) {
+                let uses = self.program.definition_uses(implementing, defined);
+                for solved in self.program.solvable(implementing, defined) {
                     if !known.contains_key(&solved)
                         && uses
                             .iter()
@@ -1867,7 +2151,7 @@ impl<'c> Generator<'c> {
                     {
                         let mut given = vec![(*defined).to_owned()];
                         given.extend(uses.iter().filter(|used| **used != solved).cloned());
-                        let function = format!("__solve_{ty}_{solved}_by_{defined}");
+                        let function = format!("__solve_{implementing}_{solved}_by_{defined}");
                         steps.push((solved, function, given));
                     }
                 }
@@ -2766,7 +3050,7 @@ impl<'c> Generator<'c> {
         let Some(declaration) = self.checked().function(&name.span) else {
             return internal(format!("`{}` is no function", name.text));
         };
-        let (function, written) = self.callee(&declaration)?;
+        let (function, written) = self.callee(&declaration, Some(&name.text))?;
         let Some(result) = &function.result else {
             return internal(format!("`{}` has no result", name.text));
         };
@@ -3049,11 +3333,17 @@ impl<'c> Generator<'c> {
                 };
                 arguments.push((written, parameter, &argument.value));
             }
-            if self.callee(&declaration)?.0.kind == OperatorKind::Procedure {
+            if self.callee(&declaration, Some(&call.name.text))?.0.kind == OperatorKind::Procedure {
                 return self.bound(scope, declaration, &arguments);
             }
             let result = self.checked().expression_type(&operation.span());
-            return self.invoke(scope, &declaration, &arguments, result.as_deref());
+            return self.invoke(
+                scope,
+                &declaration,
+                Some(&call.name.text),
+                &arguments,
+                result.as_deref(),
+            );
         }
 
         let operands: Vec<(&str, &Expression)> = match operation {
@@ -3195,7 +3485,7 @@ impl<'c> Generator<'c> {
             .enumerate()
             .map(|(written, (role, operand))| (written, role.to_owned(), operand))
             .collect();
-        self.invoke(scope, &declaration, &arguments, None)
+        self.invoke(scope, &declaration, None, &arguments, None)
     }
 
     /// `left operator right` for a comparison of relations with the same attributes, or of
@@ -3259,7 +3549,7 @@ impl<'c> Generator<'c> {
         ) else {
             return internal("a list of operands that calls no function");
         };
-        let (function, written) = self.callee(&declaration)?;
+        let (function, written) = self.callee(&declaration, None)?;
 
         let mut lets = Vec::new();
         for (i, operand) in operands.iter().enumerate() {
@@ -3302,8 +3592,15 @@ impl<'c> Generator<'c> {
         Ok(format!("{{ {} {folded} }}", lets.join(" ")))
     }
 
-    /// The operator declared at `declaration`, and how a call of it is written.
-    fn callee(&self, declaration: &Declaration) -> Result<(&'c Operator, Written), InternalError> {
+    /// The operator declared at `declaration`, and how a call of it is written. A selector is
+    /// found by the name of the type it selects, which the call is written with, `called`, since
+    /// a subtype's selectors by its supertypes' possible representations are declared where
+    /// those are.
+    fn callee(
+        &self,
+        declaration: &Declaration,
+        called: Option<&str>,
+    ) -> Result<(&'c Operator, Written), InternalError> {
         match declaration.source {
             Source::Prelude => {
                 if let Some((callee, name)) = self.routines.get(&declaration.position) {
@@ -3319,7 +3616,9 @@ impl<'c> Generator<'c> {
                 if let Some((callee, name)) = self.procedures.get(&declaration.position) {
                     return Ok((*callee, Written::Program(name.clone())));
                 }
-                match self.selectors.get(&declaration.position) {
+                let selector =
+                    called.and_then(|called| self.selectors.get(&(declaration.position, called)));
+                match selector {
                     Some(selector) => {
                         Ok((&selector.operator, Written::Program(selector.name.clone())))
                     }
@@ -3329,20 +3628,22 @@ impl<'c> Generator<'c> {
         }
     }
 
-    /// A call of the function declared at `declaration`, as a Rust expression whose value is its
-    /// result, of the type `result`, where the checker knows it. Each argument is given with its
-    /// position as written, the parameter it goes to, and its value. The arguments are passed in
-    /// the order the function's heading declares its parameters, the way `const` arguments are,
-    /// but evaluated in the order they are written: where that order is different, they are
+    /// A call of the function declared at `declaration`, written with the name `called`, if it
+    /// is written with one, as a Rust expression whose value is its result, of the type
+    /// `result`, where the checker knows it. Each argument is given with its position as
+    /// written, the parameter it goes to, and its value. The arguments are passed in the order
+    /// the function's heading declares its parameters, the way `const` arguments are, but
+    /// evaluated in the order they are written: where that order is different, they are
     /// evaluated first, in a block, into locals of their own, as a call statement's are.
     fn invoke(
         &self,
         scope: &Scope,
         declaration: &Declaration,
+        called: Option<&str>,
         arguments: &[(usize, String, &Expression)],
         result: Option<&str>,
     ) -> Result<String, InternalError> {
-        let (function, written) = self.callee(declaration)?;
+        let (function, written) = self.callee(declaration, called)?;
 
         let mut evaluated: Vec<(usize, String)> = Vec::new();
         for parameter in &function.parameters {
@@ -3543,14 +3844,14 @@ impl<'c> Generator<'c> {
                 names.sort();
                 names
             }
-            (_, Some(canonical)) if !canonical.contains(&attribute.text.as_str()) => {
+            (_, Some(_)) if self.read_through(&tuple_type, &attribute.text) => {
                 return Ok(format!(
                     "self::__component_{tuple_type}_{}({})",
                     attribute.text,
                     self.argument(scope, operand, &tuple_type)?
                 ));
             }
-            (_, Some(canonical)) => canonical.clone(),
+            (_, Some(canonical)) => canonical.iter().map(String::as_str).collect(),
             _ => return internal(format!("an extraction from `{tuple_type}`")),
         };
         let Some(position) = names.iter().position(|name| *name == attribute.text) else {
@@ -4034,22 +4335,24 @@ struct Selector {
     constraint: Option<Expression>,
 }
 
-/// The selectors of the types `file` declares with definitions. A type with one possible
-/// representation has one, named after it; one with several, one for each, numbered.
-fn selectors(file: &File) -> Vec<Selector> {
-    file.items
+/// The selectors of the types the program, the second of `files`, declares with definitions:
+/// one for each of a type's possible representations, its own and its supertypes'. A type with
+/// one has one, named after it; one with several, one for each, numbered.
+fn selectors(files: &[&File; 2]) -> Vec<Selector> {
+    files[1]
+        .items
         .iter()
         .filter_map(|item| match item {
-            Item::Type(ty) => Some((&ty.name, ty.definition.as_ref()?)),
+            Item::Type(ty) if ty.definition.is_some() => Some(&ty.name),
             _ => None,
         })
-        .flat_map(|(name, definition)| {
-            let several = definition.representations.len() > 1;
-            definition
-                .representations
-                .iter()
+        .flat_map(|name| {
+            let representations = representations(files, &name.text);
+            let several = representations.len() > 1;
+            representations
+                .into_iter()
                 .enumerate()
-                .map(move |(i, representation)| Selector {
+                .map(move |(i, (_, representation))| Selector {
                     operator: Operator {
                         kind: OperatorKind::Function,
                         name: name.clone(),

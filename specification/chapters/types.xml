@@ -122,8 +122,8 @@
     own, whose definition gives it one or more <term>possible representations</term>, in no
     order: each a heading of <term>components</term>, each with its name and its type, so that
     a value of the type is selected by a value of each component. They are how a program sees
-    the type's values, not how they are held. No two of a type's components have the same
-    name, whichever representations they are of. A representation can have a
+    the type's values, not how they are held. Components of the same name, in two of a type's
+    representations, are one component, of one type. A representation can have a
     <term>constraint</term>, written after it: a condition on its components, a Boolean, as a
     function's body is, with its components in scope as its parameters are, and several
     conditions joined with <code>and</code>. It can't read a global variable, since no
@@ -134,17 +134,20 @@
     result is the value they select, as in <code>Length{value: 3e0}</code>, or
     <code>Length{3e0}</code>, since a call's only argument goes to a heading's only parameter
     (see <ref to="calls"/>). A type's selectors are told apart by their parameters' names, as
-    overloads are. A selector checks its own representation's constraint, and no other, and
-    where it doesn't hold, the components select no value of the type, which is a runtime error
+    overloads are. A selector checks its own representation's constraint, and no other, but for
+    the constraints of their own of its type and its supertypes (see
+    <ref to="type-declarations"/>), and where one doesn't hold, the components select no value
+    of the type, which is a runtime error
     (see <ref to="errors"/>): the representations agree because the type's definer makes them,
     which is also why a type with several needs an implementation, which says how they
     correspond (see <ref to="type-implementations"/>). <code>.</code> reads a value's component,
     of any of its representations, as it reads a tuple's attribute: <code>l.value</code> (see
     <ref to="tuple-attributes"/>).</p>
 
-    <p>Two values of a type with a definition are equal when their canonical components are (see
-    <ref to="type-implementations"/>), and a value is never equal to a value of another type,
-    whatever their components. <code>=</code> and
+    <p>Two values of a type with a definition are equal when they have the same most specific
+    type, and their canonical components, that type's, are equal (see
+    <ref to="type-implementations"/>), and values of two types, neither a subtype of the other,
+    are never equal, whatever their components. <code>=</code> and
     <code>&lt;></code> are the only operators such a type has, unless the program declares more
     overloads of the functions the operators call, for the type (see
     <ref to="operator-functions"/>), but for <code>equal</code> and <code>not_equal</code>,

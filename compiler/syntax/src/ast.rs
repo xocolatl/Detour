@@ -56,35 +56,39 @@ pub enum Item {
 }
 
 /// `type Name;`, `type Name is Supertype;`, `type Name is {Supertype, ...};`, or
-/// `type Name {...};`: a type, with its definition, or with none, which makes it built in, and
-/// the types it is an immediate subtype of, if any.
+/// `type Name {...};`, or `type Name is Supertype {...};`: a type, with its definition, or with
+/// none, which in the prelude makes it built in, and in a program a dummy type, and the types it
+/// is an immediate subtype of, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeDeclaration {
     pub name: Name,
     pub supertypes: Vec<Name>,
-    /// The type's definition, which only a type without supertypes has, for now.
     pub definition: Option<TypeDefinition>,
     pub span: Span,
 }
 
-/// `{ {name: Type, ...} constraint condition, ... }`: the definition of a type, by its possible
-/// representations, which have no order.
+/// `{ {name: Type, ...} constraint condition, ..., constraint condition }`: the definition of a
+/// type, by its possible representations, which have no order, and a subtype's constraint of
+/// its own, if it has one, which says which of its supertypes' values are its, by the components
+/// of their possible representations, which are its too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeDefinition {
     pub representations: Vec<Representation>,
+    pub constraint: Option<Expression>,
     pub span: Span,
 }
 
 /// `implementation for type T { name = value, ... } canonical {name, ...};`: how the possible
 /// representations of the type `T` correspond, which its declaration doesn't say. It defines
 /// components from others, in no order, and names the canonical components, those of one
-/// possible representation, whose values decide whether two values of the type are equal, and
-/// which every other component is worked out from.
+/// possible representation, which the values whose most specific type is `T` hold, and every
+/// other component is worked out from. A subtype's implementation can leave them out, and its
+/// values are held as its supertype's are then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Implementation {
     pub ty: Name,
     pub definitions: Vec<ComponentDefinition>,
-    pub canonical: Vec<Name>,
+    pub canonical: Option<Vec<Name>>,
     pub span: Span,
 }
 

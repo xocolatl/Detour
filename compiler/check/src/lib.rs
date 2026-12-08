@@ -24,9 +24,11 @@ mod facts;
 mod rules;
 
 use detour_algebra::{Attribute, Relation, Type, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
-use detour_syntax::ast::{File, Item, Span, TypeExpression};
+use detour_syntax::ast::{
+    AttributeType, File, Item, Representation, Span, TypeDeclaration, TypeExpression,
+};
 use detour_syntax::parser::{Diagnostic, parse};
 
 use crate::facts::{Aliases, Facts};
@@ -41,6 +43,56 @@ pub const PRELUDE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../prelude/prelude.detour"
 ));
+
+/// The possible representations of the type called `ty`, among the types `files` declare, each
+/// with the declaration of the type whose definition gives it: the type's own, in the order its
+/// definition gives them, and then its supertypes', which are its too, nearer supertypes first,
+/// each type's once, even in a cycle of supertypes, which the checker reports.
+pub fn representations<'f>(
+    files: &[&'f File],
+    ty: &str,
+) -> Vec<(&'f TypeDeclaration, &'f Representation)> {
+    let mut declarations: HashMap<&str, &TypeDeclaration> = HashMap::new();
+    for item in files.iter().flat_map(|file| &file.items) {
+        if let Item::Type(declaration) = item {
+            declarations
+                .entry(declaration.name.text.as_str())
+                .or_insert(declaration);
+        }
+    }
+
+    let mut found = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut waiting: VecDeque<&str> = VecDeque::from([ty]);
+    while let Some(name) = waiting.pop_front() {
+        if !seen.insert(name) {
+            continue;
+        }
+        let Some(&declaration) = declarations.get(name) else {
+            continue;
+        };
+        if let Some(definition) = &declaration.definition {
+            for representation in &definition.representations {
+                found.push((declaration, representation));
+            }
+        }
+        waiting.extend(declaration.supertypes.iter().map(|s| s.text.as_str()));
+    }
+    found
+}
+
+/// The components of the possible representations that the type called `ty` has from its
+/// supertypes, each name once, where [`representations`] first gives it. A subtype's constraint
+/// of its own says by these which of its supertypes' values are its.
+pub fn inherited_components<'f>(files: &[&'f File], ty: &str) -> Vec<&'f AttributeType> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    representations(files, ty)
+        .into_iter()
+        .filter(|(declaration, _)| declaration.name.text != ty)
+        .flat_map(|(_, representation)| &representation.components)
+        .filter(|component| seen.insert(component.name.text.as_str()))
+        .collect()
+}
 
 /// What checking a program produces.
 pub struct Checked {
@@ -87,6 +139,10 @@ pub struct Checked {
     /// define, and each component its definition can be worked out backwards for, given that one
     /// and the others it uses.
     pub solvable: Relation,
+    /// `{type, component}`: the canonical components of each type with a definition, which the
+    /// values whose most specific type it is hold: those its implementation names, those of its
+    /// only possible representation, or its supertype's.
+    pub canonical: Relation,
     /// The prelude's syntax tree.
     pub prelude: File,
     /// The program's syntax tree, as far as it parsed. It is empty when the prelude is checked
@@ -186,6 +242,23 @@ impl Checked {
         }
         solved.sort();
         solved
+    }
+
+    /// The canonical components of the type called `ty`, by name, in the order of their names,
+    /// which is the order its values hold them in.
+    pub fn canonical(&self, ty: &str) -> Vec<String> {
+        let mut canonical: Vec<String> = Vec::new();
+        for tuple in self.canonical.tuples() {
+            let text = |name: &str| match self.canonical.position(name).map(|at| &tuple[at]) {
+                Some(Value::Text(text)) => text.to_string(),
+                _ => String::new(),
+            };
+            if text("type") == ty {
+                canonical.push(text("component"));
+            }
+        }
+        canonical.sort();
+        canonical
     }
 
     /// The type of the local or global variable whose name is at `position` in its declaration.
@@ -360,6 +433,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
             ("component", Type::Text),
             ("solved", Type::Text),
         ]),
+        canonical: empty(&[("type", Type::Text), ("component", Type::Text)]),
     });
     diagnostics.extend(outcome.diagnostics);
 
@@ -380,6 +454,7 @@ fn checked(prelude: File, program: Option<File>, mut diagnostics: Vec<Diagnostic
         type_uses: outcome.type_uses,
         definition_uses: outcome.definition_uses,
         solvable: outcome.solvable,
+        canonical: outcome.canonical,
         prelude,
         program: program.unwrap_or_default(),
         aliases,

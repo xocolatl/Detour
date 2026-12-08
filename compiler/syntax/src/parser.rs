@@ -432,14 +432,34 @@ impl<'s> Parser<'s> {
 
     /// `{ {name: Type, ...} constraint condition, ... }`: a type's possible representations, each
     /// followed by its constraint, if it has one, the condition its components must meet, where
-    /// `constraint` is a keyword. A trailing comma is allowed.
+    /// `constraint` is a keyword. A constraint on its own, after a comma, is a subtype's, on its
+    /// supertypes' representations; there is at most one. A trailing comma is allowed.
     fn type_definition(&mut self) -> Option<TypeDefinition> {
         let start = self.expect_symbol("{")?.start;
         let mut representations: Vec<Representation> = Vec::new();
+        let mut own: Option<Expression> = None;
         loop {
+            if self.word_at(0) == Some("constraint") {
+                let span = self.keyword();
+                let condition = self.expression()?;
+                if own.is_some() {
+                    self.error(
+                        span,
+                        "a type has one constraint of its own, whose conditions are joined with \
+                         `and`"
+                            .to_owned(),
+                    );
+                    return None;
+                }
+                own = Some(condition);
+                if !self.eat_symbol(",") {
+                    break;
+                }
+                continue;
+            }
             if !self.at_symbol("{") {
-                if representations.is_empty() {
-                    self.expected("a possible representation");
+                if representations.is_empty() && own.is_none() {
+                    self.expected("a possible representation or a constraint");
                     return None;
                 }
                 break;
@@ -477,13 +497,15 @@ impl<'s> Parser<'s> {
 
         Some(TypeDefinition {
             representations,
+            constraint: own,
             span: start..end,
         })
     }
 
     /// `implementation for type T { name = value, ... } canonical {name, ...};`, where
     /// `implementation`, `for`, and `type` are keywords, as is `canonical` where it follows the
-    /// definitions. A trailing comma is allowed in either list.
+    /// definitions, which a subtype's implementation can leave out, with the names after it. A
+    /// trailing comma is allowed in either list.
     fn implementation(&mut self) -> Option<Item> {
         let start = self.keyword().start;
         for word in ["for", "type"] {
@@ -510,28 +532,29 @@ impl<'s> Parser<'s> {
         }
         self.expect_symbol("}")?;
 
-        // The canonical components, a set of names.
-        if self.word_at(0) != Some("canonical") {
-            self.expected("`canonical`");
-            return None;
-        }
-        self.keyword();
-        self.expect_symbol("{")?;
-        let mut canonical: Vec<Name> = Vec::new();
-        while !self.at_symbol("}") {
-            let name = self.name("a component name", Highlight::Parameter)?;
-            if canonical.iter().any(|other| other.text == name.text) {
-                self.error(
-                    name.span.clone(),
-                    format!("`{}` is named as canonical more than once", name.text),
-                );
+        // The canonical components, a set of names, if they are named.
+        let canonical = if self.word_at(0) == Some("canonical") {
+            self.keyword();
+            self.expect_symbol("{")?;
+            let mut canonical: Vec<Name> = Vec::new();
+            loop {
+                let name = self.name("a component name", Highlight::Parameter)?;
+                if canonical.iter().any(|other| other.text == name.text) {
+                    self.error(
+                        name.span.clone(),
+                        format!("`{}` is named as canonical more than once", name.text),
+                    );
+                }
+                canonical.push(name);
+                if !self.eat_symbol(",") || self.at_symbol("}") {
+                    break;
+                }
             }
-            canonical.push(name);
-            if !self.eat_symbol(",") {
-                break;
-            }
-        }
-        self.expect_symbol("}")?;
+            self.expect_symbol("}")?;
+            Some(canonical)
+        } else {
+            None
+        };
         let end = self.expect_symbol(";")?.end;
 
         Some(Item::Implementation(Implementation {
@@ -827,11 +850,6 @@ impl<'s> Parser<'s> {
             };
             self.expect_symbol(":")?;
             let ty = self.type_with(Others::Nested)?;
-            if matches!(others, Others::Representation) && self.at_symbol("=") {
-                let span = self.here();
-                self.unsupported(span, "components worked out from a supertype's");
-                return None;
-            }
             if attributes.iter().any(|other| other.name.text == name.text) {
                 self.error(
                     name.span.clone(),
@@ -3607,13 +3625,6 @@ mod tests {
     #[test]
     fn valid_detour_not_handled_yet_is_reported_as_such() {
         assert_eq!(
-            problems("type Square is Rectangle { {side: Approximate = width}, };"),
-            [problem(
-                "components worked out from a supertype's aren't supported yet",
-                "="
-            )]
-        );
-        assert_eq!(
             problems("procedure p{} [ call q{3.0}; ];"),
             [problem("rational numbers aren't supported yet", "3.0")]
         );
@@ -4336,15 +4347,8 @@ mod tests {
             ]
         );
 
-        // A definition starts with a possible representation, which names every component, and
-        // has one constraint after it, at most.
-        assert_eq!(
-            problems("type T { constraint true };"),
-            [problem(
-                "expected a possible representation, found `constraint`",
-                "constraint"
-            )]
-        );
+        // A possible representation names every component, and has one constraint after it, at
+        // most.
         assert_eq!(
             problems("type T { {n: Integer, ...} };"),
             [problem(
@@ -4388,6 +4392,7 @@ mod tests {
                     implementation
                         .canonical
                         .iter()
+                        .flatten()
                         .map(|name| name.text.clone())
                         .collect(),
                 )),
@@ -4406,14 +4411,14 @@ mod tests {
             ]
         );
 
-        // The canonical components are a set, and an implementation says which they are.
+        // The canonical components are a set of at least one.
         assert_eq!(
             problems("implementation for type T {} canonical {a, a};"),
             [problem("`a` is named as canonical more than once", "a")]
         );
         assert_eq!(
-            problems("implementation for type T {};"),
-            [problem("expected `canonical`, found `;`", ";")]
+            problems("implementation for type T {} canonical {};"),
+            [problem("expected a component name, found `}`", "}")]
         );
     }
 
@@ -4427,6 +4432,53 @@ mod tests {
         };
         assert_eq!(ellipse.supertypes[0].text, "PlaneFigure");
         assert!(ellipse.definition.is_some());
+
+        // A constraint of its own, after a comma, says which of its supertypes' values are its,
+        // with a possible representation of its own or without one. Its implementation can leave
+        // out the canonical components.
+        let src = "type Circle is Ellipse {\n    {radius: Integer},\n    constraint a = b,\n};\n\
+                   type Square is Rectangle { constraint width = height };\n\
+                   implementation for type Circle {\n    a = radius,\n    b = radius,\n};";
+        assert_eq!(problems(src), []);
+        let file = parse(src).file;
+        let Some(Item::Type(circle)) = file.items.first() else {
+            panic!("Circle comes first");
+        };
+        let definition = circle.definition.as_ref().unwrap();
+        assert_eq!(definition.representations.len(), 1);
+        assert!(definition.representations[0].constraint.is_none());
+        assert!(definition.constraint.is_some());
+        let Some(Item::Type(square)) = file.items.get(1) else {
+            panic!("Square comes second");
+        };
+        assert!(
+            square
+                .definition
+                .as_ref()
+                .unwrap()
+                .representations
+                .is_empty()
+        );
+        let Some(Item::Implementation(implementation)) = file.items.last() else {
+            panic!("the implementation comes last");
+        };
+        assert_eq!(implementation.canonical, None);
+
+        // A type has one constraint of its own, and a definition has something in it.
+        assert_eq!(
+            problems("type S is T { constraint n > 0, constraint n < 9 };"),
+            [problem(
+                "a type has one constraint of its own, whose conditions are joined with `and`",
+                "constraint"
+            )]
+        );
+        assert_eq!(
+            problems("type S is T {};"),
+            [problem(
+                "expected a possible representation or a constraint, found `}`",
+                "}"
+            )]
+        );
     }
 
     #[test]

@@ -256,6 +256,22 @@ pub fn unmet(ty: &str, components: Vec<(&str, Value)>) -> ! {
     fail(&format!("{given} doesn't meet a constraint of `{ty}`"))
 }
 
+/// Halts the program because `value` is of each of `subtypes`, immediate subtypes of its type by
+/// their constraints of their own, and no type is a subtype of them all, so it has no most
+/// specific type.
+pub fn overlapping(value: &DefinedValue, subtypes: &[&str]) -> ! {
+    let names: Vec<String> = subtypes.iter().map(|name| format!("`{name}`")).collect();
+    let (listed, all) = match names.as_slice() {
+        [one, two] => (format!("{one} and {two}"), "both"),
+        [rest @ .., last] => (format!("{}, and {last}", rest.join(", ")), "them all"),
+        [] => (String::new(), "them all"),
+    };
+    fail(&format!(
+        "{value} is of the types {listed}, and no type is a subtype of {all}, so it has no most \
+         specific type"
+    ))
+}
+
 /// The value of the role numbered `wanted` of `operator`'s relconst, worked out from `known`, the
 /// values of the roles of `key`, one of its keys, in role order, as a type's implementation works
 /// a definition out backwards for the component `component` of the type called `ty`. Where the

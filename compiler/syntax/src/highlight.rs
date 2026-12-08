@@ -119,12 +119,10 @@ mod tests {
     #[test]
     fn unhandled_code_keeps_only_its_comments_and_literals() {
         assert_eq!(
-            classes("type Square is Rectangle { constraint side = 1, }; -- later"),
+            classes("procedure p{} [ return side = 1; ]; -- later"),
             [
-                ("type", Keyword),
-                ("Square", Type),
-                ("is", Keyword),
-                ("Rectangle", Type),
+                ("procedure", Keyword),
+                ("p", Function),
                 ("1", Number),
                 ("-- later", Comment),
             ]

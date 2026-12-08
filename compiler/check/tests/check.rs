@@ -4056,8 +4056,10 @@ fn an_implementation_says_how_the_representations_correspond() {
          implementation for type Scaled {{ double = unit * 2 }} canonical {{unit}};\n\
          type Twice {{ {{unit: Integer}}, {{double: Integer}} }};\n\
          implementation for type Twice {{ double = unit + unit }} canonical {{unit}};\n\
-         type Pair {{ {{a: Integer, b: Integer}}, {{c: Integer, a: Integer}} }};\n\
+         type Pair {{ {{a: Integer, b: Integer}}, {{c: Integer, a: Text}} }};\n\
          type Two {{ {{n: Integer}}, {{m: Integer}} }};\n\
+         type Half {{ {{x: Integer}}, {{r: Integer}} }};\n\
+         implementation for type Half {{ x = r * 2 }} canonical {{x}};\n\
          implementation for type Integer {{}} canonical {{n}};\n\
          implementation for type Two {{ n = m, m = n, m = 1, z = 2, n = \"one\" }} canonical {{n, m}};"
     );
@@ -4066,12 +4068,16 @@ fn an_implementation_says_how_the_representations_correspond() {
         [
             problem("`unit` can't be worked out from {double}", "Scaled"),
             problem("`unit` can't be worked out from {double}", "Twice"),
-            problem("`Pair` has more than one component named `a`", "Pair"),
+            problem(
+                "`Pair` has components named `a` of more than one type",
+                "Pair"
+            ),
             problem(
                 "`Pair` has several possible representations, so it needs an implementation, \
                  which says how they correspond",
                 "Pair"
             ),
+            problem("`r` can't be worked out from {x}", "Half"),
             problem(
                 "`Integer` has no definition, so it has no implementation",
                 "Integer"
@@ -4120,15 +4126,13 @@ fn a_dummy_type_has_only_its_subtypes_values() {
     );
     assert_eq!(problems(&src), []);
 
-    // One with no subtypes has no values; one with supertypes would be the values they have in
-    // common, which isn't supported yet; and a subtype of a type with values of its own would be
-    // defined by constraining it, which isn't either.
+    // One with no subtypes has no values, and one with supertypes would be the values they have
+    // in common, which isn't supported yet.
     let src = format!(
         "{PROGRAM}type Lonely;\n\
          type Common is {{Lonely, Other}};\n\
          type Nobody;\n\
          type Other {{ {{n: Integer}} }};\n\
-         type Sub is Other {{ {{m: Integer}} }};\n\
          procedure p{{}} [ const v = Nobody{{}}; ];"
     );
     assert_eq!(
@@ -4143,12 +4147,96 @@ fn a_dummy_type_has_only_its_subtypes_values() {
                 "`Nobody` has no definition and no subtypes, so it has no values",
                 "Nobody"
             ),
-            problem(
-                "`Sub` is a subtype of `Other`, which has values of its own, and definitions of \
-                 such subtypes aren't supported yet",
-                "Sub"
-            ),
             problem("there is no function named `Nobody`", "Nobody"),
+        ]
+    );
+}
+
+#[test]
+fn a_subtype_constrains_its_supertypes_values() {
+    // A subtype of a type with possible representations has them too, with their selectors, and
+    // its constraint of its own says which of their values are its. Its own representation's
+    // components that are named as its supertype's are the same components. An implementation
+    // says how its representations correspond, and can hold its values as its supertype's.
+    let src = format!(
+        "{PROGRAM}type PlaneFigure;\n\
+         type Ellipse is PlaneFigure {{ {{a: Integer, b: Integer, center: Integer}} constraint a >= b }};\n\
+         type Circle is Ellipse {{ {{radius: Integer, center: Integer}}, constraint a = b }};\n\
+         implementation for type Circle {{ a = radius, b = radius }} canonical {{radius, center}};\n\
+         type Disc is Ellipse {{ {{r: Integer, center: Integer}}, constraint a = b }};\n\
+         implementation for type Disc {{ a = r, b = r }};\n\
+         type Unit is Circle {{ constraint radius = 1 }};\n\
+         procedure p{{}} [\n\
+             const c = Circle{{radius: 2, center: 0}};\n\
+             const d = Circle{{a: 2, b: 2, center: 0}};\n\
+             const e: Ellipse = c;\n\
+             var same := c = d;\n\
+             var sum := c.radius + c.a + c.center + Disc{{r: 1, center: 0}}.b;\n\
+             const u = Unit{{radius: 1, center: 0}};\n\
+             var w: Circle := Unit{{a: 1, b: 1, center: 0}};\n\
+             var ua := u.a + u.radius;\n\
+         ];"
+    );
+    assert_eq!(problems(&src), []);
+
+    // What a subtype can't be, or isn't supported yet.
+    let src = format!(
+        "{PROGRAM}type Base {{ {{n: Integer}} }};\n\
+         type Other {{ {{k: Integer}} }};\n\
+         type Bare is Base {{ {{m: Integer}} }};\n\
+         type Even is Integer {{ constraint true }};\n\
+         type Loose {{ {{n: Integer}}, constraint true }};\n\
+         type Both is {{Base, Other}} {{ constraint true }};\n\
+         type Odd is Base {{ {{n: Text}}, constraint true }};\n\
+         implementation for type Odd {{}} canonical {{n}};\n\
+         type Polar {{ {{x: Integer}}, {{r: Integer}} }};\n\
+         implementation for type Polar {{ r = x, x = r }} canonical {{x}};\n\
+         type Mixed is Polar {{ constraint x = r }};\n\
+         type Twin {{ {{p: Integer}}, {{q: Integer}} }};\n\
+         implementation for type Twin {{ p = q, q = p }};"
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem(
+                "`Bare` has several possible representations, so it needs an implementation, \
+                 which says how they correspond",
+                "Bare"
+            ),
+            problem(
+                "`Bare` is a subtype of `Base`, so its definition needs a constraint of its own, \
+                 which says which of `Base`'s values are its",
+                "Bare"
+            ),
+            problem(
+                "`Even` is a subtype of `Integer`, which has no possible representation, and \
+                 definitions of such subtypes aren't supported yet",
+                "Even"
+            ),
+            problem(
+                "`Loose` has no supertype with possible representations, so each of its \
+                 constraints belongs to one of its own",
+                "true"
+            ),
+            problem(
+                "`Both` has more than one supertype with possible representations, which a type \
+                 with a definition can't have yet",
+                "Both"
+            ),
+            problem(
+                "`Odd` has components named `n` of more than one type",
+                "Odd"
+            ),
+            problem(
+                "a type's constraint of its own is limited to the components of one of its \
+                 supertypes' possible representations",
+                "x = r"
+            ),
+            problem(
+                "`Twin` has no supertype to take canonical components from, so its \
+                 implementation names them",
+                "Twin"
+            ),
         ]
     );
 }
