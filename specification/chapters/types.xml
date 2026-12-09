@@ -127,7 +127,10 @@
     <term>constraint</term>, written after it: a condition on its components, a Boolean, as a
     function's body is, with its components in scope as its parameters are, and several
     conditions joined with <code>and</code>. It can't read a global variable, since no
-    transaction is around it, nor another representation's components.</p>
+    transaction is around it, nor another representation's components. A component whose values
+    are relations can have keys, which are part of its representation's constraint (see <ref
+    to="keys"/>): <code>{vertices: Relation {number: Integer, at: Point} key {number}}</code>
+    numbers no two vertices the same.</p>
 
     <p>Each representation declares a <term>selector</term> of the type, a function named after
     the type, whose parameters are the representation's components, of their types, and whose

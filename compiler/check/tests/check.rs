@@ -4159,6 +4159,44 @@ fn shorthands_are_checked_as_the_assignments_they_stand_for() {
 }
 
 #[test]
+fn keys_are_irreducible_sets_of_a_relations_attributes() {
+    // A key of a relation names some of its attributes, `key {}` none, whatever type the
+    // relation is declared with or has from its value; Boolean is the type of the relations
+    // with no attributes.
+    let src = "type alias Vertices = Relation {number: Integer, x: Integer};\n\
+               type Polygon {\n    {vertices: Vertices key {number} key {x}},\n};\n\
+               var names: Relation {name: Text, age: Integer} key {name};\n\
+               const pairs: Relation {a: Integer, b: Integer} key {a} key {b} = \
+               Relation{ {a: 1, b: 2} };\n\
+               program {} [\n    var flag: Boolean key {} := true;\n    \
+               var r key {a} := Relation{ {a: 1, b: 2} };\n];";
+    assert_eq!(problems(src), []);
+
+    let src = "type Polygon {\n    {vertices: Relation {number: Integer} key {y}},\n};\n\
+               var names: Relation {name: Text, age: Integer} key {name} key {age, name};\n\
+               const pairs: Relation {a: Integer, b: Integer} key {a, b} key {b, a} = \
+               Relation{ {a: 1, b: 2} };\n\
+               program {} [\n    var n: Integer key {} := 3;\n    \
+               var t key {} key {a} := Relation{ {a: 1} };\n];";
+    assert_eq!(
+        problems(src),
+        [
+            problem("`vertices` has no attribute `y`", "y"),
+            problem(
+                "this key contains `key {name}`, which is a key already",
+                "key {age, name}"
+            ),
+            problem("this key is the same as `key {a, b}`", "key {b, a}"),
+            problem("only a relation has keys, but `n` is `Integer`", "key {}"),
+            problem(
+                "this key contains `key {}`, which is a key already",
+                "key {a}"
+            ),
+        ]
+    );
+}
+
+#[test]
 fn operations_on_tuples_are_checked_as_on_the_relations_of_them() {
     let src = format!(
         "{PROGRAM}var names: Relation {{name: Text}};\n\

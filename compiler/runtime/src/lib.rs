@@ -547,6 +547,50 @@ pub fn included_not_matching(left: &Relation, right: &Relation) -> Relation {
     not_matching(left, right)
 }
 
+/// `relation`, the value given to the variable or constant called `name`, whose keys are
+/// `keys`, each by its attributes: halts the program if two of its tuples agree on all of the
+/// attributes of one of them.
+pub fn keyed(relation: Relation, name: &str, keys: &[&[&str]]) -> Relation {
+    check_keys(&relation, name, keys);
+    relation
+}
+
+/// Halts the program if two tuples of `relation`, the value of the variable called `name`, whose
+/// keys are `keys`, agree on all of the attributes of one of them.
+pub fn check_keys(relation: &Relation, name: &str, keys: &[&[&str]]) {
+    if let Some(key) = broken_key(relation, keys) {
+        fail(&format!(
+            "`{name}` would have two tuples that agree on `key {{{}}}`",
+            key.join(", ")
+        ));
+    }
+}
+
+/// Whether no two tuples of `relation` agree on all of the attributes of any of `keys`, as the
+/// keys of a possible representation's component require of it.
+pub fn keys_hold(relation: &Relation, keys: &[&[&str]]) -> bool {
+    broken_key(relation, keys).is_none()
+}
+
+/// The first of `keys` on all of whose attributes two tuples of `relation` agree, if any.
+fn broken_key<'k>(relation: &Relation, keys: &[&'k [&'k str]]) -> Option<&'k [&'k str]> {
+    keys.iter().copied().find(|key| {
+        let positions: Vec<usize> = key
+            .iter()
+            .map(|attribute| {
+                relation
+                    .position(attribute)
+                    .expect("a key the checker accepted")
+            })
+            .collect();
+        let mut seen: HashSet<Vec<&Value>> = HashSet::new();
+        !relation
+            .tuples()
+            .iter()
+            .all(|tuple| seen.insert(positions.iter().map(|&position| &tuple[position]).collect()))
+    })
+}
+
 /// `left minus right`: the tuples of `left` that aren't in `right`, which has the same
 /// attributes.
 pub fn minus(left: &Relation, right: &Relation) -> Relation {

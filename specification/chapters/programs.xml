@@ -51,7 +51,8 @@
       <production name="type-name"><nt>name</nt></production>
       <production name="type-definition"><t>{</t> <nt>definition-part</nt> ( <t>,</t> <nt>definition-part</nt> )* <t>,</t>? <t>}</t></production>
       <production name="definition-part"><nt>possible-representation</nt> | <t>constraint</t> <nt>expression</nt></production>
-      <production name="possible-representation"><t>{</t> <nt>name</nt> <t>:</t> <nt>type</nt> ( <t>,</t> <nt>name</nt> <t>:</t> <nt>type</nt> )* <t>,</t>? <t>}</t> ( <t>constraint</t> <nt>expression</nt> )?</production>
+      <production name="possible-representation"><t>{</t> <nt>component</nt> ( <t>,</t> <nt>component</nt> )* <t>,</t>? <t>}</t> ( <t>constraint</t> <nt>expression</nt> )?</production>
+      <production name="component"><nt>name</nt> <t>:</t> <nt>type</nt> <nt>keys</nt></production>
     </grammar>
 
     <p>A type declaration declares a type of that name. No two types can have the same name. A
@@ -454,7 +455,7 @@ program {output} [
     <title>Global variables</title>
 
     <grammar>
-      <production name="global-variable"><t>var</t> <nt>name</nt> ( <t>:</t> <nt>type</nt> ( <t>:=</t> <nt>expression</nt> )? | <t>:=</t> <nt>expression</nt> ) <t>;</t></production>
+      <production name="global-variable"><t>var</t> <nt>name</nt> ( <t>:</t> <nt>type</nt> <nt>keys</nt> ( <t>:=</t> <nt>expression</nt> )? | <nt>keys</nt> <t>:=</t> <nt>expression</nt> ) <t>;</t></production>
     </grammar>
 
     <p>A <term>global variable</term> is declared as a local variable is (see <ref
@@ -473,7 +474,9 @@ program {output} [
     one before it is used. Its type is its value's if it isn't declared.</p>
 
     <p>A global variable can't be passed as <code>var</code> or <code>out</code>, since the
-    procedure could change it by its own name as well as by the parameter.</p>
+    procedure could change it by its own name as well as by the parameter. Its keys, if it has
+    any, are checked as a local variable's are (see <ref to="keys"/>), its first value's as the
+    database is made.</p>
 
     <example kind="program" exit="0" output="2 2&#10;">
 var left: Integer := 3;
@@ -504,7 +507,7 @@ procedure take{n: Integer} [
     <title>Global constants</title>
 
     <grammar>
-      <production name="global-constant"><t>const</t> <nt>name</nt> ( <t>:</t> <nt>type</nt> )? <t>=</t> <nt>expression</nt> <t>;</t></production>
+      <production name="global-constant"><t>const</t> <nt>name</nt> ( <t>:</t> <nt>type</nt> )? <nt>keys</nt> <t>=</t> <nt>expression</nt> <t>;</t></production>
     </grammar>
 
     <p>A <term>global constant</term> is declared as a local constant is (see <ref
@@ -518,7 +521,8 @@ procedure take{n: Integer} [
 
     <p>A global constant's value is worked out the first time the constant is read, and it is
     the same every time after. So a constant that is never read is never worked out, and an
-    error in working one out happens where it is first read (see <ref to="errors"/>).</p>
+    error in working one out happens where it is first read (see <ref to="errors"/>), a value
+    that doesn't meet the constant's keys among them (see <ref to="keys"/>).</p>
 
     <p>The prelude declares constants too (see <ref to="prelude"/>).</p>
 

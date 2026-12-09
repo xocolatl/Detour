@@ -279,6 +279,18 @@ pub struct Computed {
 pub struct AttributeType {
     pub name: Name,
     pub ty: TypeExpression,
+    /// The keys of a possible representation's component, whose type is a relation type. Other
+    /// attributes have none.
+    pub keys: Vec<Key>,
+    pub span: Span,
+}
+
+/// `key {a, b}`, after the type of a variable, a constant, or a possible representation's
+/// component, whose values are relations: no two tuples of its value agree on all of the
+/// attributes it names, so `key {}` lets it have one tuple at most.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Key {
+    pub attributes: Vec<Name>,
     pub span: Span,
 }
 
@@ -502,6 +514,8 @@ pub struct IfStatement {
 pub struct Constant {
     pub name: Name,
     pub ty: Option<TypeExpression>,
+    /// Its keys, if its value is a relation.
+    pub keys: Vec<Key>,
     pub value: Expression,
     pub span: Span,
 }
@@ -513,6 +527,8 @@ pub struct Constant {
 pub struct Local {
     pub name: Name,
     pub ty: Option<TypeExpression>,
+    /// Its keys, if its values are relations.
+    pub keys: Vec<Key>,
     pub value: Option<Expression>,
     pub span: Span,
 }

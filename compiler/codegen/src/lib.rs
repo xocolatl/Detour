@@ -109,8 +109,8 @@ use std::fmt;
 use detour_check::{Checked, Declaration, Source, inherited_components, representations};
 use detour_syntax::ast::{
     Argument, Assignment, BinaryOperator, Block, Call, Combiner, ComponentDefinition, Computed,
-    Constant, Expression, File, IfStatement, Implementation, Item, Jump, Local, Loop, Mode, Name,
-    Operator, OperatorKind, Parameter, Renaming, Restrictor, Shorthand, ShorthandKind, Span,
+    Constant, Expression, File, IfStatement, Implementation, Item, Jump, Key, Local, Loop, Mode,
+    Name, Operator, OperatorKind, Parameter, Renaming, Restrictor, Shorthand, ShorthandKind, Span,
     Statement, Test, Transaction, TupleLiteral, TypeDeclaration, TypeExpression, UnaryOperator,
 };
 use detour_syntax::ast::{relation_type, tuple_type};
@@ -1092,7 +1092,12 @@ impl<'c> Generator<'c> {
         for (global, ty) in &self.globals {
             let field = identifier(&global.name.text);
             let value = match &global.value {
-                Some(value) => self.value(&self.constants_scope(), value, ty)?,
+                Some(value) => keyed(
+                    self.value(&self.constants_scope(), value, ty)?,
+                    &global.name.text,
+                    ty,
+                    &global.keys,
+                ),
                 None if ty == "Boolean" => "false".to_owned(),
                 None => empty_relation(ty)?,
             };
@@ -1175,11 +1180,12 @@ impl<'c> Generator<'c> {
             Source::Prelude => &[],
         };
         let mut scope = self.constants_scope();
-        scope.extend(
-            globals
-                .iter()
-                .map(|(global, ty)| (global.name.text.as_str(), (Held::Global, ty.clone()))),
-        );
+        scope.extend(globals.iter().map(|(global, ty)| {
+            (
+                global.name.text.as_str(),
+                (Held::Global, ty.clone(), &global.keys[..]),
+            )
+        }));
         for parameter in heading {
             let held = match parameter.mode {
                 Mode::Const => Held::Shared,
@@ -1188,7 +1194,7 @@ impl<'c> Generator<'c> {
             };
             scope.insert(
                 parameter.name.text.as_str(),
-                (held, self.checked().type_text(&parameter.ty)),
+                (held, self.checked().type_text(&parameter.ty), NO_KEYS),
             );
         }
         self.temporaries.set(0);
@@ -1230,12 +1236,12 @@ impl<'c> Generator<'c> {
                 Statement::Assignment(assignment) => self.assignment(scope, assignment)?,
                 Statement::Local(local) => {
                     let (rust, ty) = self.local(scope, local)?;
-                    scope.insert(&local.name.text, (Held::Owned, ty));
+                    scope.insert(&local.name.text, (Held::Owned, ty, &local.keys));
                     rust
                 }
                 Statement::Constant(constant) => {
                     let (rust, ty) = self.constant(scope, constant)?;
-                    scope.insert(&constant.name.text, (Held::Owned, ty));
+                    scope.insert(&constant.name.text, (Held::Owned, ty, &constant.keys));
                     rust
                 }
                 Statement::If(statement) => self.if_statement(scope, statement, depth)?,
@@ -1403,7 +1409,7 @@ impl<'c> Generator<'c> {
     /// A call statement, made where `scope` is in scope, as a Rust statement. One whose name is
     /// a variable holding a procedure value calls the value.
     fn call(&self, scope: &Scope, call: &Call) -> Result<String, InternalError> {
-        if let Some((_, ty)) = scope.get(call.name.text.as_str())
+        if let Some((_, ty, _)) = scope.get(call.name.text.as_str())
             && ty.starts_with("Procedure {")
         {
             return self.value_call(scope, call, ty);
@@ -1489,9 +1495,32 @@ impl<'c> Generator<'c> {
             })
             .collect();
         let invocation = format!("{path}({})", passed.join(", "));
-        let statement = format!("{};", assigning(&targets, invocation));
+        let mut statement = format!("{};", assigning(&targets, invocation));
+
+        // A variable with keys passed as `var` or `out` is given its value by the callee, whose
+        // parameter has none, so its keys are checked once the call is over.
+        for argument in &call.arguments {
+            if argument.mode == Mode::Const {
+                continue;
+            }
+            let Expression::Name(name) = &argument.value else {
+                continue;
+            };
+            let (_, ty, keys) = self.variable(scope, name)?;
+            if let Some(keys) = keys_to_check(ty, keys) {
+                statement.push_str(&format!(
+                    " ::detour_runtime::check_keys(&{}, {:?}, {keys});",
+                    self.place(scope, &argument.value)?,
+                    name.text
+                ));
+            }
+        }
         if in_order {
-            return Ok(statement);
+            return Ok(if statement.contains("check_keys") {
+                format!("{{ {statement} }}")
+            } else {
+                statement
+            });
         }
 
         evaluated.sort_by_key(|(written, _)| *written);
@@ -1506,8 +1535,13 @@ impl<'c> Generator<'c> {
     /// A global variable's value is worked out before the database is locked to store it, since
     /// working it out may read the database.
     fn assignment(&self, scope: &Scope, assignment: &Assignment) -> Result<String, InternalError> {
-        let (held, ty) = self.variable(scope, &assignment.target)?;
-        let value = self.assigned(scope, assignment.shorthand.as_ref(), &assignment.value, ty)?;
+        let (held, ty, keys) = self.variable(scope, &assignment.target)?;
+        let value = keyed(
+            self.assigned(scope, assignment.shorthand.as_ref(), &assignment.value, ty)?,
+            &assignment.target.text,
+            ty,
+            keys,
+        );
         if *held == Held::Global {
             return Ok(format!(
                 "{{ let __value: {} = {value}; self::__write(|__database| __database.{} = __value); }}",
@@ -1581,7 +1615,13 @@ impl<'c> Generator<'c> {
             rust_type(&ty)?
         );
         let rust = match &local.value {
-            Some(value) => format!("{declaration} = {};", self.value(scope, value, &ty)?),
+            Some(value) => {
+                let value = self.value(scope, value, &ty)?;
+                format!(
+                    "{declaration} = {};",
+                    keyed(value, &local.name.text, &ty, &local.keys)
+                )
+            }
             None => format!("{declaration};"),
         };
 
@@ -1596,11 +1636,12 @@ impl<'c> Generator<'c> {
         constant: &Constant,
     ) -> Result<(String, String), InternalError> {
         let ty = self.local_type(&constant.name)?;
+        let value = self.value(scope, &constant.value, &ty)?;
         let rust = format!(
             "let {}: {} = {};",
             identifier(&constant.name.text),
             rust_type(&ty)?,
-            self.value(scope, &constant.value, &ty)?
+            keyed(value, &constant.name.text, &ty, &constant.keys)
         );
 
         Ok((rust, ty))
@@ -1620,14 +1661,15 @@ impl<'c> Generator<'c> {
         let mut scope: Scope<'c> = self
             .prelude_constants
             .iter()
-            .map(|(name, (_, ty))| (*name, (Held::PreludeConstant, ty.clone())))
+            .map(|(name, (_, ty))| (*name, (Held::PreludeConstant, ty.clone(), NO_KEYS)))
             .collect();
         if self.file.get() == Source::Program {
-            scope.extend(
-                self.constants.iter().map(|(constant, ty)| {
-                    (constant.name.text.as_str(), (Held::Constant, ty.clone()))
-                }),
-            );
+            scope.extend(self.constants.iter().map(|(constant, ty)| {
+                (
+                    constant.name.text.as_str(),
+                    (Held::Constant, ty.clone(), NO_KEYS),
+                )
+            }));
         }
         scope
     }
@@ -1713,6 +1755,20 @@ impl<'c> Generator<'c> {
                 passed.join(", "),
                 given.join(", ")
             ));
+        }
+        // A component's keys are part of its representation's constraint.
+        for (parameter, keys) in operator.parameters.iter().zip(&selector.keys) {
+            let text = self.checked().type_text(&parameter.ty);
+            if let Some(keys) = keys_to_check(&text, keys) {
+                out.push_str(&format!(
+                    "        if !::detour_runtime::keys_hold({}, {keys}) {{
+                                 ::detour_runtime::unmet(\"{ty}\", ::std::vec![{}]);
+        }}
+",
+                    identifier(&parameter.name.text),
+                    given.join(", ")
+                ));
+            }
         }
         // A type with subtypes, or a subtype, selects a value of its root type, and gives back
         // the most specific type it is, which must be the type or one of its subtypes.
@@ -2238,7 +2294,7 @@ impl<'c> Generator<'c> {
                 identifier(parameter),
                 rust_type(&text)?
             ));
-            scope.insert(parameter.as_str(), (Held::Shared, text));
+            scope.insert(parameter.as_str(), (Held::Shared, text, NO_KEYS));
         }
         let Some(path) = path_to(&definition.value, solved) else {
             return internal(format!("`{defined}` doesn't name `{solved}` once"));
@@ -2442,7 +2498,12 @@ impl<'c> Generator<'c> {
     /// in scope.
     fn constant_static(&self, constant: &Constant, ty: &str) -> Result<String, InternalError> {
         self.temporaries.set(0);
-        let value = self.value(&self.constants_scope(), &constant.value, ty)?;
+        let value = keyed(
+            self.value(&self.constants_scope(), &constant.value, ty)?,
+            &constant.name.text,
+            ty,
+            &constant.keys,
+        );
         let temporaries: String = self
             .pending
             .borrow_mut()
@@ -2520,7 +2581,7 @@ impl<'c> Generator<'c> {
             }
         };
         let variable = identifier(&name.text);
-        let (held, _) = self.variable(scope, name)?;
+        let (held, _, _) = self.variable(scope, name)?;
 
         Ok(match (held, is_copy(ty)) {
             (Held::Global, _) => global(&variable),
@@ -2551,7 +2612,7 @@ impl<'c> Generator<'c> {
             }
             Expression::Name(name) => {
                 let variable = identifier(&name.text);
-                let (held, _) = self.variable(scope, name)?;
+                let (held, _, _) = self.variable(scope, name)?;
                 Ok(match (held, is_copy(ty)) {
                     (Held::Global, true) => global(&variable),
                     (Held::Global, false) => format!("&{}", global(&variable)),
@@ -3635,7 +3696,7 @@ impl<'c> Generator<'c> {
         let reads: Vec<(String, String)> = attributes_of(operand_type).into_iter().collect();
         let mut row: Scope = scope.clone();
         for (name, ty) in &reads {
-            row.insert(name.as_str(), (Held::Shared, ty.clone()));
+            row.insert(name.as_str(), (Held::Shared, ty.clone(), NO_KEYS));
         }
         let mut body = tuple_bindings(&reads);
 
@@ -4307,12 +4368,12 @@ impl<'c> Generator<'c> {
         }
     }
 
-    /// How the variable `name` is held, and its type.
+    /// How the variable `name` is held, its type, and its keys.
     fn variable<'s>(
         &self,
         scope: &'s Scope,
         name: &Name,
-    ) -> Result<&'s (Held, String), InternalError> {
+    ) -> Result<&'s Variable<'s>, InternalError> {
         match scope.get(name.text.as_str()) {
             Some(variable) => Ok(variable),
             None => internal(format!("`{}` isn't in scope", name.text)),
@@ -4344,7 +4405,51 @@ fn global(variable: &str) -> String {
 
 /// The variables in scope at some point in a routine, by name: how each is held, and its
 /// Detour type.
-type Scope<'a> = HashMap<&'a str, (Held, String)>;
+type Scope<'a> = HashMap<&'a str, Variable<'a>>;
+
+/// A variable in scope: how it is held, its Detour type, and its keys, if it is a local variable
+/// whose values are relations, and was declared with some.
+type Variable<'a> = (Held, String, &'a [Key]);
+
+/// The keys of a variable declared without any.
+const NO_KEYS: &[Key] = &[];
+
+/// The Rust for those of `keys`, the keys of a variable, constant, or component of type `ty`,
+/// that need checking, as `&[&["a"], &["b", "c"]]`, if any do. A key that names every attribute
+/// holds of every relation, and so does every key of Boolean, the type of the relations with no
+/// attributes.
+fn keys_to_check(ty: &str, keys: &[Key]) -> Option<String> {
+    let degree = match parse_type(ty) {
+        Some(TypeExpression::Relation { heading, .. }) => heading.len(),
+        _ => 0,
+    };
+    let checked: Vec<String> = keys
+        .iter()
+        .filter(|key| key.attributes.len() < degree)
+        .map(|key| {
+            let attributes: Vec<String> = key
+                .attributes
+                .iter()
+                .map(|attribute| format!("{:?}", attribute.text))
+                .collect();
+            format!("&[{}]", attributes.join(", "))
+        })
+        .collect();
+    if checked.is_empty() {
+        None
+    } else {
+        Some(format!("&[{}]", checked.join(", ")))
+    }
+}
+
+/// `value`, the Rust for a value of type `ty` given to the variable or constant called `name`,
+/// whose keys are `keys`, checking those that need it.
+fn keyed(value: String, name: &str, ty: &str, keys: &[Key]) -> String {
+    match keys_to_check(ty, keys) {
+        Some(keys) => format!("::detour_runtime::keyed({value}, {name:?}, {keys})"),
+        None => value,
+    }
+}
 
 /// A join being planned, with operands that wait for what it gives them (see
 /// [`Generator::joined`]).
@@ -4699,12 +4804,13 @@ fn is_copy(name: &str) -> bool {
 /// the order they are declared.
 /// A selector of a type with possible representations: as an operator, a function named after
 /// the type, whose parameters are the components of a possible representation, its Rust name,
-/// the constraint of that representation, if it has one, which it checks, and the file that
-/// declares the type.
+/// the constraint of that representation, if it has one, and the keys of its components, by
+/// their positions, which it checks, and the file that declares the type.
 struct Selector {
     operator: Operator,
     name: String,
     constraint: Option<Expression>,
+    keys: Vec<Vec<Key>>,
     source: Source,
 }
 
@@ -4752,6 +4858,11 @@ fn selectors(files: &[&File; 2]) -> Vec<Selector> {
                         format!("__select_{}", name.text)
                     },
                     constraint: representation.constraint.clone(),
+                    keys: representation
+                        .components
+                        .iter()
+                        .map(|component| component.keys.clone())
+                        .collect(),
                     source,
                 })
         })

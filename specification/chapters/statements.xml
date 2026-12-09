@@ -240,14 +240,15 @@ call write_line{stream: output, line: value_from{pets project {name}} || " " || 
     <title>Local variables</title>
 
     <grammar>
-      <production name="local-variable"><t>var</t> <nt>name</nt> ( <t>:</t> <nt>type</nt> ( <t>:=</t> <nt>expression</nt> )? | <t>:=</t> <nt>expression</nt> ) <t>;</t></production>
+      <production name="local-variable"><t>var</t> <nt>name</nt> ( <t>:</t> <nt>type</nt> <nt>keys</nt> ( <t>:=</t> <nt>expression</nt> )? | <nt>keys</nt> <t>:=</t> <nt>expression</nt> ) <t>;</t></production>
     </grammar>
 
     <p>A local variable declaration declares a variable, which is in scope from the next
     statement to the end of the block (see <ref to="blocks"/>). Its type is the type it is
     declared with, or without one, the type of the value it is declared with. A value it is
     declared with must have its type, and is the variable's first value. A variable declared
-    without a value has none until a statement gives it one.</p>
+    without a value has none until a statement gives it one. A variable whose values are
+    relations can have keys (see <ref to="keys"/>).</p>
 
     <example kind="statements">
 var count: Integer;
@@ -261,7 +262,7 @@ count := total + 1;
     <title>Local constants</title>
 
     <grammar>
-      <production name="local-constant"><t>const</t> <nt>name</nt> ( <t>:</t> <nt>type</nt> )? <t>=</t> <nt>expression</nt> <t>;</t></production>
+      <production name="local-constant"><t>const</t> <nt>name</nt> ( <t>:</t> <nt>type</nt> )? <nt>keys</nt> <t>=</t> <nt>expression</nt> <t>;</t></production>
     </grammar>
 
     <p>A local constant declaration gives a name to the value of its expression, evaluated when
@@ -269,7 +270,7 @@ count := total + 1;
     subtype of (see <ref to="subtypes"/>), or else the value's type. It is in scope like a local
     variable, but it can't be assigned, nor passed as <code>var</code> or <code>out</code>.
     Like any declaration in a loop's body, a constant declared there is evaluated afresh on each
-    pass.</p>
+    pass. A constant whose value is a relation can have keys (see <ref to="keys"/>).</p>
 
     <example kind="statements">
 const limit = 10;
@@ -285,6 +286,52 @@ while tries &lt; limit loop [
       <code>:=</code>, since it says what the name is, rather than giving a variable a
       value.</p>
     </note>
+  </section>
+
+  <section id="keys">
+    <title>Keys</title>
+
+    <grammar>
+      <production name="keys">( <t>key</t> <t>{</t> ( <nt>name</nt> ( <t>,</t> <nt>name</nt> )* <t>,</t>? )? <t>}</t> )*</production>
+    </grammar>
+
+    <p>A variable or a constant whose values are relations, local or global (see <ref
+    to="global-variables"/> and <ref to="global-constants"/>), and a possible representation's
+    component whose values are relations (see <ref to="type-declarations"/>), can be declared
+    with <term>keys</term>, after its type, or after its name where it is declared without one.
+    A key names some of the relation's attributes, each once, and says that no two of its tuples
+    agree on all of them, so that each tuple is the only one with its values of them:
+    <code>key {}</code>, which names none, allows one tuple at most. Every relation has the key
+    that names all of its attributes, which needn't be declared. Keys belong to what a
+    declaration names, never to a type, so no two relation types differ by their keys.</p>
+
+    <p>Only a relation has keys, a Boolean among them, the type of the relations with no
+    attributes, and each attribute a key names must be one of the relation's. A key is
+    irreducible: no key of a declaration can have all the attributes of another of its keys,
+    since it would hold wherever the other does.</p>
+
+    <p>Every value a variable or constant with keys is given must meet them: the one it is
+    declared with, the ones assignments give it, a shorthand's among them (see <ref
+    to="assignments"/> and <ref to="relation-shorthands"/>), and the one a procedure gives it
+    as a <code>var</code> or <code>out</code> argument, once the call is over (see <ref
+    to="calls"/>). One that doesn't is a runtime error (see <ref to="errors"/>). A component's
+    keys are part of its representation's constraint, which its selector checks (see <ref
+    to="defined-types"/>).</p>
+
+    <example kind="program" exit="1" output="2&#10;">
+program {output} [
+    var pets: Relation {name: Text, owner: Text} key {name} := Relation{
+        {name: "Rex", owner: "Ann"},
+        {name: "Tom", owner: "Bo"},
+    };
+    call write_line{stream: output, line: to_text{count{pets}}};
+    insert pets {name: "Rex", owner: "Cy"};
+    call write_line{stream: output, line: "never written"};
+];
+    </example>
+
+    <p>No two pets have the same name, so the program writes 2, and then ends with a runtime
+    error, since the insertion would give Rex two owners.</p>
   </section>
 
   <section id="if-statements">

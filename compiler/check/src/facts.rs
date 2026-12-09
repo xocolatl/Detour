@@ -55,7 +55,7 @@ use crate::{inherited_components, representations};
 use detour_algebra::{Approximate, Attribute, Error, Heading, Relation, Type, Value};
 use detour_syntax::ast::{
     Assignment, AttributeType, BinaryOperator, Block, Call, Computed, Constant, Expression, File,
-    Implementation, Item, Jump, ListForm, Local, Loop, Mode, Name, OperatorKind, Parameter,
+    Implementation, Item, Jump, Key, ListForm, Local, Loop, Mode, Name, OperatorKind, Parameter,
     Program, Shorthand, ShorthandKind, Span, Statement, Test, TypeDefinition, TypeExpression,
     UnaryOperator, relation_type,
 };
@@ -366,6 +366,12 @@ pub(crate) struct Facts {
     /// the operations the parser writes it with are, the keyword, and whether a `where`,
     /// `matching`, or `not matching` picks the tuples it changes.
     pub shorthands: Relation,
+    /// `{key, declaration, variable, text, start, end}`: each key declared in the checked file,
+    /// the variable, constant, or component whose key it is, by its declaration, with its name,
+    /// the key as `key {a, b}`, with its attributes in the order written, and where it is.
+    pub keys: Relation,
+    /// `{key, attribute, start, end}`: the attributes each key names, and where.
+    pub key_attributes: Relation,
     /// `{expression, operand}`: the `image` operations, and their operands.
     pub images: Relation,
     /// `{expression, start, end}`: where each one's `image` is written.
@@ -793,6 +799,26 @@ impl Facts {
                 ],
                 rows.shorthands,
             )?,
+            keys: relation(
+                &[
+                    ("key", Integer),
+                    ("declaration", Integer),
+                    ("variable", Text),
+                    ("text", Text),
+                    ("start", Integer),
+                    ("end", Integer),
+                ],
+                rows.keys,
+            )?,
+            key_attributes: relation(
+                &[
+                    ("key", Integer),
+                    ("attribute", Text),
+                    ("start", Integer),
+                    ("end", Integer),
+                ],
+                rows.key_attributes,
+            )?,
             images: relation(
                 &[("expression", Integer), ("operand", Integer)],
                 rows.images,
@@ -1043,6 +1069,8 @@ struct Rows {
     memberships: Vec<Vec<Value>>,
     as_relations: Vec<Vec<Value>>,
     shorthands: Vec<Vec<Value>>,
+    keys: Vec<Vec<Value>>,
+    key_attributes: Vec<Vec<Value>>,
     images: Vec<Vec<Value>>,
     image_spans: Vec<Vec<Value>>,
     negations: Vec<Vec<Value>>,
@@ -1206,6 +1234,7 @@ impl Rows {
         if let Some(ty) = &global.ty {
             self.type_uses_in(ty, "global");
         }
+        self.keys(number, &global.name, &global.keys);
         if let Some(value) = &global.value {
             let (statement, block) = (self.number(), self.number());
             let place = Place {
@@ -1245,6 +1274,7 @@ impl Rows {
         if let Some(ty) = &constant.ty {
             self.type_uses_in(ty, "global");
         }
+        self.keys(number, &constant.name, &constant.keys);
         let (statement, block) = (self.number(), self.number());
         let place = Place {
             routine: number,
@@ -1317,14 +1347,15 @@ impl Rows {
             self.operators
                 .push(vec![selector.into(), text(name), "function".into()]);
             self.selectors.push(vec![selector.into(), text(name)]);
-            self.heading(selector, which, &parameters);
+            let declarations = self.heading(selector, which, &parameters);
             self.results.push(vec![selector.into(), text(name)]);
             if !checked || !own {
                 continue;
             }
 
-            for component in &representation.components {
+            for (component, declaration) in representation.components.iter().zip(declarations) {
                 self.type_uses_in(&component.ty, "component");
+                self.keys(declaration, &component.name, &component.keys);
             }
             if let Some(constraint) = &representation.constraint {
                 let routine = self.declare(&constraint.span(), which);
@@ -1428,7 +1459,8 @@ impl Rows {
     }
 
     /// The parameters of the routine numbered `number`.
-    fn heading(&mut self, number: i64, which: &str, parameters: &[Parameter]) {
+    fn heading(&mut self, number: i64, which: &str, parameters: &[Parameter]) -> Vec<i64> {
+        let mut declarations = Vec::new();
         for parameter in parameters {
             let declaration = self.declare(&parameter.name.span, which);
             self.parameters.push(vec![
@@ -1438,6 +1470,35 @@ impl Rows {
                 mode(parameter.mode).into(),
                 declaration.into(),
             ]);
+            declarations.push(declaration);
+        }
+        declarations
+    }
+
+    /// `keys`, those of the variable, constant, or component called `name` and declared as
+    /// `declaration`.
+    fn keys(&mut self, declaration: i64, name: &Name, keys: &[Key]) {
+        for key in keys {
+            let number = self.number();
+            let attributes: Vec<&str> = key
+                .attributes
+                .iter()
+                .map(|attribute| attribute.text.as_str())
+                .collect();
+            let [start, end] = span(&key.span);
+            self.keys.push(vec![
+                number.into(),
+                declaration.into(),
+                text(name),
+                format!("key {{{}}}", attributes.join(", ")).into(),
+                start,
+                end,
+            ]);
+            for attribute in &key.attributes {
+                let [start, end] = span(&attribute.span);
+                self.key_attributes
+                    .push(vec![number.into(), text(attribute), start, end]);
+            }
         }
     }
 
@@ -1761,6 +1822,7 @@ impl Rows {
                 .push(vec![number.into(), self.alias_types.text(ty).into()]);
             self.type_uses_in(ty, "local");
         }
+        self.keys(number, &local.name, &local.keys);
         if let Some(value) = &local.value {
             self.initializer(number, place.routine, statement, value);
         }
@@ -1775,6 +1837,7 @@ impl Rows {
                 .push(vec![number.into(), self.alias_types.text(ty).into()]);
             self.type_uses_in(ty, "local");
         }
+        self.keys(number, &constant.name, &constant.keys);
         self.initializer(number, place.routine, statement, &constant.value);
     }
 

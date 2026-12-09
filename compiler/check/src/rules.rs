@@ -115,6 +115,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     locals(f, &v, &mut found)?;
     assignments(f, &v, &mut found)?;
     globals(f, &v, &mut found)?;
+    keys(f, &v, &mut found)?;
     definite_assignment(f, &v, &mut found)?;
     function_bodies(f, &v, &mut found)?;
     relation_literals(f, &v, &mut found)?;
@@ -2379,6 +2380,134 @@ fn extractions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<
             "there is no `{}` in `{}`",
             row.text("attribute"),
             row.text("type")
+        )
+    });
+    Ok(())
+}
+
+/// Keys. Only a relation has keys, and each attribute a key names is one of its. No key of a
+/// variable, constant, or component contains another of its keys, since a key is irreducible:
+/// one with more attributes than another holds wherever the other does, and one with the same
+/// attributes is the same key.
+fn keys(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const typed: Relation {
+            key: Integer, declaration: Integer, variable: Text, text: Text, start: Integer,
+            end: Integer, type: Text,
+        } = f.keys join (v.types project {declaration, type});
+
+        const relations: Relation {type: Text} = relation_types{typed project {type}};
+
+        const unkeyed: Relation {
+            key: Integer, declaration: Integer, variable: Text, text: Text, start: Integer,
+            end: Integer, type: Text,
+        } = typed not matching relations;
+
+        const missing: Relation {
+            key: Integer, attribute: Text, start: Integer, end: Integer, variable: Text,
+            type: Text,
+        } = f.key_attributes
+            join (typed matching relations project {key, variable, type})
+            not matching (headings_of_types{relations} project {type, attribute});
+
+        const pairs: Relation {
+            key: Integer, start: Integer, end: Integer, other: Integer, other_start: Integer,
+            other_text: Text,
+        } = f.keys
+            project {key, declaration, start, end}
+            join (f.keys project {key as other, declaration, start as other_start, text as other_text})
+            where key <> other
+            remove {declaration};
+
+        const uncovered: Relation {key: Integer, other: Integer} =
+            pairs
+            project {key, other}
+            join (f.key_attributes project {key as other, attribute})
+            not matching (f.key_attributes project {key, attribute})
+            project {key, other};
+
+        const containing: Relation {
+            key: Integer, start: Integer, end: Integer, other: Integer, other_start: Integer,
+            other_text: Text,
+        } = pairs not matching uncovered;
+
+        const contained: Relation {key: Integer, other: Integer} =
+            containing project {key as other, other as key};
+
+        const repeated: Relation {
+            key: Integer, start: Integer, end: Integer, other: Integer, other_start: Integer,
+            other_text: Text,
+        } = containing matching contained where other_start < start;
+
+        const reducible: Relation {
+            key: Integer, start: Integer, end: Integer, other: Integer, other_start: Integer,
+            other_text: Text,
+        } = containing not matching contained;
+    */
+    let typed = f.keys.and(&v.types.project(&["declaration", "type"])?)?;
+    let relations = relation_types(&typed.project(&["type"])?)?;
+    let unkeyed = typed.and_not(&relations)?;
+    report(found, &unkeyed, |row| {
+        format!(
+            "only a relation has keys, but `{}` is `{}`",
+            row.text("variable"),
+            row.text("type")
+        )
+    });
+    let missing = f
+        .key_attributes
+        .and(
+            &typed
+                .and(&relations)?
+                .project(&["key", "variable", "type"])?,
+        )?
+        .and_not(&headings_of_types(&relations)?.project(&["type", "attribute"])?)?;
+    report(found, &missing, |row| {
+        format!(
+            "`{}` has no attribute `{}`",
+            row.text("variable"),
+            row.text("attribute")
+        )
+    });
+
+    let pairs = f
+        .keys
+        .project(&["key", "declaration", "start", "end"])?
+        .and(
+            &f.keys
+                .project(&["key", "declaration", "start", "text"])?
+                .rename("key", "other")?
+                .rename("start", "other_start")?
+                .rename("text", "other_text")?,
+        )?
+        .and_relconst(&Relconst::not_equal("key", "other"))?
+        .project(&["key", "start", "end", "other", "other_start", "other_text"])?;
+    let uncovered = pairs
+        .project(&["key", "other"])?
+        .and(
+            &f.key_attributes
+                .project(&["key", "attribute"])?
+                .rename("key", "other")?,
+        )?
+        .and_not(&f.key_attributes.project(&["key", "attribute"])?)?
+        .project(&["key", "other"])?;
+    let containing = pairs.and_not(&uncovered)?;
+    let contained = containing
+        .project(&["key", "other"])?
+        .rename("key", "__key")?
+        .rename("other", "key")?
+        .rename("__key", "other")?;
+    let repeated = containing
+        .and(&contained)?
+        .and_relconst(&Relconst::less("other_start", "start"))?;
+    report(found, &repeated, |row| {
+        format!("this key is the same as `{}`", row.text("other_text"))
+    });
+    let reducible = containing.and_not(&contained)?;
+    report(found, &reducible, |row| {
+        format!(
+            "this key contains `{}`, which is a key already",
+            row.text("other_text")
         )
     });
     Ok(())

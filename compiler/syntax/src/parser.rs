@@ -35,7 +35,7 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 use crate::ast::{
     Alias, Argument, Assignment, AttributeType, BinaryOperator, Block, Call, Combiner,
     ComponentDefinition, Computed, Constant, Expression, File, Generator, IfStatement,
-    Implementation, Item, Jump, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter,
+    Implementation, Item, Jump, Key, Local, Loop, Mode, Name, Operator, OperatorKind, Parameter,
     Program, ProgramParameter, Renaming, Representation, Restrictor, Shorthand, ShorthandKind,
     Span, Statement, Test, Transaction, TupleAttribute, TupleLiteral, TypeDeclaration,
     TypeDefinition, TypeExpression, UnaryOperator,
@@ -875,8 +875,18 @@ impl<'s> Parser<'s> {
                 );
             }
 
-            let span = name.span.start..ty.span().end;
-            attributes.push(AttributeType { name, ty, span });
+            let keys = if matches!(others, Others::Representation) {
+                self.keys()?
+            } else {
+                Vec::new()
+            };
+            let span = name.span.start..keys.last().map_or(ty.span().end, |key| key.span.end);
+            attributes.push(AttributeType {
+                name,
+                ty,
+                keys,
+                span,
+            });
             if !self.eat_symbol(",") {
                 break;
             }
@@ -1224,6 +1234,7 @@ impl<'s> Parser<'s> {
         } else {
             None
         };
+        let keys = self.keys()?;
         let value = if self.eat_symbol(":=") {
             Some(self.expression()?)
         } else {
@@ -1241,9 +1252,40 @@ impl<'s> Parser<'s> {
         Some(Local {
             name,
             ty,
+            keys,
             value,
             span: start..end,
         })
+    }
+
+    /// The keys after the type of a variable, a constant, or a component, if any: `key {a, b}`,
+    /// each naming its attributes once, where `key` is a keyword before `{`.
+    fn keys(&mut self) -> Option<Vec<Key>> {
+        let mut keys = Vec::new();
+        while self.word_at(0) == Some("key") && self.symbol_at(1, "{") {
+            let start = self.keyword().start;
+            self.expect_symbol("{")?;
+            let mut attributes: Vec<Name> = Vec::new();
+            while !self.at_symbol("}") {
+                let name = self.name("an attribute name", Highlight::Parameter)?;
+                if attributes.iter().any(|other| other.text == name.text) {
+                    self.error(
+                        name.span.clone(),
+                        format!("`{}` is named in this key more than once", name.text),
+                    );
+                }
+                attributes.push(name);
+                if !self.eat_symbol(",") {
+                    break;
+                }
+            }
+            let end = self.expect_symbol("}")?.end;
+            keys.push(Key {
+                attributes,
+                span: start..end,
+            });
+        }
+        Some(keys)
     }
 
     /// `const name = value;` or `const name: Type = value;`
@@ -1255,6 +1297,7 @@ impl<'s> Parser<'s> {
         } else {
             None
         };
+        let keys = self.keys()?;
         self.expect_symbol("=")?;
         let value = self.expression()?;
         let end = self.expect_symbol(";")?.end;
@@ -1262,6 +1305,7 @@ impl<'s> Parser<'s> {
         Some(Constant {
             name,
             ty,
+            keys,
             value,
             span: start..end,
         })
@@ -4636,6 +4680,88 @@ mod tests {
         assert_eq!(
             problems("implementation for type T {} canonical {};"),
             [problem("expected a component name, found `}`", "}")]
+        );
+    }
+
+    #[test]
+    fn keys_follow_the_types_of_variables_constants_and_components() {
+        // After the type, or after the name where there is none, and before the value; `key` is
+        // a keyword only before `{`.
+        let src = "type Polygon {\n    {vertices: Vertices key {number} key {vertex}, name: Text},\n};\n\
+                   var names: Relation {name: Text} key {name};\n\
+                   const one: Relation {} key {} = r;\n\
+                   procedure p{} [\n    var r key {a, b} := s;\n    const c: R key {a} = s;\n    \
+                   var key: Integer;\n];";
+        assert_eq!(problems(src), []);
+        let written = |keys: &[Key]| -> Vec<Vec<String>> {
+            keys.iter()
+                .map(|key| {
+                    key.attributes
+                        .iter()
+                        .map(|attribute| attribute.text.clone())
+                        .collect()
+                })
+                .collect()
+        };
+        let file = parse(src).file;
+        let mut found: Vec<(String, Vec<Vec<String>>)> = Vec::new();
+        for item in &file.items {
+            match item {
+                Item::Type(ty) => {
+                    for component in &ty.definition.as_ref().unwrap().representations[0].components
+                    {
+                        found.push((component.name.text.clone(), written(&component.keys)));
+                    }
+                }
+                Item::Global(global) => {
+                    found.push((global.name.text.clone(), written(&global.keys)));
+                }
+                Item::Constant(constant) => {
+                    found.push((constant.name.text.clone(), written(&constant.keys)));
+                }
+                Item::Operator(operator) => {
+                    for statement in &operator.body.as_ref().unwrap().statements {
+                        match statement {
+                            Statement::Local(local) => {
+                                found.push((local.name.text.clone(), written(&local.keys)));
+                            }
+                            Statement::Constant(constant) => {
+                                found.push((constant.name.text.clone(), written(&constant.keys)));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let key = |attributes: &[&str]| -> Vec<String> {
+            attributes.iter().map(|&a| a.to_owned()).collect()
+        };
+        assert_eq!(
+            found,
+            [
+                (
+                    "vertices".to_owned(),
+                    vec![key(&["number"]), key(&["vertex"])]
+                ),
+                ("name".to_owned(), vec![]),
+                ("names".to_owned(), vec![key(&["name"])]),
+                ("one".to_owned(), vec![key(&[])]),
+                ("r".to_owned(), vec![key(&["a", "b"])]),
+                ("c".to_owned(), vec![key(&["a"])]),
+                ("key".to_owned(), vec![]),
+            ]
+        );
+
+        // A key names each of its attributes once, and a tuple type's attributes have no keys.
+        assert_eq!(
+            problems("var r: R key {a, a};"),
+            [problem("`a` is named in this key more than once", "a")]
+        );
+        assert_eq!(
+            problems("var t: Tuple {a: R key {b}};"),
+            [problem("expected `}`, found `key`", "key")]
         );
     }
 

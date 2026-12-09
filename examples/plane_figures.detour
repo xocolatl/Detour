@@ -105,14 +105,12 @@ canonical {radius, center};
 -- last to the first.
 type alias Vertices = Relation {number: Integer, vertex: Point};
 
--- A polygon, by its vertices (Date's exercise 2.10). No two vertices share a number or a point.
--- As Date notes, this representation is incomplete: the same polygon can be listed starting
--- from any vertex, and either way around.
+-- A polygon, by its vertices (Date's exercise 2.10). No two vertices share a number or a point,
+-- which the keys say. As Date notes, this representation is incomplete: the same polygon can be
+-- listed starting from any vertex, and either way around.
 type Polygon is PlaneFigure {
-    {vertices: Vertices}
+    {vertices: Vertices key {number} key {vertex}}
         constraint count{vertices} >= 3
-            and count{vertices project {number}} = count{vertices}
-            and count{vertices project {vertex}} = count{vertices}
             and not exists{vertices where number < 1 or number > count{vertices}},
 };
 

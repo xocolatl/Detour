@@ -829,6 +829,93 @@ program {output} [
 }
 
 #[test]
+fn keys_hold_of_every_value_given_and_a_broken_one_halts_the_program() {
+    // Every value a variable or constant with keys is given is checked, by its declaration, an
+    // assignment, a shorthand, or a call it is passed to as `var` or `out`, and every component
+    // with keys a selector is given.
+    let src = r#"type Polygon {
+    {vertices: Relation {number: Integer, x: Integer} key {number} key {x}},
+};
+
+var names: Relation {name: Text, age: Integer} key {name} := Relation{ {name: "Ann", age: 3} };
+const pairs: Relation {a: Integer, b: Integer} key {a} = Relation{ {a: 1, b: 2}, {a: 2, b: 2} };
+
+procedure give{out t: Relation {a: Integer, b: Integer}} [
+    t := Relation{ {a: 1, b: 1}, {a: 1, b: 2} };
+];
+
+program {output} [
+    var t: Relation {a: Integer, b: Integer} key {a} key {b} := pairs replace {b := a};
+    const p = Polygon{Relation{ {number: 1, x: 5}, {number: 2, x: 5 + 1} }};
+    transaction [
+        insert names {name: "Bo", age: 3};
+        call write_line{stream: output, line: to_text{count{names}}};
+    ];
+    call write_line{stream: output, line: to_text{count{t}} || " " || to_text{count{p.vertices}}};
+    BROKEN
+];
+"#;
+    let file = program("keys.detour", &src.replace("BROKEN", ""));
+    let output = detour(&["run", &file]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "2\n2 2\n");
+
+    for (broken, message) in [
+        (
+            r#"transaction [ insert names {name: "Ann", age: 4}; ];"#,
+            "`names` would have two tuples that agree on `key {name}`",
+        ),
+        (
+            "t := Relation{ {a: 1, b: 1}, {a: 2, b: 1} };",
+            "`t` would have two tuples that agree on `key {b}`",
+        ),
+        (
+            "call give{out t};",
+            "`t` would have two tuples that agree on `key {a}`",
+        ),
+        (
+            "var u: Relation {a: Integer} key {} := pairs project {a};",
+            "`u` would have two tuples that agree on `key {}`",
+        ),
+        (
+            "const q = Polygon{Relation{ {number: 1, x: 5}, {number: 1, x: 6} }};",
+            "Polygon{vertices: Relation {number: Integer, x: Integer} { {number: 1, x: 5}, \
+             {number: 1, x: 6} }} doesn't meet a constraint of `Polygon`",
+        ),
+    ] {
+        let file = program("broken-key.detour", &src.replace("BROKEN", broken));
+        let output = detour(&["run", &file]);
+        assert_eq!(output.status.code(), Some(1), "{broken}");
+        assert_eq!(stdout(&output), "2\n2 2\n", "{broken}");
+        assert_eq!(stderr(&output), format!("error: {message}\n"), "{broken}");
+    }
+
+    // A global variable's value and a constant's are checked when they are worked out: the
+    // variable's as the program starts, and the constant's the first time it is read.
+    let broken = src
+        .replace("BROKEN", "")
+        .replace("{a: 2, b: 2}", "{a: 1, b: 3}");
+    let file = program("broken-constant.detour", &broken);
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "error: `pairs` would have two tuples that agree on `key {a}`\n"
+    );
+    let broken = src.replace("BROKEN", "").replace(
+        r#"Relation{ {name: "Ann", age: 3} }"#,
+        r#"Relation{ {name: "Ann", age: 3}, {name: "Ann", age: 4} }"#,
+    );
+    let file = program("broken-global.detour", &broken);
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "error: `names` would have two tuples that agree on `key {name}`\n"
+    );
+}
+
+#[test]
 fn the_relational_chain_works_on_tuples() {
     // Each of the seven is the operation on the relation of the tuple, whose one tuple it gives;
     // `join`, `times`, and `compose` combine tuples, which can't disagree on an attribute they
