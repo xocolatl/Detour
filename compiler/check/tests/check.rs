@@ -4159,6 +4159,59 @@ fn shorthands_are_checked_as_the_assignments_they_stand_for() {
 }
 
 #[test]
+fn operations_on_tuples_are_checked_as_on_the_relations_of_them() {
+    let src = format!(
+        "{PROGRAM}var names: Relation {{name: Text}};\n\
+         procedure p{{}} [\n\
+             const ann = {{name: \"Ann\", legs: 4}};\n\
+             const a = ann project {{age}};\n\
+             const b = ann where legs = 4;\n\
+             const c = ann join Relation{{ {{name: \"Ann\"}} }};\n\
+             const d = ann join {{legs: \"four\"}};\n\
+             var t := {{a: 1}};\n\
+             update t where a = 1 replace {{a := 2}};\n\
+             insert t {{a: 2}};\n\
+             delete t;\n\
+             transaction [ insert names 3; ];\n\
+         ];"
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem("there is no `age` to project", "age"),
+            problem(
+                "`where` takes a relation, but this is `Tuple {legs: Integer, name: Text}`",
+                "ann"
+            ),
+            problem(
+                "`join` takes relations, but this is `Tuple {legs: Integer, name: Text}`",
+                "ann"
+            ),
+            problem(
+                "`legs` is `Integer` in one operand and `Text` in another",
+                "join"
+            ),
+            problem(
+                "`where` takes a relation, but this is `Tuple {a: Integer}`",
+                "t"
+            ),
+            problem(
+                "`insert` changes a relation, but this is `Tuple {a: Integer}`",
+                "t"
+            ),
+            problem(
+                "`delete` changes a relation, but this is `Tuple {a: Integer}`",
+                "t"
+            ),
+            problem(
+                "`insert` takes a relation or a tuple, but this is `Integer`",
+                "3"
+            ),
+        ]
+    );
+}
+
+#[test]
 fn a_dummy_type_has_only_its_subtypes_values() {
     // A program's type without a definition is a dummy type: its subtypes' values fit where it
     // is wanted, and it compares them, but it has no selector of its own.

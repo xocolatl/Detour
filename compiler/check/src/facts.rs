@@ -56,7 +56,8 @@ use detour_algebra::{Approximate, Attribute, Error, Heading, Relation, Type, Val
 use detour_syntax::ast::{
     Assignment, AttributeType, BinaryOperator, Block, Call, Computed, Constant, Expression, File,
     Implementation, Item, Jump, ListForm, Local, Loop, Mode, Name, OperatorKind, Parameter,
-    Program, Span, Statement, Test, TypeDefinition, TypeExpression, UnaryOperator, relation_type,
+    Program, Shorthand, ShorthandKind, Span, Statement, Test, TypeDefinition, TypeExpression,
+    UnaryOperator, relation_type,
 };
 
 /// Where the statements being gathered are: their routine, the file it's in, the statements that
@@ -358,6 +359,13 @@ pub(crate) struct Facts {
     pub extraction_spans: Relation,
     /// `{expression, element, relation}`: the memberships, `element in relation`.
     pub memberships: Relation,
+    /// `{expression, operand, shorthand}`: the operands of shorthands that take a relation or a
+    /// tuple, taken as the relation of it, with the shorthands' keywords.
+    pub as_relations: Relation,
+    /// `{start, end, shorthand, picked}`: where each shorthand's keyword is, which is also where
+    /// the operations the parser writes it with are, the keyword, and whether a `where`,
+    /// `matching`, or `not matching` picks the tuples it changes.
+    pub shorthands: Relation,
     /// `{expression, operand}`: the `image` operations, and their operands.
     pub images: Relation,
     /// `{expression, start, end}`: where each one's `image` is written.
@@ -768,6 +776,23 @@ impl Facts {
                 ],
                 rows.memberships,
             )?,
+            as_relations: relation(
+                &[
+                    ("expression", Integer),
+                    ("operand", Integer),
+                    ("shorthand", Text),
+                ],
+                rows.as_relations,
+            )?,
+            shorthands: relation(
+                &[
+                    ("start", Integer),
+                    ("end", Integer),
+                    ("shorthand", Text),
+                    ("picked", Type::Boolean),
+                ],
+                rows.shorthands,
+            )?,
             images: relation(
                 &[("expression", Integer), ("operand", Integer)],
                 rows.images,
@@ -1016,6 +1041,8 @@ struct Rows {
     extractions: Vec<Vec<Value>>,
     extraction_spans: Vec<Vec<Value>>,
     memberships: Vec<Vec<Value>>,
+    as_relations: Vec<Vec<Value>>,
+    shorthands: Vec<Vec<Value>>,
     images: Vec<Vec<Value>>,
     image_spans: Vec<Vec<Value>>,
     negations: Vec<Vec<Value>>,
@@ -1866,6 +1893,28 @@ impl Rows {
         ]);
         let [start, end] = span(&assignment.target.span);
         self.assignment_spans.push(vec![number.into(), start, end]);
+        if let Some(shorthand) = &assignment.shorthand {
+            self.shorthand(shorthand, &assignment.value);
+        }
+    }
+
+    /// The shorthand `shorthand`, written as `value`.
+    fn shorthand(&mut self, shorthand: &Shorthand, value: &Expression) {
+        let picked = match shorthand.kind {
+            ShorthandKind::Delete | ShorthandKind::IncludedDelete => !matches!(
+                value,
+                Expression::Restriction { right, .. } if matches!(right.as_ref(), Expression::Name(_))
+            ),
+            ShorthandKind::Update => matches!(value, Expression::Combination { .. }),
+            ShorthandKind::Insert | ShorthandKind::DisjointInsert => false,
+        };
+        let [start, end] = span(&shorthand.keyword);
+        self.shorthands.push(vec![
+            start,
+            end,
+            shorthand.kind.keyword().into(),
+            picked.into(),
+        ]);
     }
 
     /// An expression in the routine numbered `routine`, evaluated by the statement numbered
@@ -1983,6 +2032,13 @@ impl Rows {
                 let relation = self.expression(routine, statement, relation);
                 self.memberships
                     .push(vec![id.into(), element.into(), relation.into()]);
+            }
+            Expression::AsRelation {
+                operand, shorthand, ..
+            } => {
+                let operand = self.expression(routine, statement, operand);
+                self.as_relations
+                    .push(vec![id.into(), operand.into(), shorthand.keyword().into()]);
             }
             Expression::Image {
                 operand, keyword, ..
@@ -2207,6 +2263,9 @@ impl Rows {
             let value = self.expression(routine, statement, &computed.value);
             self.computed
                 .push(vec![id.into(), text(&computed.attribute), value.into()]);
+            if let Some(shorthand) = &computed.shorthand {
+                self.shorthand(shorthand, &computed.value);
+            }
             let [start, end] = span(&computed.attribute.span);
             self.computed_spans
                 .push(vec![id.into(), text(&computed.attribute), start, end]);

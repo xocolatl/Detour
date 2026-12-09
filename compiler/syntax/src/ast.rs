@@ -677,6 +677,14 @@ pub enum Expression {
         keyword: Span,
         span: Span,
     },
+    /// A shorthand's operand, `operand`, that can be a relation or a tuple, taken as the relation
+    /// of it, `Relation{t}`, which `shorthand`, written at `span`, takes either of: the parser
+    /// makes it, and a program can't write it.
+    AsRelation {
+        operand: Box<Expression>,
+        shorthand: ShorthandKind,
+        span: Span,
+    },
     /// `image operand`: the image of the relation `operand` in the tuple in scope, where one is:
     /// its tuples that agree with that tuple on the attributes they share, without those
     /// attributes. `keyword` is where `image` is written.
@@ -1087,6 +1095,7 @@ impl Expression {
             | Expression::Tclose { span, .. }
             | Expression::Where { span, .. }
             | Expression::Image { span, .. }
+            | Expression::AsRelation { span, .. }
             | Expression::Project { span, .. }
             | Expression::Remove { span, .. }
             | Expression::Rename { span, .. }

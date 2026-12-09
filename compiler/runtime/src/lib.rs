@@ -846,6 +846,28 @@ pub fn value_from<T: FromValue>(relation: &Relation) -> T {
     }
 }
 
+/// `Relation{tuple}`: the relation whose one tuple is `tuple`, which an operation of the
+/// relational chain on a tuple works on, and gives the one tuple of (see [`tuple_from`]).
+pub fn relation_of(tuple: &TupleValue) -> Relation {
+    Relation::new(
+        tuple.heading().attributes().to_vec(),
+        [tuple.values().to_vec()],
+    )
+    .expect("a tuple's own heading and values")
+}
+
+/// The one tuple of `relation`, the `join`, `times`, or `compose`, as `operator` says, of the
+/// relations of tuples, which has none where the tuples disagree on an attribute they share,
+/// which is an error.
+pub fn combined_tuple(relation: &Relation, operator: &str) -> TupleValue {
+    if relation.tuples().is_empty() {
+        fail(&format!(
+            "`{operator}` of tuples that disagree on an attribute they share has no tuple"
+        ));
+    }
+    tuple_from(relation)
+}
+
 /// `tuple_from{relation}`: the only tuple of `relation`, as a tuple of its heading. A relation
 /// with no tuples, or more than one, has no such tuple, which is an error.
 pub fn tuple_from(relation: &Relation) -> TupleValue {

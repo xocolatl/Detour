@@ -1112,7 +1112,13 @@ impl<'s> Parser<'s> {
 
         Some(match kind {
             ShorthandKind::Insert | ShorthandKind::DisjointInsert => {
-                let relation = self.expression()?;
+                let operand = self.expression()?;
+                let end = operand.span().end;
+                let relation = Expression::AsRelation {
+                    operand: Box::new(operand),
+                    shorthand: kind,
+                    span: keyword.clone(),
+                };
                 Expression::Combination {
                     operator: if kind == ShorthandKind::Insert {
                         Combiner::Union
@@ -1120,7 +1126,7 @@ impl<'s> Parser<'s> {
                         Combiner::DisjointUnion
                     },
                     keyword: keyword.clone(),
-                    span: start..relation.span().end,
+                    span: start..end,
                     operands: vec![name(), relation],
                 }
             }
@@ -1148,6 +1154,26 @@ impl<'s> Parser<'s> {
                     return None;
                 }
                 let span = start..picked.span().end;
+                let picked = match picked {
+                    Expression::Restriction {
+                        operator,
+                        left,
+                        right,
+                        keyword: written,
+                        span,
+                    } => Expression::Restriction {
+                        operator,
+                        left,
+                        right: Box::new(Expression::AsRelation {
+                            operand: right,
+                            shorthand: kind,
+                            span: keyword.clone(),
+                        }),
+                        keyword: written,
+                        span,
+                    },
+                    other => other,
+                };
                 without(picked, keyword.clone(), span)
             }
             ShorthandKind::Update => {
@@ -2976,6 +3002,7 @@ mod tests {
                     operand, condition, ..
                 } => format!("({} where {})", show(operand), show(condition)),
                 Expression::Image { operand, .. } => format!("(image {})", show(operand)),
+                Expression::AsRelation { operand, .. } => show(operand),
                 Expression::Project {
                     operand,
                     attributes,

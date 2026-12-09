@@ -829,6 +829,79 @@ program {output} [
 }
 
 #[test]
+fn the_relational_chain_works_on_tuples() {
+    // Each of the seven is the operation on the relation of the tuple, whose one tuple it gives;
+    // `join`, `times`, and `compose` combine tuples, which can't disagree on an attribute they
+    // share.
+    let file = program(
+        "tuple-operations.detour",
+        r#"program {output} [
+    const ann = {name: "Ann", legs: 4, owner: "Bo"};
+    const kept = ann project {name, legs};
+    call write_line{stream: output, line: to_text{kept = ann remove {owner}}};
+    call write_line{stream: output, line: (ann rename {owner as keeper}).keeper};
+    call write_line{stream: output, line: to_text{(ann extend {arms := legs - 4}).arms}};
+    call write_line{stream: output, line: to_text{(ann replace {legs := legs - 1}).legs}};
+    const wrapped = ann wrap {name, owner} as who;
+    call write_line{stream: output, line: wrapped.who.owner || " " || to_text{wrapped unwrap who = ann}};
+    const joined = ann join {legs: 4, color: "brown"};
+    call write_line{stream: output, line: joined.color || " " || joined.name};
+    call write_line{stream: output, line: to_text{(ann compose {owner: "Bo", age: 30}).age}};
+    const both = {a: 1} times {b: 2};
+    call write_line{stream: output, line: to_text{both.a + both.b}};
+    const never = ann join {legs: 3};
+];
+"#,
+    );
+    let output = detour(&["run", "--release", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stdout(&output),
+        "true\nBo\n0\n3\nBo true\nbrown Ann\n30\n3\n"
+    );
+    assert_eq!(
+        stderr(&output),
+        "error: `join` of tuples that disagree on an attribute they share has no tuple\n"
+    );
+}
+
+#[test]
+fn the_shorthands_take_tuples_and_update_changes_tuple_variables() {
+    // A tuple where a shorthand takes a relation is the relation of it, a variable's as a
+    // literal's, in `replace`'s braces too; and `update` without a restriction changes a tuple
+    // variable.
+    let file = program(
+        "tuple-shorthands.detour",
+        r#"var names: Relation {name: Text};
+var owners: Relation {name: Text, pets: Relation {pet: Text}};
+
+program {output} [
+    transaction [
+        insert names {name: "Ann"};
+        const bo = {name: "Bo"};
+        d_insert names bo;
+        insert names Relation{ {name: "Cy"} };
+        call write_line{stream: output, line: to_text{count{names}}};
+        delete names matching {name: "Cy"};
+        i_delete names matching bo;
+        call write_line{stream: output, line: value_from{names}};
+        owners := Relation{ {name: "Ann", pets: Relation{ {pet: "cat"} }} };
+        update owners replace {insert pets {pet: "dog"}};
+        call write_line{stream: output, line: to_text{count{owners ungroup pets}}};
+    ];
+    var t := {name: "Ann", legs: 4, pets: Relation{ {pet: "cat"} }};
+    update t replace {legs := 3};
+    update t replace {insert pets {pet: "fish"}};
+    call write_line{stream: output, line: to_text{t.legs} || " " || to_text{count{t.pets}}};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "3\nAnn\n2\n3 2\n");
+}
+
+#[test]
 fn a_const_argument_is_the_value_when_the_call_is_made() {
     // `a` and `b` are both `t`, but changing `b` doesn't change `a`, which keeps the value
     // `t` had when the call was made, for a Text as for an Integer, and also when `a` is an

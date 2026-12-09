@@ -860,6 +860,37 @@ count{parent join Relation{ {up: "Ann"} } tclose}      -- 1, Ann's children only
     </example>
   </section>
 
+  <section id="tuple-operations">
+    <title>Operations on tuples</title>
+
+    <p><code>project</code>, <code>remove</code>, <code>rename</code>, <code>extend</code>,
+    <code>replace</code>, <code>wrap</code>, and <code>unwrap</code> also take a tuple, and give
+    a tuple: <var>t</var> <var>x</var>, with one of them as <var>x</var>, is
+    <code>tuple_from{Relation{</code><var>t</var><code>}</code> <var>x</var><code>}</code>
+    (see <ref to="relation-literals"/> and <ref to="prelude"/>), the operation on the relation
+    of <var>t</var>, whose one tuple it is, so the same rules hold of the attributes it names. The
+    other operations of the relational chain take only relations, since their results aren't one
+    tuple.</p>
+
+    <p><code>join</code>, <code>times</code>, and <code>compose</code> also take tuples, all of
+    their operands, and give a tuple: that of the relations of their operands, whose one tuple
+    it is. Where two tuples disagree on an attribute they share, the relation has no tuple, which
+    is a runtime error (see <ref to="errors"/>); <code>times</code>, whose operands share no
+    attributes, never fails.</p>
+
+    <example kind="expressions" given='const ann = {name: "Ann", legs: 4, owner: "Bo"};'>
+(ann project {name, legs}).legs                   -- 4
+(ann rename {owner as keeper}).keeper             -- "Bo"
+(ann replace {legs := legs - 1}).legs             -- 3
+(ann wrap {name, owner} as who).who.name          -- "Ann"
+(ann join {legs: 4, color: "brown"}).color        -- "brown"
+(ann compose {owner: "Bo", age: 30}).age          -- 30
+({a: 1} times {b: 2}).b                           -- 2
+    </example>
+
+    <p><code>ann join {legs: 3}</code> would be a runtime error, since Ann has four legs.</p>
+  </section>
+
   <section id="aggregates">
     <title>Aggregates</title>
 

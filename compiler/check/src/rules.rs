@@ -122,6 +122,7 @@ pub(crate) fn apply(f: &Facts) -> Result<Outcome, Error> {
     definitions(f, &v, &mut found)?;
     let (definition_uses, solvable, canonical) = implementations(f, &v, &catalog, &mut found)?;
     memberships(f, &v, &mut found)?;
+    shorthand_operands(f, &v, &mut found)?;
     relational_chain(f, &v, &mut found)?;
     combinations(f, &v, &mut found)?;
     restrictions(f, &v, &mut found)?;
@@ -3632,6 +3633,115 @@ fn membership_types(f: &Facts, types: &Relation) -> Result<Relation, Error> {
     tuples.or(&values)?.and(&constant("type", "Boolean"))
 }
 
+/// `{expression, type}`: the type of each shorthand's operand that is a relation, its own, or a
+/// tuple, the relation type of its heading, since the shorthand takes it as the relation of it.
+fn as_relation_types(f: &Facts, chain: &Chain, types: &Relation) -> Result<Relation, Error> {
+    /*
+        const operands: Relation {expression: Integer, type: Text} =
+            f.as_relations
+            join (types rename {expression as operand})
+            project {expression, type};
+
+        const tuples: Relation {expression: Integer, type: Text} =
+            operands matching tuple_types{operands project {type}};
+
+        const as_relation_types: Relation {expression: Integer, type: Text} = union{
+            operands matching chain.relation_types,
+            types_of_headings{
+                attributes: tuples
+                    join headings_of_tuple_types{tuples project {type}}
+                    project {expression, attribute, attribute_type as type},
+                expressions: tuples project {expression},
+            },
+        };
+    */
+    let operands = f
+        .as_relations
+        .and(&types.rename("expression", "operand")?)?
+        .project(&["expression", "type"])?;
+    let tuples = operands.and(&tuple_types(&operands.project(&["type"])?)?)?;
+    let attributes = tuples
+        .and(&headings_of_tuple_types(&tuples.project(&["type"])?)?)?
+        .project(&["expression", "attribute", "attribute_type"])?
+        .rename("attribute_type", "type")?;
+    operands.and(&chain.relation_types)?.or(&types_of_headings(
+        &attributes,
+        &tuples.project(&["expression"])?,
+    )?)
+}
+
+/// `not_relations`, operands of operations that aren't relations, `{expression, …}`, split
+/// into those of operations the program wrote, and the targets of the shorthands the parser
+/// wrote those operations for, which are where `keywords` (`{expression, start, end}`) says
+/// their keywords are: the shorthand's, with `shorthand` added, but where a `where`,
+/// `matching`, or `not matching` picks the tuples the shorthand changes, which the program
+/// wrote, and which says what is wrong already.
+fn shorthands_apart(
+    f: &Facts,
+    keywords: &Relation,
+    not_relations: &Relation,
+) -> Result<(Relation, Relation), Error> {
+    /*
+        const written: Relation {expression: Integer, shorthand: Text, picked: Boolean} =
+            keywords join f.shorthands project {expression, shorthand, picked};
+
+        const own: Relation {…} = not_relations not matching written;
+
+        const targets: Relation {…} =
+            not_relations join (written where not picked project {expression, shorthand});
+    */
+    let written = keywords
+        .and(&f.shorthands)?
+        .project(&["expression", "shorthand", "picked"])?;
+    let own = not_relations.and_not(&written.project(&["expression"])?)?;
+    let targets = not_relations.and(
+        &written
+            .and(&constant("picked", false))?
+            .project(&["expression", "shorthand"])?,
+    )?;
+    Ok((own, targets))
+}
+
+/// Reports each shorthand's target, in `targets` (`{shorthand, type, start, end, …}`), that isn't
+/// the relation it changes.
+fn report_targets(found: &mut Vec<Diagnostic>, targets: &Relation) {
+    report(found, targets, |row| {
+        format!(
+            "`{}` changes a relation, but this is `{}`",
+            row.text("shorthand"),
+            row.text("type")
+        )
+    });
+}
+
+/// The operands of the shorthands that take a relation or a tuple must be one.
+fn shorthand_operands(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result<(), Error> {
+    /*
+        const unfit: Relation {
+            expression: Integer, operand: Integer, shorthand: Text, type: Text, start: Integer,
+            end: Integer,
+        } = f.as_relations
+            join (v.expression_types rename {expression as operand})
+            not matching v.chain.relation_types
+            not matching tuple_types{v.expression_types project {type}}
+            join (f.expression_spans rename {expression as operand});
+    */
+    let unfit = f
+        .as_relations
+        .and(&v.expression_types.rename("expression", "operand")?)?
+        .and_not(&v.chain.relation_types)?
+        .and_not(&tuple_types(&v.expression_types.project(&["type"])?)?)?
+        .and(&f.expression_spans.rename("expression", "operand")?)?;
+    report(found, &unfit, |row| {
+        format!(
+            "`{}` takes a relation or a tuple, but this is `{}`",
+            row.text("shorthand"),
+            row.text("type")
+        )
+    });
+    Ok(())
+}
+
 /// `{expression, type}`: the type of each extraction whose operand is a tuple with the
 /// attribute it names, or a value of a type with the component it names, which is that
 /// attribute's or that component's type.
@@ -3941,7 +4051,9 @@ fn combinations(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result
     let not_relations = c
         .operands
         .and_not(&v.chain.relation_types)?
+        .and_not(&c.tuples)?
         .and(&f.expression_spans.rename("expression", "operand")?)?;
+    let (not_relations, targets) = shorthands_apart(f, &f.combination_spans, &not_relations)?;
     report(found, &not_relations, |row| {
         format!(
             "`{}` takes relations, but this is `{}`",
@@ -3949,6 +4061,7 @@ fn combinations(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result
             row.text("type")
         )
     });
+    report_targets(found, &targets);
     let conflicting = c.conflicts.and(&f.combination_spans)?;
     report(found, &conflicting, |row| {
         format!(
@@ -4072,6 +4185,7 @@ fn restrictions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result
         .operands
         .and_not(&v.chain.relation_types)?
         .and(&f.expression_spans.rename("expression", "operand")?)?;
+    let (not_relations, targets) = shorthands_apart(f, &f.restriction_spans, &not_relations)?;
     report(found, &not_relations, |row| {
         format!(
             "`{}` takes relations, but this is `{}`",
@@ -4079,6 +4193,7 @@ fn restrictions(f: &Facts, v: &Variables, found: &mut Vec<Diagnostic>) -> Result
             row.text("type")
         )
     });
+    report_targets(found, &targets);
     let conflicting = r.conflicts.and(&f.restriction_spans)?;
     report(found, &conflicting, |row| {
         format!(
@@ -4898,8 +5013,12 @@ struct Chain {
     /// `{type}`: the types that are relation types.
     relation_types: Relation,
     /// `{expression, operator, type}`: the operations whose operands are relations, with the
-    /// operands' types.
+    /// operands' types, and those of `project`, `remove`, `rename`, `extend`, `replace`, `wrap`,
+    /// and `unwrap` whose operands are tuples, which take a tuple as the relation of it, and give
+    /// a tuple.
     relations: Relation,
+    /// `{expression}`: those operations whose operands are tuples.
+    tuples: Relation,
     /// `{expression, attribute, type}`: the attributes of those operands.
     attributes: Relation,
 }
@@ -4917,15 +5036,28 @@ impl Chain {
                 Relation{ {type: "Boolean"} },
             };
 
-            const relations: Relation {expression: Integer, operator: Text, type: Text} =
+            const tuples: Relation {expression: Integer, operator: Text, type: Text} =
                 f.chained
                 join (types rename {expression as operand})
-                matching relation_types
+                matching tuple_types{types project {type}}
+                matching Relation{
+                    {operator: "project"}, {operator: "remove"}, {operator: "rename"},
+                    {operator: "extend"}, {operator: "replace"}, {operator: "wrap"},
+                    {operator: "unwrap"},
+                }
                 project {expression, operator, type};
+
+            const relations: Relation {expression: Integer, operator: Text, type: Text} = union{
+                f.chained
+                    join (types rename {expression as operand})
+                    matching relation_types
+                    project {expression, operator, type},
+                tuples,
+            };
 
             const attributes: Relation {expression: Integer, attribute: Text, type: Text} =
                 relations
-                join headings
+                join union{headings, headings_of_tuple_types{tuples project {type}}}
                 project {expression, attribute, attribute_type as type};
 
             const tuple_headings: Relation {type: Text, attribute: Text, attribute_type: Text} =
@@ -4934,13 +5066,27 @@ impl Chain {
         let headings = headings_of_types(types)?;
         let relation_types =
             relation_types(&types.project(&["type"])?)?.or(&constant("type", "Boolean"))?;
+        let tupled = Relation::new(
+            vec![Attribute::new("operator", Type::Text)],
+            [
+                "project", "remove", "rename", "extend", "replace", "wrap", "unwrap",
+            ]
+            .map(|operator| vec![Value::from(operator)]),
+        )?;
+        let tuples = f
+            .chained
+            .and(&types.rename("expression", "operand")?)?
+            .and(&tuple_types(&types.project(&["type"])?)?)?
+            .and(&tupled)?
+            .project(&["expression", "operator", "type"])?;
         let relations = f
             .chained
             .and(&types.rename("expression", "operand")?)?
             .and(&relation_types)?
-            .project(&["expression", "operator", "type"])?;
+            .project(&["expression", "operator", "type"])?
+            .or(&tuples)?;
         let attributes = relations
-            .and(&headings)?
+            .and(&headings.or(&headings_of_tuple_types(&tuples.project(&["type"])?)?)?)?
             .project(&["expression", "attribute", "attribute_type"])?
             .rename("attribute_type", "type")?;
         let tuple_headings = headings_of_tuple_types(&attributes.project(&["type"])?)?;
@@ -4949,8 +5095,24 @@ impl Chain {
             tuple_headings,
             relation_types,
             relations,
+            tuples: tuples.project(&["expression"])?,
             attributes,
         })
+    }
+
+    /// `{expression, type}`: the type of each of the operations of `expressions`
+    /// (`{expression}`) with the attributes `attributes` (`{expression, attribute, type}`): a
+    /// relation type, or, for an operation on a tuple, a tuple type.
+    fn results(&self, attributes: &Relation, expressions: &Relation) -> Result<Relation, Error> {
+        /*
+            const results: Relation {expression: Integer, type: Text} = union{
+                types_of_headings{attributes, expressions: expressions not matching self.tuples},
+                tuple_types_of_headings{attributes, expressions: expressions matching self.tuples},
+            };
+        */
+        types_of_headings(attributes, &expressions.and_not(&self.tuples)?)?.or(
+            &tuple_types_of_headings(attributes, &expressions.and(&self.tuples)?)?,
+        )
     }
 
     /// `{operator, type, attribute, attribute_type}`: the attributes that `ungroup` spreads out of
@@ -5046,7 +5208,7 @@ fn grouping_types(f: &Facts, chain: &Chain) -> Result<Relation, Error> {
         .and(&gathered_types)?
         .project(&["expression", "name", "type"])?
         .rename("name", "attribute")?;
-    types_of_headings(&kept.or(&gathered_types)?, &fit)
+    chain.results(&kept.or(&gathered_types)?, &fit)
 }
 
 /// `{expression, type}`: the type of each `ungroup` and `unwrap` whose operand is a relation,
@@ -5103,7 +5265,7 @@ fn ungrouping_types(f: &Facts, chain: &Chain) -> Result<Relation, Error> {
             .and(&kept.project(&["expression", "attribute"])?)?
             .project(&["expression"])?,
     )?;
-    types_of_headings(&kept.or(&spread)?, &fit)
+    chain.results(&kept.or(&spread)?, &fit)
 }
 
 /// The attributes that `project`, `remove`, and `rename` keep, with the names they have in the
@@ -5298,7 +5460,7 @@ fn projection_types(f: &Facts, chain: &Chain) -> Result<Relation, Error> {
         )?
         .and_not(&p.clashes.project(&["expression"])?)?
         .project(&["expression"])?;
-    types_of_headings(&p.named.or(&p.others)?, &fit)
+    chain.results(&p.named.or(&p.others)?, &fit)
 }
 
 /// `{expression, type}`: the type of each `extend` or `replace` whose operand is a relation,
@@ -5372,7 +5534,7 @@ fn extension_types(f: &Facts, chain: &Chain, types: &Relation) -> Result<Relatio
         .attributes
         .and(&computations.project(&["expression"])?)?
         .and_not(&computed)?;
-    types_of_headings(&kept.or(&values)?, &fit)
+    chain.results(&kept.or(&values)?, &fit)
 }
 
 /// The operands of the combinations of relations, `join`, `times`, `intersect`, and `compose`,
@@ -5381,8 +5543,11 @@ struct Combinations {
     /// `{expression, operator, operand, type}`: each combination's operands whose types are
     /// known, with their types.
     operands: Relation,
-    /// `{expression}`: the combinations whose operands are all relations whose types are known.
+    /// `{expression}`: the combinations whose operands are all relations whose types are known,
+    /// and the `join`s, `times`es, and `compose`s whose operands are all tuples whose types are.
     typed: Relation,
+    /// `{expression}`: those whose operands are tuples, which give a tuple.
+    tuples: Relation,
     /// `{expression, attribute, type}`: the attributes of those combinations' operands, with
     /// their types.
     attributes: Relation,
@@ -5409,19 +5574,33 @@ impl Combinations {
                 expression: Integer, operator: Text, operand: Integer, type: Text,
             } = join{f.combinations, f.combination_operands, types rename {expression as operand}};
 
-            const typed: Relation {expression: Integer} =
+            const tuples: Relation {expression: Integer} =
                 f.combinations
+                matching Relation{ {operator: "join"}, {operator: "times"}, {operator: "compose"} }
                 not matching (
                     f.combination_operands
-                    not matching (operands matching chain.relation_types)
+                    not matching (operands matching tuple_types{operands project {type}})
                 )
                 project {expression};
+
+            const typed: Relation {expression: Integer} = union{
+                f.combinations
+                    not matching (
+                        f.combination_operands
+                        not matching (operands matching chain.relation_types)
+                    )
+                    project {expression},
+                tuples,
+            };
 
             const operand_attributes: Relation {
                 expression: Integer, operand: Integer, attribute: Text, type: Text,
             } = operands
                 matching typed
-                join chain.headings
+                join union{
+                    chain.headings,
+                    headings_of_tuple_types{operands matching tuples project {type}},
+                }
                 project {expression, operand, attribute, attribute_type as type};
 
             const attributes: Relation {expression: Integer, attribute: Text, type: Text} =
@@ -5462,15 +5641,36 @@ impl Combinations {
             .combinations
             .and(&f.combination_operands)?
             .and(&types.rename("expression", "operand")?)?;
-        let typed = f.combinations.project(&["expression"])?.and_not(
-            &f.combination_operands
-                .and_not(&operands.and(&chain.relation_types)?.project(&["operand"])?)?
-                .project(&["expression"])?,
+        let combined = Relation::new(
+            vec![Attribute::new("operator", Type::Text)],
+            ["join", "times", "compose"].map(|operator| vec![Value::from(operator)]),
         )?;
+        let tuple_operands = operands.and(&tuple_types(&operands.project(&["type"])?)?)?;
+        let tuples = f
+            .combinations
+            .and(&combined)?
+            .project(&["expression"])?
+            .and_not(
+                &f.combination_operands
+                    .and_not(&tuple_operands.project(&["operand"])?)?
+                    .project(&["expression"])?,
+            )?;
+        let typed = f
+            .combinations
+            .project(&["expression"])?
+            .and_not(
+                &f.combination_operands
+                    .and_not(&operands.and(&chain.relation_types)?.project(&["operand"])?)?
+                    .project(&["expression"])?,
+            )?
+            .or(&tuples)?;
+        let headings = chain.headings.or(&headings_of_tuple_types(
+            &tuple_operands.and(&tuples)?.project(&["type"])?,
+        )?)?;
         let operand_attributes = operands
             .and(&typed)?
             .project(&["expression", "operand", "type"])?
-            .and(&chain.headings)?
+            .and(&headings)?
             .project(&["expression", "operand", "attribute", "attribute_type"])?
             .rename("attribute_type", "type")?;
         let attributes = operand_attributes.project(&["expression", "attribute", "type"])?;
@@ -5497,6 +5697,7 @@ impl Combinations {
         Ok(Combinations {
             operands,
             typed,
+            tuples,
             attributes,
             conflicts,
             shared,
@@ -5558,14 +5759,16 @@ fn combination_types(f: &Facts, chain: &Chain, types: &Relation) -> Result<Relat
 
         const fit: Relation {expression: Integer} = c.typed minus broken{c, f};
 
-        const combination_types: Relation {expression: Integer, type: Text} = types_of_headings{
-            attributes: union{
-                c.attributes not matching (f.combinations where operator = "compose"),
-                c.attributes
-                    matching (f.combinations where operator = "compose")
-                    not matching c.shared,
-            },
-            expressions: fit,
+        const attributes: Relation {expression: Integer, attribute: Text, type: Text} = union{
+            c.attributes not matching (f.combinations where operator = "compose"),
+            c.attributes
+                matching (f.combinations where operator = "compose")
+                not matching c.shared,
+        };
+
+        const combination_types: Relation {expression: Integer, type: Text} = union{
+            types_of_headings{attributes, expressions: fit not matching c.tuples},
+            tuple_types_of_headings{attributes, expressions: fit matching c.tuples},
         };
     */
     let c = Combinations::new(f, chain, types)?;
@@ -5578,7 +5781,8 @@ fn combination_types(f: &Facts, chain: &Chain, types: &Relation) -> Result<Relat
         .attributes
         .and_not(&composed)?
         .or(&c.attributes.and(&composed)?.and_not(&c.shared)?)?;
-    types_of_headings(&attributes, &fit)
+    types_of_headings(&attributes, &fit.and_not(&c.tuples)?)?
+        .or(&tuple_types_of_headings(&attributes, &fit.and(&c.tuples)?)?)
 }
 
 /// The operands of the restrictions of one relation by another, `matching`, `not matching`,
@@ -8222,7 +8426,8 @@ impl Variables {
                 .or(&closure_types(&chain)?)?
                 .or(&where_types(&chain)?)?
                 .or(&relation_comparison_types(f, &chain, &expression_types)?)?
-                .or(&image_types(f, &chain, &expression_types)?)?;
+                .or(&image_types(f, &chain, &expression_types)?)?
+                .or(&as_relation_types(f, &chain, &expression_types)?)?;
             let function_values = FunctionValues::new(f, &functions)?;
             let more = more.or(&function_values.types)?;
 

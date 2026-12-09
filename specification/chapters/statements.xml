@@ -199,6 +199,15 @@ procedure greet{stream: WriteStream, name: Text} [
       get the attributes' new values, worked out from each tuple (see <ref to="extension"/>).</item>
     </list>
 
+    <p>Where <code>insert</code>, <code>d_insert</code>, <code>delete</code>, or
+    <code>i_delete</code> takes a relation, it takes a tuple too, as the relation of it:
+    <code>insert names {name: "Ann"};</code> is <code>insert names Relation{ {name: "Ann"}
+    };</code>, a variable's tuple as a literal's (see <ref to="relation-literals"/>). This is
+    the statement's, not a tuple taken for a relation elsewhere: <code>union</code> in an
+    expression takes only relations. And <code>update T replace {…};</code> changes a tuple
+    variable too, as <code>T := T replace {…};</code> (see <ref to="tuple-operations"/>), with
+    nothing to pick the tuples it changes, since a tuple has no tuples of its own.</p>
+
     <p>Each keyword starts the statement only where a name follows it, so <code>update :=
     3;</code> still assigns a variable named <code>update</code>. Without the <code>;</code>,
     each also gives a relation-valued attribute its new value in <code>replace</code>'s braces,

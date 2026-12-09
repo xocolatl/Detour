@@ -2499,6 +2499,12 @@ impl<'c> Generator<'c> {
             Expression::Combination { .. } => return self.combination(scope, value),
             Expression::Restriction { .. } => return self.restriction(scope, value),
             Expression::Image { .. } => return self.image(scope, value),
+            Expression::AsRelation { operand, .. } => {
+                return match self.tuple_operand(scope, operand)? {
+                    Some(relation) => Ok(relation),
+                    None => self.value(scope, operand, ty),
+                };
+            }
             Expression::If {
                 condition,
                 then,
@@ -2629,6 +2635,10 @@ impl<'c> Generator<'c> {
             Expression::Restriction { .. } => Ok(format!("&{}", self.restriction(scope, value)?)),
             Expression::Image { .. } if is_copy(ty) => self.image(scope, value),
             Expression::Image { .. } => Ok(format!("&{}", self.image(scope, value)?)),
+            Expression::AsRelation { operand, .. } => match self.tuple_operand(scope, operand)? {
+                Some(relation) => Ok(format!("&{relation}")),
+                None => self.argument(scope, operand, ty),
+            },
             Expression::If { .. } if is_copy(ty) => self.value(scope, value, ty),
             Expression::If {
                 condition,
@@ -2691,6 +2701,18 @@ impl<'c> Generator<'c> {
             return internal("an operation of the relational chain without a type");
         };
 
+        // An operation on a tuple is the operation on the relation of it, whose one tuple it
+        // gives.
+        if let Some(heading) = operand_type.strip_prefix("Tuple ") {
+            let relation_type = format!("Relation {heading}");
+            let relation = format!(
+                "&::detour_runtime::relation_of({})",
+                self.argument(scope, operand, &operand_type)?
+            );
+            let result = self.operation_on(scope, operation, &relation, &relation_type)?;
+            return Ok(format!("::detour_runtime::tuple_from(&{result})"));
+        }
+
         // A Boolean is a relation with no attributes, so the only operations it can be the
         // operand of are those that name none of its attributes. Those that name none at all
         // leave it as it is, and `extend` takes it as the relation it is.
@@ -2716,6 +2738,26 @@ impl<'c> Generator<'c> {
             ),
             _ => self.argument(scope, operand, &operand_type)?,
         };
+        let result = self.operation_on(scope, operation, &relation, &operand_type)?;
+
+        // A result with no attributes is a Boolean.
+        Ok(if ty == "Boolean" {
+            format!("::detour_runtime::as_boolean(&{result})")
+        } else {
+            result
+        })
+    }
+
+    /// `operation`, an operation of the relational chain, applied to `relation`, the Rust for its
+    /// operand, a relation of type `operand_type`, as a Rust expression whose value is the
+    /// relation it gives.
+    fn operation_on(
+        &self,
+        scope: &Scope,
+        operation: &Expression,
+        relation: &str,
+        operand_type: &str,
+    ) -> Result<String, InternalError> {
         let names = |names: &[Name]| -> String {
             let names: Vec<String> = names
                 .iter()
@@ -2754,7 +2796,7 @@ impl<'c> Generator<'c> {
             }
             Expression::Tclose { .. } => format!("::detour_runtime::tclose({relation})"),
             Expression::Where { condition, .. } => {
-                self.restricted(scope, &relation, &operand_type, condition)?
+                self.restricted(scope, relation, operand_type, condition)?
             }
             Expression::Project { attributes, .. } => format!(
                 "::detour_runtime::project({relation}, &[{}])",
@@ -2769,20 +2811,14 @@ impl<'c> Generator<'c> {
                 renamings(attributes)
             ),
             Expression::Extend { attributes, .. } => {
-                self.extension(scope, "extend", &relation, &operand_type, attributes)?
+                self.extension(scope, "extend", relation, operand_type, attributes)?
             }
             Expression::Replace { attributes, .. } => {
-                self.extension(scope, "replace", &relation, &operand_type, attributes)?
+                self.extension(scope, "replace", relation, operand_type, attributes)?
             }
             _ => return internal("an operation of the relational chain that isn't one"),
         };
-
-        // A result with no attributes is a Boolean.
-        Ok(if ty == "Boolean" {
-            format!("::detour_runtime::as_boolean(&{result})")
-        } else {
-            result
-        })
+        Ok(result)
     }
 
     /// A combination of relations, as a Rust expression whose value is its result. Its
@@ -2798,12 +2834,38 @@ impl<'c> Generator<'c> {
         else {
             return internal("a combination that isn't one");
         };
-        if self.planned_as_join(combination) {
-            return self.joined(scope, combination);
-        }
         let Some(ty) = self.checked().expression_type(&combination.span()) else {
             return internal("a combination without a type");
         };
+
+        // A `join`, `times`, or `compose` of tuples is that of the relations of them, whose one
+        // tuple it gives, which `join` and `compose` of tuples that disagree don't have.
+        if ty.starts_with("Tuple ") {
+            let mut relations = Vec::new();
+            for operand in operands {
+                let Some(operand_type) = self.checked().expression_type(&operand.span()) else {
+                    return internal("an operand without a type");
+                };
+                relations.push(format!(
+                    "&::detour_runtime::relation_of({})",
+                    self.argument(scope, operand, &operand_type)?
+                ));
+            }
+            let combined = match (operator, &relations[..]) {
+                (Combiner::Compose, [left, right]) => {
+                    format!("::detour_runtime::compose({left}, {right})")
+                }
+                (Combiner::Compose, _) => return internal("`compose` without two operands"),
+                _ => format!("::detour_runtime::join(&[{}])", relations.join(", ")),
+            };
+            return Ok(format!(
+                "::detour_runtime::combined_tuple(&{combined}, {:?})",
+                operator.keyword()
+            ));
+        }
+        if self.planned_as_join(combination) {
+            return self.joined(scope, combination);
+        }
 
         let mut relations = Vec::new();
         for operand in operands {
@@ -3482,6 +3544,25 @@ impl<'c> Generator<'c> {
         } else {
             self.argument(scope, operand, &ty)
         }
+    }
+
+    /// The relation of `operand`, a shorthand's operand, as a Rust expression, if it is a tuple,
+    /// which the shorthand takes as the relation of it, and `None` if it is a relation.
+    fn tuple_operand(
+        &self,
+        scope: &Scope,
+        operand: &Expression,
+    ) -> Result<Option<String>, InternalError> {
+        let Some(ty) = self.checked().expression_type(&operand.span()) else {
+            return internal("a shorthand's operand without a type");
+        };
+        if !ty.starts_with("Tuple ") {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "::detour_runtime::relation_of({})",
+            self.argument(scope, operand, &ty)?
+        )))
     }
 
     /// An `extend` or a `replace`, as the call of `function` in the runtime, on `relation`, the
