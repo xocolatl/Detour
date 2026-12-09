@@ -1019,13 +1019,16 @@ count{owners extend {total := sum{qty * price per image owned}} where total = 10
   </section>
 
   <section id="text-operations">
-    <title>Operations on Texts</title>
+    <title>Operations on Texts and Binaries</title>
 
     <p><var>a</var> <code>||</code> <var>b</var> takes Text operands, and produces the Text
-    made of the characters of <var>a</var> followed by those of <var>b</var>.</p>
+    made of the characters of <var>a</var> followed by those of <var>b</var>, or Binary
+    operands, and produces the Binary made of the bytes of <var>a</var> followed by those of
+    <var>b</var>.</p>
 
     <example kind="expressions">
 "Hello, " || "world!"      -- "Hello, world!"
+x"00ff" || x"10"           -- x"00ff10"
     </example>
   </section>
 

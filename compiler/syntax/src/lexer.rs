@@ -38,6 +38,10 @@ pub enum TokenKind {
     Text,
     /// A text literal with no closing quote before the end of the line.
     UnterminatedText,
+    /// A binary literal, `x"…"`, including its `x` and quotes.
+    Binary,
+    /// A binary literal with no closing quote before the end of the line.
+    UnterminatedBinary,
     /// From `--` to the end of the line, or from `/*` to its matching `*/`.
     Comment,
     /// A block comment with no matching `*/`, which runs to the end of the text.
@@ -91,6 +95,20 @@ pub fn lex(src: &str) -> Vec<Token> {
         } else if rest.starts_with("*/") && !rest.starts_with("*/*") {
             pos += "*/".len();
             TokenKind::UnmatchedCommentEnd
+        } else if rest.starts_with("x\"") || rest.starts_with("X\"") {
+            // A binary literal, whose `x` the parser requires in lower case. It has no escapes,
+            // so it ends at the next quote, or else at the end of the line.
+            let inner = &rest[2..];
+            match inner.find(['"', '\n', '\r']) {
+                Some(end) if inner[end..].starts_with('"') => {
+                    pos += 2 + end + 1;
+                    TokenKind::Binary
+                }
+                end => {
+                    pos += 2 + end.unwrap_or(inner.len());
+                    TokenKind::UnterminatedBinary
+                }
+            }
         } else if is_xid_start(c) || c == '_' {
             pos += len_while(rest, is_xid_continue);
             TokenKind::Word
@@ -272,6 +290,24 @@ mod tests {
         assert_eq!(kinds("1__0_"), [(Integer, "1__0_")]);
         assert_eq!(kinds("1_000.5_0e1_0"), [(Approximate, "1_000.5_0e1_0")]);
         assert_eq!(kinds("0e0"), [(Approximate, "0e0")]);
+    }
+
+    #[test]
+    fn binary_literals_are_quoted_after_an_x() {
+        assert_eq!(
+            kinds(r#"x"0020_f8" x"" X"ff""#),
+            [
+                (Binary, r#"x"0020_f8""#),
+                (Binary, r#"x"""#),
+                (Binary, r#"X"ff""#)
+            ]
+        );
+        assert_eq!(
+            kinds("x\"00\nx"),
+            [(UnterminatedBinary, "x\"00"), (Word, "x")]
+        );
+        // `x` followed by anything but a quote is a name.
+        assert_eq!(kinds("x \"a\""), [(Word, "x"), (Text, "\"a\"")]);
     }
 
     #[test]

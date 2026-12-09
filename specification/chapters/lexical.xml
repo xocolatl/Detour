@@ -313,6 +313,32 @@ procedure type{out: Text, stream: WriteStream} [
         <code>\u{…}</code>, or as themselves.</p>
       </note>
     </section>
+
+    <section id="binary-literals">
+      <title>Binary literals</title>
+
+      <grammar>
+        <production name="binary-literal"><t>x"</t> ( <nt>byte</nt> ( <t>_</t>? <nt>byte</nt> )* )? <t>"</t></production>
+        <production name="byte"><nt>hex-digit</nt> <nt>hex-digit</nt></production>
+      </grammar>
+
+      <p>A binary literal denotes a Binary (see <ref to="built-in-types"/>): the bytes it writes,
+      in order, each as two hexadecimal digits, in either case, so that it always has an even
+      number of them. <code>x""</code> is the Binary with no bytes. An underscore between two
+      whole bytes groups them, and means nothing else. The <code>x</code> is in lower case, as a
+      number's prefix is (see <ref to="integer-literals"/>), and a binary literal has no escapes,
+      and ends on the line it starts on, as a text literal does.</p>
+
+      <example kind="expressions">
+x"89504E47_0d0a1a0a"     -- x"89504e470d0a1a0a"
+x""
+      </example>
+
+      <p><code>x"123"</code> is an error, since it has an odd number of digits, and so is
+      <code>x"0_012"</code>, whose underscore splits a byte. So are <code>X"00"</code>, whose
+      <code>x</code> is in upper case, and <code>x"0g"</code>, whose <code>g</code> isn't a
+      hexadecimal digit.</p>
+    </section>
   </section>
 
   <section id="symbols">

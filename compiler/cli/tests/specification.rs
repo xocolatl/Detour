@@ -214,7 +214,7 @@ fn expected(line: &str) -> Option<String> {
         .collect();
 
     let literal = |token: &Token| match token.kind {
-        TokenKind::Integer | TokenKind::Approximate | TokenKind::Text => true,
+        TokenKind::Integer | TokenKind::Approximate | TokenKind::Text | TokenKind::Binary => true,
         TokenKind::Word => matches!(&text[token.span.clone()], "true" | "false"),
         _ => false,
     };

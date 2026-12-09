@@ -2477,8 +2477,8 @@ fn operators_take_operands_of_their_type() {
         Some("Text")
     );
 
-    // `+` and `-` take Integers or Approximates, so their operands must fit one of those
-    // together, as for `=`.
+    // `+` and `-` take Integers or Approximates, and `||` Texts or Binaries, so their operands
+    // must fit one of those together, as for `=`.
     assert_eq!(
         problems(&in_program(r#"var a := 1 + "x";"#)),
         [problem(
@@ -2489,8 +2489,8 @@ fn operators_take_operands_of_their_type() {
     assert_eq!(
         problems(&in_program(r#"var b := "x" || 1;"#)),
         [problem(
-            "`||` takes `Text`, but this operand is `Integer`",
-            "1"
+            "`||` doesn't take `Text` and `Integer`",
+            "\"x\" || 1"
         )]
     );
     assert_eq!(
@@ -2501,10 +2501,10 @@ fn operators_take_operands_of_their_type() {
     // An operator with one signature gives its result's type even when an operand is wrong,
     // so that the mistake is reported once.
     assert_eq!(
-        problems(&in_program(r#"var b := "x" || 1; var t: Text := b;"#)),
+        problems(&in_program(r#"var b := "x" div 1; var i: Integer := b;"#)),
         [problem(
-            "`||` takes `Text`, but this operand is `Integer`",
-            "1"
+            "`div` takes `Integer`, but this operand is `Text`",
+            "\"x\""
         )]
     );
 

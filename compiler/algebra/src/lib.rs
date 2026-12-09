@@ -42,8 +42,8 @@ pub use ops::{
 pub use relation::{Attribute, Relation, Tuple};
 pub use relconst::{Relconst, and_not_relconst, and_relconst};
 pub use value::{
-    Approximate, BigInteger, DefinedValue, Ephemeral, Heading, Procedure, RelationValue, Text,
-    TupleValue, Type, Value,
+    Approximate, BigInteger, Binary, DefinedValue, Ephemeral, Heading, Procedure, RelationValue,
+    Text, TupleValue, Type, Value,
 };
 
 /// An attribute name.

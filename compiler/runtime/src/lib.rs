@@ -25,8 +25,8 @@ use std::process::{self, ExitCode};
 use detour_algebra::{Attribute, Relconst, Undefined, operators};
 
 pub use detour_algebra::{
-    Approximate, DefinedValue, Ephemeral, Heading, Integer, Operator, Procedure, Relation, Text,
-    TupleValue, Type, Value,
+    Approximate, Binary, DefinedValue, Ephemeral, Heading, Integer, Operator, Procedure, Relation,
+    Text, TupleValue, Type, Value,
 };
 
 /// What the runtime supplies to a program: one field for each attribute of the heading of the
@@ -220,10 +220,21 @@ pub fn concatenate(left: &Text, right: &Text) -> Text {
     operators::concatenate(left, right)
 }
 
+/// Binary's operations.
+pub mod binary {
+    use detour_algebra::{Binary, operators};
+
+    /// Binary `||`.
+    #[inline]
+    pub fn concatenate(left: &Binary, right: &Binary) -> Binary {
+        operators::concatenate_binary(left, right)
+    }
+}
+
 /// `to_text{value}`: the text of a value of one of the built-in types, its literal. A Text's is
 /// itself, which the prelude says in Detour.
 pub mod to_text {
-    use detour_algebra::{Approximate, Integer, Text};
+    use detour_algebra::{Approximate, Binary, Integer, Text};
 
     /// A Boolean's text: `true` or `false`.
     #[inline]
@@ -241,6 +252,12 @@ pub mod to_text {
     /// always has an exponent, as `5e-1` and `5.25e0` do.
     #[inline]
     pub fn approximate(value: Approximate) -> Text {
+        Text::from(value.to_string())
+    }
+
+    /// A Binary's text: `x"`, two lower-case hexadecimal digits for each byte, and `"`.
+    #[inline]
+    pub fn binary(value: &Binary) -> Text {
         Text::from(value.to_string())
     }
 }
@@ -751,7 +768,8 @@ fn attributes(heading: &[(&str, Type)]) -> Vec<Attribute> {
 /// compute read them. The checker makes sure each attribute is read as its own type.
 pub mod attribute {
     use detour_algebra::{
-        Approximate, DefinedValue, Ephemeral, Integer, Procedure, Relation, Text, TupleValue, Value,
+        Approximate, Binary, DefinedValue, Ephemeral, Integer, Procedure, Relation, Text,
+        TupleValue, Value,
     };
 
     /// An Integer, which a value holds in one of two forms (see [`Value`]), so it is given
@@ -766,6 +784,13 @@ pub mod attribute {
         match value {
             Value::Text(text) => text,
             other => unreachable!("{other} read as a Text"),
+        }
+    }
+
+    pub fn binary(value: &Value) -> &Binary {
+        match value {
+            Value::Binary(binary) => binary,
+            other => unreachable!("{other} read as a Binary"),
         }
     }
 
@@ -834,6 +859,12 @@ impl FromValue for Integer {
 impl FromValue for Text {
     fn from_value(value: &Value) -> Self {
         attribute::text(value).clone()
+    }
+}
+
+impl FromValue for Binary {
+    fn from_value(value: &Value) -> Self {
+        attribute::binary(value).clone()
     }
 }
 

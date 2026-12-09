@@ -32,7 +32,7 @@
 //! which is a relation of degree zero, so the two are the same relation. That value is a Boolean, and `not`, `and`, and `or` are operators on
 //! Booleans like the others.
 
-use crate::{Integer, Text, Type, Value};
+use crate::{Binary, Integer, Text, Type, Value};
 
 /// The operators built into the language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -186,13 +186,14 @@ impl Operator {
     /// The types the roles can have together: one list per signature, in role order. In every
     /// signature, the type of any one role determines the others'.
     pub fn signatures(self) -> &'static [&'static [Type]] {
-        use Type::{Approximate, Boolean, Ephemeral, Integer, Text};
+        use Type::{Approximate, Binary, Boolean, Ephemeral, Integer, Text};
         match self {
             Operator::Equal | Operator::NotEqual => &[
                 &[Boolean, Boolean],
                 &[Integer, Integer],
                 &[Text, Text],
                 &[Approximate, Approximate],
+                &[Binary, Binary],
                 &[Ephemeral, Ephemeral],
             ],
             Operator::Less
@@ -212,7 +213,7 @@ impl Operator {
             ],
             Operator::Divide | Operator::Modulo => &[&[Integer, Integer, Integer]],
             Operator::Quotient => &[&[Approximate, Approximate, Approximate]],
-            Operator::Concatenate => &[&[Text, Text, Text]],
+            Operator::Concatenate => &[&[Text, Text, Text], &[Binary, Binary, Binary]],
             Operator::Not => &[&[Boolean, Boolean]],
             Operator::And | Operator::Or | Operator::Xor | Operator::Implies => {
                 &[&[Boolean, Boolean, Boolean]]
@@ -281,7 +282,7 @@ impl Operator {
     /// `key` must be one of [`Operator::keys`], and the values must have the types of one of
     /// the operator's signatures.
     pub fn evaluate(self, key: &[usize], known: &[&Value], out: &mut Vec<Value>) -> bool {
-        use Value::{Approximate as A, Boolean as B, Integer as I, Text as T};
+        use Value::{Approximate as A, Binary as Y, Boolean as B, Integer as I, Text as T};
 
         let found = match (self, key, known) {
             // Comparisons with both values known add nothing; the pair is in the relation or
@@ -329,6 +330,13 @@ impl Operator {
             (Operator::Concatenate, [1, 2], [T(r), T(whole)]) => {
                 whole.strip_suffix(r.as_str()).map(|rest| T(rest.into()))
             }
+            (Operator::Concatenate, [0, 1], [Y(l), Y(r)]) => Some(Y(concatenate_binary(l, r))),
+            (Operator::Concatenate, [0, 2], [Y(l), Y(whole)]) => whole
+                .strip_prefix(l.as_bytes())
+                .map(|rest| Y(rest.to_vec().into())),
+            (Operator::Concatenate, [1, 2], [Y(r), Y(whole)]) => whole
+                .strip_suffix(r.as_bytes())
+                .map(|rest| Y(rest.to_vec().into())),
 
             (Operator::Not, [_], [B(x)]) => Some(B(!x)),
             (Operator::And, [0, 1], [B(l), B(r)]) => Some(B(*l && *r)),
@@ -355,7 +363,7 @@ impl Operator {
     /// Whether the relation has the tuple with these values, one for each role, in role order.
     /// The values must have the types of one of the operator's signatures.
     pub fn contains(self, values: &[&Value]) -> bool {
-        use Value::{Approximate as A, Boolean as B, Integer as I, Text as T};
+        use Value::{Approximate as A, Binary as Y, Boolean as B, Integer as I, Text as T};
 
         match (self, values) {
             (_, [x, y]) if self.complement().is_some() => self.compares(x, y),
@@ -384,6 +392,11 @@ impl Operator {
                 whole.len() == l.len() + r.len()
                     && whole.starts_with(l.as_str())
                     && whole.ends_with(r.as_str())
+            }
+            (Operator::Concatenate, [Y(l), Y(r), Y(whole)]) => {
+                whole.len() == l.len() + r.len()
+                    && whole.starts_with(l.as_bytes())
+                    && whole.ends_with(r.as_bytes())
             }
             (Operator::Not, [B(x), B(y)]) => x != y,
             (Operator::And, [B(l), B(r), B(result)]) => *result == (*l && *r),
@@ -519,6 +532,15 @@ pub fn divide(left: &Integer, right: &Integer) -> Result<Integer, Undefined> {
 #[inline]
 pub fn modulo(left: &Integer, right: &Integer) -> Result<Integer, Undefined> {
     left.modulo(right).ok_or(Undefined::DivisionByZero)
+}
+
+/// Binary `left || right`: the bytes of `left` followed by those of `right`.
+pub fn concatenate_binary(left: &Binary, right: &Binary) -> Binary {
+    let mut joined = Vec::with_capacity(left.len() + right.len());
+    joined.extend_from_slice(left);
+    joined.extend_from_slice(right);
+
+    Binary::from(joined)
 }
 
 /// `left || right`: the characters of `left` followed by those of `right`.
@@ -737,6 +759,7 @@ mod tests {
     fn every_key_completes_tuples_the_relation_contains() {
         let integers = [-7, -2, -1, 0, 1, 2, 3, 7, i64::MAX, i64::MIN];
         let texts = ["", "a", "ab", "b"];
+        let binaries: [&[u8]; 4] = [&[], &[0], &[0, 255], &[255]];
         let approximates = [
             -2.5,
             -1.0,
@@ -756,6 +779,10 @@ mod tests {
                         Type::Boolean => vec![Value::Boolean(false), Value::Boolean(true)],
                         Type::Integer => integers.iter().map(|&i| Value::from(i)).collect(),
                         Type::Text => texts.iter().map(|&t| Value::from(t)).collect(),
+                        Type::Binary => binaries
+                            .iter()
+                            .map(|&b| Value::from(Binary::from(b.to_vec())))
+                            .collect(),
                         Type::Approximate => approximates
                             .iter()
                             .map(|&a| Value::from(Approximate::new(a).unwrap()))

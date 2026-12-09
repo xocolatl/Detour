@@ -89,6 +89,11 @@
         <cell><ref to="text-literals"/>, <ref to="text-operations"/></cell>
       </row>
       <row>
+        <cell>Binary</cell>
+        <cell>the sequences of bytes, of any length, including the empty one</cell>
+        <cell><ref to="binary-literals"/>, <ref to="text-operations"/></cell>
+      </row>
+      <row>
         <cell>Ephemeral</cell>
         <cell>the values that name what exists only while the program runs, each of one of
         its subtypes; so far, Stream</cell>

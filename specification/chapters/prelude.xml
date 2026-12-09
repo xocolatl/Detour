@@ -13,6 +13,7 @@ type Boolean;
 type Integer;
 type Text;
 type Approximate;
+type Binary;
 
 type Ephemeral;
 
@@ -20,11 +21,13 @@ function equal{left: Boolean, right: Boolean} -> Boolean;
 function equal{left: Integer, right: Integer} -> Boolean;
 function equal{left: Text, right: Text} -> Boolean;
 function equal{left: Approximate, right: Approximate} -> Boolean;
+function equal{left: Binary, right: Binary} -> Boolean;
 function equal{left: Ephemeral, right: Ephemeral} -> Boolean;
 function not_equal{left: Boolean, right: Boolean} -> Boolean;
 function not_equal{left: Integer, right: Integer} -> Boolean;
 function not_equal{left: Text, right: Text} -> Boolean;
 function not_equal{left: Approximate, right: Approximate} -> Boolean;
+function not_equal{left: Binary, right: Binary} -> Boolean;
 function not_equal{left: Ephemeral, right: Ephemeral} -> Boolean;
 function less{left: Integer, right: Integer} -> Boolean;
 function less{left: Text, right: Text} -> Boolean;
@@ -55,6 +58,7 @@ function modulo{left: Integer, right: Integer} -> Integer;
 function quotient{left: Approximate, right: Approximate} -> Approximate;
 
 function concatenate{left: Text, right: Text} -> Text;
+function concatenate{left: Binary, right: Binary} -> Binary;
 
 function to_text{value: Boolean} -> Text;
 function to_text{value: Integer} -> Text;
@@ -62,6 +66,7 @@ function to_text{value: Text} -> Text [
     value
 ];
 function to_text{value: Approximate} -> Text;
+function to_text{value: Binary} -> Text;
 
 function count{relation: Relation {...}} -> Integer;
 
@@ -129,16 +134,18 @@ function atan2{y: Approximate, x: Approximate} -> Approximate;
   Booleans, describe (see <ref to="integer-operations"/>, <ref to="approximate-operations"/>,
   <ref to="text-operations"/>, and <ref to="boolean-operations"/>).</p>
 
-  <p><code>to_text</code> gives the text of a Boolean, an Integer, an Approximate, or a Text:
-  its literal (see <ref to="literals"/>), as <code>true</code>'s is "true", <code>-7</code>'s
-  "-7", and <code>5e-1</code>'s "5e-1", the shortest that reads back as the same value, with
-  its exponent always there; but a Text's text is itself, not its quoted literal. No other type
-  has one yet.</p>
+  <p><code>to_text</code> gives the text of a Boolean, an Integer, an Approximate, a Binary, or
+  a Text: its literal (see <ref to="literals"/>), as <code>true</code>'s is "true",
+  <code>-7</code>'s "-7", and <code>5e-1</code>'s "5e-1", the shortest that reads back as the
+  same value, with its exponent always there, and a Binary's its digits in lower case, without
+  underscores; but a Text's text is itself, not its quoted literal. No other type has one
+  yet.</p>
 
-  <example kind="program" exit="0" output="-7 is -7&#10;2.5e-1 true&#10;">
+  <example kind="program" exit="0" output="-7 is -7&#10;2.5e-1 true&#10;x&quot;0aff&quot;&#10;">
 program {output} [
     call write_line{stream: output, line: "-7 is " || to_text{-7}};
     call write_line{stream: output, line: to_text{1e0 / 4e0} || " " || to_text{2 &lt; 3}};
+    call write_line{stream: output, line: to_text{x"0A_ff"}};
 ];
   </example>
 

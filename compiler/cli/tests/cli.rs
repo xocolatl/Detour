@@ -829,6 +829,43 @@ program {output} [
 }
 
 #[test]
+fn binaries_are_written_compared_and_joined() {
+    // A Binary's literal, in any case and grouped, its text, `=`, `<>`, and `||`, in routines,
+    // relations, and variables.
+    let file = program(
+        "binaries.detour",
+        r#"const header = x"89504E47_0d0a1a0a";
+
+function joined{a: Binary, b: Binary} -> Binary [
+    a || b
+];
+
+program {output} [
+    call write_line{stream: output, line: to_text{header}};
+    call write_line{stream: output, line: to_text{x""}};
+    call write_line{stream: output, line: to_text{joined{a: x"00", b: x"FF_01"}}};
+    call write_line{stream: output, line: to_text{x"0001" = x"00" || x"01"}};
+    call write_line{stream: output, line: to_text{x"00" <> x"0000"}};
+    const files = Relation{ {name: "a.png", magic: header}, {name: "b.gif", magic: x"474946"} };
+    call write_line{
+        stream: output,
+        line: value_from{files where magic = x"89504e470d0a1a0a" project {name}},
+    };
+    var b := x"ab";
+    b := b || b;
+    call write_line{stream: output, line: to_text{b}};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "x\"89504e470d0a1a0a\"\nx\"\"\nx\"00ff01\"\ntrue\ntrue\na.png\nx\"abab\"\n"
+    );
+}
+
+#[test]
 fn keys_hold_of_every_value_given_and_a_broken_one_halts_the_program() {
     // Every value a variable or constant with keys is given is checked, by its declaration, an
     // assignment, a shorthand, or a call it is passed to as `var` or `out`, and every component

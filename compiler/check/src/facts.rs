@@ -1991,6 +1991,9 @@ impl Rows {
 
         match expression {
             Expression::Integer { .. } => self.literals.push(vec![id.into(), "Integer".into()]),
+            Expression::BinaryLiteral { .. } => {
+                self.literals.push(vec![id.into(), "Binary".into()]);
+            }
             Expression::Approximate { digits, .. } => {
                 self.literals.push(vec![id.into(), "Approximate".into()]);
                 self.approximate_literals

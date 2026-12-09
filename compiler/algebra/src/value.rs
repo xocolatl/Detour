@@ -38,6 +38,7 @@ pub enum Type {
     Integer,
     Text,
     Approximate,
+    Binary,
     /// The ephemeral values, the numbers of what the runtime has open, such as streams: which
     /// kind of thing each is, and what can be done with it, is the checker's concern.
     Ephemeral,
@@ -60,16 +61,19 @@ impl Type {
     /// Boolean has two, and Approximate one for each binary64 bit pattern but the infinities,
     /// the NaNs, and negative zero. There are as many tuples of a tuple type as combinations of
     /// its attributes' values, and a relation of a relation type is any set of its tuples.
-    /// Integer and Text have infinitely many, and so do ephemeral values, whose numbers aren't
+    /// Integer, Text, and Binary have infinitely many, and so do ephemeral values, whose numbers aren't
     /// bounded. A type with a definition is taken to have infinitely many, since which of its
     /// components' values its constraints allow isn't the engine's to know.
     pub fn count(&self) -> Option<u128> {
         match self {
             Type::Boolean => Some(2),
             Type::Approximate => Some((1 << 64) - (1 << 53) - 1),
-            Type::Integer | Type::Text | Type::Ephemeral | Type::Procedure | Type::Defined(_) => {
-                None
-            }
+            Type::Integer
+            | Type::Text
+            | Type::Binary
+            | Type::Ephemeral
+            | Type::Procedure
+            | Type::Defined(_) => None,
             Type::Tuple(heading) => combinations(heading),
             Type::Relation(heading) => {
                 let tuples = combinations(heading)?;
@@ -123,10 +127,11 @@ impl Type {
                     })
                     .collect()
             }
-            // Integer, Text, ephemeral values, procedure values, and the values of types with
-            // definitions have infinitely many values, and Approximate more than the limit.
+            // Integer, Text, Binary, ephemeral values, procedure values, and the values of types
+            // with definitions have infinitely many values, and Approximate more than the limit.
             Type::Integer
             | Type::Text
+            | Type::Binary
             | Type::Ephemeral
             | Type::Procedure
             | Type::Approximate
@@ -174,6 +179,7 @@ impl fmt::Display for Type {
             Type::Integer => f.write_str("Integer"),
             Type::Text => f.write_str("Text"),
             Type::Approximate => f.write_str("Approximate"),
+            Type::Binary => f.write_str("Binary"),
             Type::Ephemeral => f.write_str("Ephemeral"),
             Type::Procedure => f.write_str("Procedure"),
             Type::Tuple(heading) => write!(f, "Tuple {heading}"),
@@ -238,6 +244,7 @@ pub enum Value {
     BigInteger(BigInteger),
     Text(Text),
     Approximate(Approximate),
+    Binary(Binary),
     Relation(RelationValue),
     Ephemeral(Ephemeral),
     Procedure(Procedure),
@@ -470,6 +477,7 @@ impl Value {
             | (Value::Integer(_) | Value::BigInteger(_), Type::Integer)
             | (Value::Text(_), Type::Text)
             | (Value::Approximate(_), Type::Approximate)
+            | (Value::Binary(_), Type::Binary)
             | (Value::Ephemeral(_), Type::Ephemeral)
             | (Value::Procedure(_), Type::Procedure) => true,
             (Value::Relation(relation), Type::Relation(heading)) => {
@@ -489,6 +497,7 @@ impl Value {
             Value::Integer(_) | Value::BigInteger(_) => Type::Integer,
             Value::Text(_) => Type::Text,
             Value::Approximate(_) => Type::Approximate,
+            Value::Binary(_) => Type::Binary,
             Value::Relation(relation) => Type::Relation(relation.heading()),
             Value::Ephemeral(_) => Type::Ephemeral,
             Value::Procedure(_) => Type::Procedure,
@@ -520,6 +529,7 @@ impl Value {
             Value::Procedure(_) => 6,
             Value::Tuple(_) => 7,
             Value::Defined(_) => 8,
+            Value::Binary(_) => 9,
         }
     }
 
@@ -546,6 +556,7 @@ impl Ord for Value {
             (Value::Text(left), Value::Text(right)) => left.cmp(right),
             (Value::Boolean(left), Value::Boolean(right)) => left.cmp(right),
             (Value::Approximate(left), Value::Approximate(right)) => left.cmp(right),
+            (Value::Binary(left), Value::Binary(right)) => left.cmp(right),
             (Value::Relation(left), Value::Relation(right)) => left.cmp(right),
             (Value::Ephemeral(left), Value::Ephemeral(right)) => left.cmp(right),
             (Value::Procedure(left), Value::Procedure(right)) => left.cmp(right),
@@ -748,6 +759,12 @@ impl From<Text> for Value {
     }
 }
 
+impl From<Binary> for Value {
+    fn from(binary: Binary) -> Self {
+        Value::Binary(binary)
+    }
+}
+
 impl From<&str> for Value {
     fn from(s: &str) -> Self {
         Value::Text(s.into())
@@ -768,6 +785,7 @@ impl fmt::Display for Value {
             Value::BigInteger(BigInteger(big)) => write!(f, "{big}"),
             Value::Text(text) => write!(f, "{text:?}"),
             Value::Approximate(approximate) => write!(f, "{approximate}"),
+            Value::Binary(binary) => write!(f, "{binary}"),
             Value::Relation(relation) => write!(f, "{}", relation.relation()),
             Value::Ephemeral(ephemeral) => write!(f, "{ephemeral}"),
             Value::Procedure(procedure) => write!(f, "{procedure}"),
@@ -934,6 +952,53 @@ impl fmt::Debug for Text {
 impl fmt::Display for Text {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+/// A value of type Binary: a sequence of bytes, shared through a reference count, so copying one
+/// never copies its bytes.
+///
+/// It has one form, where Text has two: a second, for literals, would need a tag of its own,
+/// which would make every `Value` larger (see the test `values_stay_small`). The code generator
+/// makes each literal once, in a static, instead.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Binary(Arc<[u8]>);
+
+impl Binary {
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Deref for Binary {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+/// Moves the bytes, once, into a shared Binary.
+impl From<Vec<u8>> for Binary {
+    fn from(bytes: Vec<u8>) -> Self {
+        Binary(bytes.into())
+    }
+}
+
+/// Shows the Binary as its literal: `x"` and two lower-case hexadecimal digits for each byte.
+impl fmt::Display for Binary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("x\"")?;
+        for byte in self.as_bytes() {
+            write!(f, "{byte:02x}")?;
+        }
+        f.write_str("\"")
+    }
+}
+
+impl fmt::Debug for Binary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
 }
 

@@ -12,13 +12,15 @@
 -- its own. It writes every type out, a constant's too, where a program could leave it to be
 -- worked out, so that it reads easily.
 
--- The types of the literals: `3` is an Integer, `3e0` an Approximate, and `"three"` a Text.
--- Boolean is the type of every condition. An Approximate is a binary floating-point number,
--- which is always finite, and never negative zero.
+-- The types of the literals: `3` is an Integer, `3e0` an Approximate, `"three"` a Text, and
+-- `x"03"` a Binary. Boolean is the type of every condition. An Approximate is a binary
+-- floating-point number, which is always finite, and never negative zero. A Binary is a sequence
+-- of bytes.
 type Boolean;
 type Integer;
 type Text;
 type Approximate;
+type Binary;
 
 -- The ephemeral types, whose values name what exists only while the program runs, such as an
 -- open stream: two are equal when they name the same thing. A program gets one only by being
@@ -38,11 +40,13 @@ function equal{left: Boolean, right: Boolean} -> Boolean;
 function equal{left: Integer, right: Integer} -> Boolean;
 function equal{left: Text, right: Text} -> Boolean;
 function equal{left: Approximate, right: Approximate} -> Boolean;
+function equal{left: Binary, right: Binary} -> Boolean;
 function equal{left: Ephemeral, right: Ephemeral} -> Boolean;
 function not_equal{left: Boolean, right: Boolean} -> Boolean;
 function not_equal{left: Integer, right: Integer} -> Boolean;
 function not_equal{left: Text, right: Text} -> Boolean;
 function not_equal{left: Approximate, right: Approximate} -> Boolean;
+function not_equal{left: Binary, right: Binary} -> Boolean;
 function not_equal{left: Ephemeral, right: Ephemeral} -> Boolean;
 function less{left: Integer, right: Integer} -> Boolean;
 function less{left: Text, right: Text} -> Boolean;
@@ -75,18 +79,21 @@ function divide{left: Integer, right: Integer} -> Integer;
 function modulo{left: Integer, right: Integer} -> Integer;
 function quotient{left: Approximate, right: Approximate} -> Approximate;
 
--- `||`, which joins two texts.
+-- `||`, which joins two Texts, or two Binaries.
 function concatenate{left: Text, right: Text} -> Text;
+function concatenate{left: Binary, right: Binary} -> Binary;
 
--- The text of a value: its literal, as `to_text{true}` is "true", `to_text{-7}` "-7", and
--- `to_text{5e-1}` "5e-1", which always has an exponent, but a Text's text is itself, not its
--- quoted literal. The other types have none yet.
+-- The text of a value: its literal, as `to_text{true}` is "true", `to_text{-7}` "-7",
+-- `to_text{5e-1}` "5e-1", which always has an exponent, and `to_text{x"0A_ff"}` "x\"0aff\"",
+-- with lower-case digits and no underscores, but a Text's text is itself, not its quoted
+-- literal. The other types have none yet.
 function to_text{value: Boolean} -> Text;
 function to_text{value: Integer} -> Text;
 function to_text{value: Text} -> Text [
     value
 ];
 function to_text{value: Approximate} -> Text;
+function to_text{value: Binary} -> Text;
 
 -- The number of tuples in `relation`, which can be a relation of any type: `...` in a heading,
 -- which only the prelude's functions' parameters have, stands for any other attributes.

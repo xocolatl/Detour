@@ -3618,6 +3618,7 @@ fn scalar(name: &str) -> Option<Type> {
         "Integer" => Some(Type::Integer),
         "Text" => Some(Type::Text),
         "Approximate" => Some(Type::Approximate),
+        "Binary" => Some(Type::Binary),
         _ => None,
     }
 }

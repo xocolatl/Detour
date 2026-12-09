@@ -636,6 +636,11 @@ pub enum Expression {
         value: String,
         span: Span,
     },
+    /// A binary literal's bytes, in order. (`Binary` is a binary operator's.)
+    BinaryLiteral {
+        bytes: Vec<u8>,
+        span: Span,
+    },
     /// A number with an exponent, as written but without underscores, such as `1.5e3`.
     Approximate {
         digits: String,
@@ -1094,6 +1099,7 @@ impl Expression {
         match self {
             Expression::Integer { span, .. }
             | Expression::Text { span, .. }
+            | Expression::BinaryLiteral { span, .. }
             | Expression::Approximate { span, .. }
             | Expression::Boolean { span, .. }
             | Expression::Unary { span, .. }

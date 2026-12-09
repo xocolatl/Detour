@@ -200,10 +200,14 @@ impl<'s> Parser<'s> {
                 TokenKind::Integer | TokenKind::Rational | TokenKind::Approximate => {
                     parser.mark(&span, Highlight::Number)
                 }
-                TokenKind::Text => parser.mark(&span, Highlight::String),
+                TokenKind::Text | TokenKind::Binary => parser.mark(&span, Highlight::String),
                 TokenKind::UnterminatedText => {
                     parser.mark(&span, Highlight::String);
                     parser.error(span, "this text has no closing quote".to_owned());
+                }
+                TokenKind::UnterminatedBinary => {
+                    parser.mark(&span, Highlight::String);
+                    parser.error(span, "this binary literal has no closing quote".to_owned());
                 }
                 TokenKind::Word | TokenKind::Symbol => {}
             }
@@ -252,6 +256,9 @@ impl<'s> Parser<'s> {
             None => "the end of the file".to_owned(),
             Some(t) if matches!(t.kind, TokenKind::Text | TokenKind::UnterminatedText) => {
                 "a text literal".to_owned()
+            }
+            Some(t) if matches!(t.kind, TokenKind::Binary | TokenKind::UnterminatedBinary) => {
+                "a binary literal".to_owned()
             }
             Some(t) => format!("`{}`", self.text(t)),
         }
@@ -957,7 +964,9 @@ impl<'s> Parser<'s> {
                 | TokenKind::Rational
                 | TokenKind::Approximate
                 | TokenKind::Text
-                | TokenKind::UnterminatedText,
+                | TokenKind::UnterminatedText
+                | TokenKind::Binary
+                | TokenKind::UnterminatedBinary,
             ) => literal_may_follow,
             _ => false,
         };
@@ -1770,7 +1779,9 @@ impl<'s> Parser<'s> {
                 | TokenKind::Rational
                 | TokenKind::Approximate
                 | TokenKind::Text
-                | TokenKind::UnterminatedText => true,
+                | TokenKind::UnterminatedText
+                | TokenKind::Binary
+                | TokenKind::UnterminatedBinary => true,
                 TokenKind::Symbol => matches!(self.text(token), "(" | "+" | "-" | "{"),
                 _ => false,
             },
@@ -2324,6 +2335,22 @@ impl<'s> Parser<'s> {
                 let value = self.text_value(&span, kind == TokenKind::Text);
                 Some(Expression::Text { value, span })
             }
+            TokenKind::Binary | TokenKind::UnterminatedBinary => {
+                self.bump();
+                let closed = kind == TokenKind::Binary;
+                let written = &self.src[span.clone()];
+                let inner = &written[2..written.len() - usize::from(closed)];
+                let bytes = if written.starts_with('X') {
+                    Err("a binary literal's `x` is in lower case".to_owned())
+                } else {
+                    binary_bytes(inner)
+                };
+                let bytes = bytes.unwrap_or_else(|message| {
+                    self.error(span.clone(), message);
+                    Vec::new()
+                });
+                Some(Expression::BinaryLiteral { bytes, span })
+            }
             TokenKind::Approximate => {
                 self.bump();
                 let digits =
@@ -2670,6 +2697,47 @@ fn integer_digits(text: &str) -> Result<String, String> {
         .iter()
         .rev()
         .filter_map(|&digit| char::from_digit(digit, 10))
+        .collect())
+}
+
+/// The bytes that `inner`, what is between a binary literal's quotes, writes: two hexadecimal
+/// digits to a byte, in either case, with underscores between whole bytes. Or what is wrong with
+/// it.
+fn binary_bytes(inner: &str) -> Result<Vec<u8>, String> {
+    if let Some(c) = inner.chars().find(|&c| c != '_' && !c.is_ascii_hexdigit()) {
+        return Err(format!("`{c}` isn't a hexadecimal digit"));
+    }
+    let digits: Vec<u8> = inner
+        .chars()
+        .filter_map(|c| c.to_digit(16))
+        .filter_map(|digit| u8::try_from(digit).ok())
+        .collect();
+    if !digits.len().is_multiple_of(2) {
+        return Err("a binary literal has two digits for each byte".to_owned());
+    }
+
+    // An underscore must have a whole byte on each side: an even number of digits, at least two,
+    // before it, and a digit, not another underscore or the end, after it.
+    let misplaced = || "an underscore in a binary literal goes between two whole bytes".to_owned();
+    let mut before: usize = 0;
+    let mut previous = None;
+    for c in inner.chars() {
+        if c == '_' {
+            if before == 0 || !before.is_multiple_of(2) || previous == Some('_') {
+                return Err(misplaced());
+            }
+        } else {
+            before += 1;
+        }
+        previous = Some(c);
+    }
+    if previous == Some('_') {
+        return Err(misplaced());
+    }
+
+    Ok(digits
+        .chunks(2)
+        .map(|pair| pair[0] * 16 + pair[1])
         .collect())
 }
 
@@ -3080,6 +3148,7 @@ mod tests {
                     digits.clone()
                 }
                 Expression::Text { value, .. } => format!("{value:?}"),
+                Expression::BinaryLiteral { bytes, .. } => format!("{bytes:?}"),
                 Expression::Boolean { value, .. } => value.to_string(),
                 Expression::Name(name) => name.text.clone(),
                 Expression::Group {
@@ -4821,6 +4890,54 @@ mod tests {
             let src = format!("const n = {src};");
             assert_eq!(problems(&src), [problem(message, at)], "{src}");
         }
+    }
+
+    #[test]
+    fn binary_literals_write_bytes_two_digits_to_each() {
+        let bytes = |src: &str| -> Vec<u8> {
+            let file = parse(&format!("const b = {src};")).file;
+            match file.items.first() {
+                Some(Item::Constant(Constant {
+                    value: Expression::BinaryLiteral { bytes, .. },
+                    ..
+                })) => bytes.clone(),
+                _ => panic!("`{src}` isn't a binary literal"),
+            }
+        };
+        assert_eq!(
+            bytes(r#"x"0020f8ED_ac5400_01""#),
+            [0x00, 0x20, 0xf8, 0xed, 0xac, 0x54, 0x00, 0x01]
+        );
+        assert_eq!(bytes(r#"x"""#), []);
+
+        for (src, message) in [
+            (r#"x"123""#, "a binary literal has two digits for each byte"),
+            (
+                r#"x"0_012""#,
+                "an underscore in a binary literal goes between two whole bytes",
+            ),
+            (
+                r#"x"_00""#,
+                "an underscore in a binary literal goes between two whole bytes",
+            ),
+            (
+                r#"x"00__11""#,
+                "an underscore in a binary literal goes between two whole bytes",
+            ),
+            (
+                r#"x"00_""#,
+                "an underscore in a binary literal goes between two whole bytes",
+            ),
+            (r#"x"0g""#, "`g` isn't a hexadecimal digit"),
+            (r#"X"00""#, "a binary literal's `x` is in lower case"),
+        ] {
+            let program = format!("const b = {src};");
+            assert_eq!(problems(&program), [problem(message, src)], "{program}");
+        }
+        assert_eq!(
+            problems("const b = x\"00\n;"),
+            [problem("this binary literal has no closing quote", "x\"00")]
+        );
     }
 
     #[test]

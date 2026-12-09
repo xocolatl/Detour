@@ -193,10 +193,12 @@ const BUILTINS: &[(&str, Builtin)] = {
         ("equal{left: Integer, right: Integer}", Infix("==")),
         ("equal{left: Text, right: Text}", Infix("==")),
         ("equal{left: Approximate, right: Approximate}", Infix("==")),
+        ("equal{left: Binary, right: Binary}", Infix("==")),
         ("equal{left: Ephemeral, right: Ephemeral}", Infix("==")),
         ("not_equal{left: Boolean, right: Boolean}", Infix("!=")),
         ("not_equal{left: Integer, right: Integer}", Infix("!=")),
         ("not_equal{left: Text, right: Text}", Infix("!=")),
+        ("not_equal{left: Binary, right: Binary}", Infix("!=")),
         (
             "not_equal{left: Approximate, right: Approximate}",
             Infix("!="),
@@ -293,6 +295,10 @@ const BUILTINS: &[(&str, Builtin)] = {
             Function("::detour_runtime::concatenate"),
         ),
         (
+            "concatenate{left: Binary, right: Binary}",
+            Function("::detour_runtime::binary::concatenate"),
+        ),
+        (
             "to_text{value: Boolean}",
             Function("::detour_runtime::to_text::boolean"),
         ),
@@ -303,6 +309,10 @@ const BUILTINS: &[(&str, Builtin)] = {
         (
             "to_text{value: Approximate}",
             Function("::detour_runtime::to_text::approximate"),
+        ),
+        (
+            "to_text{value: Binary}",
+            Function("::detour_runtime::to_text::binary"),
         ),
     ]
 };
@@ -395,7 +405,7 @@ const SUPPLIED: &[(&str, &str)] = &[
 /// of what the runtime has open: which kind of thing each is, and what can be done with it, is
 /// the checker's concern.
 /// The prelude's scalar types that aren't ephemeral, each held as a Rust type of its own.
-const SCALARS: &[&str] = &["Boolean", "Integer", "Text", "Approximate"];
+const SCALARS: &[&str] = &["Boolean", "Integer", "Text", "Approximate", "Binary"];
 
 const EPHEMERAL: &[&str] = &[
     "Ephemeral",
@@ -2529,6 +2539,7 @@ impl<'c> Generator<'c> {
             Expression::Integer { .. }
             | Expression::Approximate { .. }
             | Expression::Text { .. }
+            | Expression::BinaryLiteral { .. }
             | Expression::Boolean { .. } => {
                 return literal(value);
             }
@@ -2633,6 +2644,7 @@ impl<'c> Generator<'c> {
             Expression::Integer { .. }
             | Expression::Approximate { .. }
             | Expression::Text { .. }
+            | Expression::BinaryLiteral { .. }
             | Expression::Boolean { .. }
                 if is_copy(ty) =>
             {
@@ -2641,6 +2653,7 @@ impl<'c> Generator<'c> {
             Expression::Integer { .. }
             | Expression::Approximate { .. }
             | Expression::Text { .. }
+            | Expression::BinaryLiteral { .. }
             | Expression::Boolean { .. } => Ok(format!("&{}", literal(value)?)),
             Expression::Unary { .. }
             | Expression::Binary { .. }
@@ -4592,6 +4605,7 @@ fn tuple_bindings(reads: &[(String, String)]) -> Vec<String> {
             let (read, held) = match ty.as_str() {
                 "Integer" => ("integer", "&"),
                 "Text" => ("text", ""),
+                "Binary" => ("binary", ""),
                 "Boolean" => ("boolean", "*"),
                 "Approximate" => ("approximate", "*"),
                 ephemeral if EPHEMERAL.contains(&ephemeral) => ("ephemeral", ""),
@@ -4661,6 +4675,17 @@ fn negative_literal(operand: &Expression) -> Option<i64> {
 fn literal(literal: &Expression) -> Result<String, InternalError> {
     match literal {
         Expression::Text { value, .. } => Ok(format!("::detour_runtime::Text::literal({value:?})")),
+        // A Binary is made once, the first time its literal is evaluated, in a static of its own
+        // in a block of its own, and shared after that.
+        Expression::BinaryLiteral { bytes, .. } => {
+            let bytes: Vec<String> = bytes.iter().map(|byte| format!("{byte:#04x}")).collect();
+            Ok(format!(
+                "{{ static LITERAL: ::std::sync::LazyLock<::detour_runtime::Binary> = \
+                 ::std::sync::LazyLock::new(|| ::detour_runtime::Binary::from(::std::vec![{}])); \
+                 (*LITERAL).clone() }}",
+                bytes.join(", ")
+            ))
+        }
         // An Integer that fits in a machine word is made from one, and a larger one from its
         // digits, which the checker has read.
         Expression::Integer { digits, .. } => Ok(match digits.parse::<i64>() {
@@ -4708,6 +4733,7 @@ fn rust_type(name: &str) -> Result<String, InternalError> {
         "Integer" => Ok("::detour_runtime::Integer".to_owned()),
         "Text" => Ok("::detour_runtime::Text".to_owned()),
         "Approximate" => Ok("::detour_runtime::Approximate".to_owned()),
+        "Binary" => Ok("::detour_runtime::Binary".to_owned()),
         _ if is_defined(name) => Ok("::detour_runtime::DefinedValue".to_owned()),
         _ => internal(format!("no Rust type for `{name}`")),
     }
@@ -4731,6 +4757,7 @@ fn engine_type(name: &str) -> Result<String, InternalError> {
         "Integer" => "Integer",
         "Text" => "Text",
         "Approximate" => "Approximate",
+        "Binary" => "Binary",
         _ if EPHEMERAL.contains(&name) => "Ephemeral",
         _ if name.starts_with("Procedure {") => "Procedure",
         _ => {
@@ -4901,6 +4928,7 @@ fn engine_scalar(name: &str) -> Result<detour_algebra::Type, InternalError> {
         "Integer" => Ok(Type::Integer),
         "Text" => Ok(Type::Text),
         "Approximate" => Ok(Type::Approximate),
+        "Binary" => Ok(Type::Binary),
         _ => internal(format!("no relconst takes `{name}`")),
     }
 }
