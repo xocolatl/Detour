@@ -220,6 +220,62 @@ pub fn concatenate(left: &Text, right: &Text) -> Text {
     operators::concatenate(left, right)
 }
 
+/// The result of a call of the built-in function `function`, which has none for some arguments,
+/// as `decode` has none for bytes that aren't valid in the encoding: a call needs one, so it
+/// halts the program where it has none for these.
+pub fn partial<T>(result: Option<T>, function: &str) -> T {
+    result.unwrap_or_else(|| {
+        fail(&format!(
+            "`{function}` has no result for the arguments it was given"
+        ))
+    })
+}
+
+/// Decoding Binaries as Texts, and encoding Texts as Binaries, in the encodings of the prelude's
+/// `encodings`, each by the name its `Encoding` has. Each has no result where the bytes aren't
+/// valid in the encoding, or the Text has a character the encoding hasn't.
+pub mod encoding {
+    use detour_algebra::{Binary, DefinedValue, Text, Value};
+
+    /// The name of `encoding`, its only component, which its constraint makes one of those the
+    /// functions below know.
+    fn name(encoding: &DefinedValue) -> &str {
+        match encoding.values() {
+            [Value::Text(name)] => name.as_str(),
+            _ => unreachable!("an Encoding without its name"),
+        }
+    }
+
+    /// `decode{value, encoding}`: UTF-8 decodes only bytes that are valid UTF-8, and Latin-1,
+    /// ISO-8859-1, decodes any bytes, each as the character whose code point it is.
+    pub fn decode(value: &Binary, encoding: &DefinedValue) -> Option<Text> {
+        match name(encoding) {
+            "UTF-8" => std::str::from_utf8(value).ok().map(Text::from),
+            "ISO-8859-1" => Some(Text::from(
+                value
+                    .iter()
+                    .map(|&byte| char::from(byte))
+                    .collect::<String>(),
+            )),
+            other => unreachable!("an Encoding named {other:?}"),
+        }
+    }
+
+    /// `encode{value, encoding}`: UTF-8 encodes any Text, and Latin-1 only one whose characters
+    /// are all up to U+00FF, each as the byte that is its code point.
+    pub fn encode(value: &Text, encoding: &DefinedValue) -> Option<Binary> {
+        match name(encoding) {
+            "UTF-8" => Some(Binary::from(value.as_bytes().to_vec())),
+            "ISO-8859-1" => value
+                .chars()
+                .map(|c| u8::try_from(u32::from(c)).ok())
+                .collect::<Option<Vec<u8>>>()
+                .map(Binary::from),
+            other => unreachable!("an Encoding named {other:?}"),
+        }
+    }
+}
+
 /// Binary's operations.
 pub mod binary {
     use detour_algebra::{Binary, operators};
@@ -695,21 +751,23 @@ pub fn replace(
 /// `relation and function`, for a function used as a value, to which `relation` gives the
 /// parameters `reads`: each tuple of `relation` with the function's result as the attribute
 /// `result`, of type `ty`, which `value` computes from the tuple, given where in it the
-/// parameters are, in that order. Where `relation` has that attribute already, the tuples kept
+/// parameters are, in that order, where the function has a result for them. A built-in function
+/// that has none for some arguments, as `decode` has none for bytes that aren't valid in the
+/// encoding, has no tuple for them. Where `relation` has that attribute already, the tuples kept
 /// are those whose value of it is the result.
 pub fn apply(
     relation: &Relation,
     reads: &[&str],
     (result, ty): (&str, Type),
-    value: impl Fn(&[Value], &[usize]) -> Value,
+    value: impl Fn(&[Value], &[usize]) -> Option<Value>,
 ) -> Relation {
     // The checker makes sure `relation` has the attributes `reads`, and gives `result` the
     // type `ty` if it has it.
     let at = positions(relation, reads);
     if relation.position(result).is_none() {
         return relation
-            .extend(&[Attribute::new(result, ty)], |tuple| {
-                vec![value(tuple, &at)]
+            .extend_where(&[Attribute::new(result, ty)], |tuple| {
+                value(tuple, &at).map(|computed| vec![computed])
             })
             .expect("a function's result that the checker accepted");
     }
@@ -718,8 +776,8 @@ pub fn apply(
     // compared with the one `relation` has.
     const COMPUTED: &str = "__result";
     relation
-        .extend(&[Attribute::new(COMPUTED, ty)], |tuple| {
-            vec![value(tuple, &at)]
+        .extend_where(&[Attribute::new(COMPUTED, ty)], |tuple| {
+            value(tuple, &at).map(|computed| vec![computed])
         })
         .and_then(|extended| extended.and_relconst(&Relconst::equal(result, COMPUTED)))
         .and_then(|kept| kept.remove(&[COMPUTED]))

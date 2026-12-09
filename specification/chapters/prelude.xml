@@ -68,6 +68,19 @@ function to_text{value: Text} -> Text [
 function to_text{value: Approximate} -> Text;
 function to_text{value: Binary} -> Text;
 
+type Encoding {
+    {name: Text} constraint name = "UTF-8" or name = "ISO-8859-1",
+};
+const utf8: Encoding = Encoding{"UTF-8"};
+const latin1: Encoding = Encoding{"ISO-8859-1"};
+const encodings: Relation {encoding: Encoding} = Relation{
+    {encoding: utf8},
+    {encoding: latin1},
+};
+
+function decode{value: Binary, encoding: Encoding} -> Text;
+function encode{value: Text, encoding: Encoding} -> Binary;
+
 function count{relation: Relation {...}} -> Integer;
 
 function exists{relation: Relation {...}} -> Boolean [
@@ -148,6 +161,38 @@ program {output} [
     call write_line{stream: output, line: to_text{x"0A_ff"}};
 ];
   </example>
+
+  <p>An Encoding is a way of writing Texts as Binaries, by its name: UTF-8, whose constant is
+  <code>utf8</code>, or Latin-1, ISO-8859-1, whose constant is <code>latin1</code>.
+  <code>encodings</code> has every one there is. <code>decode</code> gives the Text a Binary is
+  in an encoding, and <code>encode</code> the Binary a Text is in one. Neither has a result for
+  every argument: UTF-8 encodes any Text, but decodes only bytes that are valid UTF-8, and
+  Latin-1 decodes any bytes, each as the character whose code point it is, but encodes only
+  Texts whose characters are all up to U+00FF. So a call of either for which it has no result
+  is a runtime error, and as a relation, it has no tuple for those arguments, so that a join
+  or a composition with it leaves them out (see <ref to="function-values"/>).</p>
+
+  <example kind="program" exit="0" output="2&#10;café&#10;5&#10;x&quot;636166e9&quot;&#10;">
+program {output} [
+    const vars = Relation{
+        {name: "PLAIN", value: x"68656c6c6f"},
+        {name: "CAFE", value: x"636166c3a9"},
+        {name: "LATIN", value: x"636166e9"},
+    };
+    const texts = vars times encodings where encoding = utf8 compose decode
+        rename {decode as value};
+    call write_line{stream: output, line: to_text{count{texts}}};
+    call write_line{stream: output, line: value_from{texts where name = "CAFE" project {value}}};
+    call write_line{stream: output, line: to_text{count{vars times encodings join decode}}};
+    call write_line{stream: output, line: to_text{encode{value: "café", encoding: latin1}}};
+];
+  </example>
+
+  <p><code>LATIN</code>'s value isn't valid UTF-8, so <code>texts</code> has the other two,
+  and CAFE's is "café". Every value is Latin-1, and two are UTF-8 as well, so there are five
+  readings of the three, which <code>join</code>, keeping <code>encoding</code>, tells apart.
+  A Binary doesn't say what encoding it was written in, so its readings in other encodings are
+  as valid as its own.</p>
 
   <p><code>count</code> gives the number of tuples in a relation of any type, a Boolean
   included (see <ref to="relation-types"/>).</p>

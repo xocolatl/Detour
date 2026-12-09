@@ -866,6 +866,45 @@ program {output} [
 }
 
 #[test]
+fn decode_and_encode_leave_out_what_they_have_no_result_for() {
+    // As relations, `decode` and `encode` have no tuple where the bytes aren't valid in the
+    // encoding, or the Text has a character it hasn't, so a join leaves those out; a call of
+    // either for them is a runtime error.
+    let file = program(
+        "encodings.detour",
+        r#"program {output} [
+    const vars = Relation{
+        {name: "PLAIN", value: x"68656c6c6f"},
+        {name: "CAFE", value: x"636166c3a9"},
+        {name: "LATIN", value: x"636166e9"},
+    };
+    const texts = vars times encodings where encoding = utf8 compose decode
+        rename {decode as value};
+    call write_line{stream: output, line: to_text{count{texts}}};
+    call write_line{stream: output, line: value_from{texts where name = "CAFE" project {value}}};
+    call write_line{stream: output, line: to_text{count{vars times encodings join decode}}};
+    call write_line{stream: output, line: to_text{encode{value: "café", encoding: utf8}}};
+    call write_line{stream: output, line: to_text{encode{value: "café", encoding: latin1}}};
+    call write_line{stream: output, line: decode{value: x"636166e9", encoding: latin1}};
+    const sums = Relation{ {value: "€5"}, {value: "5"} } times Relation{ {encoding: latin1} };
+    call write_line{stream: output, line: to_text{count{sums compose encode}}};
+    call write_line{stream: output, line: to_text{encode{value: "€", encoding: latin1}}};
+];
+"#,
+    );
+    let output = detour(&["run", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stdout(&output),
+        "2\ncafé\n5\nx\"636166c3a9\"\nx\"636166e9\"\ncafé\n1\n"
+    );
+    assert_eq!(
+        stderr(&output),
+        "error: `encode` has no result for the arguments it was given\n"
+    );
+}
+
+#[test]
 fn keys_hold_of_every_value_given_and_a_broken_one_halts_the_program() {
     // Every value a variable or constant with keys is given is checked, by its declaration, an
     // assignment, a shorthand, or a call it is passed to as `var` or `out`, and every component

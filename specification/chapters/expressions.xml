@@ -234,7 +234,10 @@ or{false, false}                    -- false
 
     <p>A function call evaluates its arguments in the order they are written, then runs the
     function's body, and its value is the body's result, of the function's result type. A
-    runtime error in the body is a runtime error of the call.</p>
+    runtime error in the body is a runtime error of the call. A built-in function may have no
+    result for some arguments, as <code>decode</code> has none for bytes that aren't valid in
+    the encoding (see <ref to="prelude"/>), and a call of it with those is a runtime error
+    too.</p>
 
     <example kind="expressions">
 add{left: 2, right: 3}              -- 5
@@ -276,7 +279,9 @@ program {output} [
     evaluated before it, once they give it those parameters, with the tuple's values of the
     parameters as its arguments, and the join keeps the tuple with the function's result, or
     only if its value is the result where it has an attribute named like the function already.
-    A runtime error in the function's body is a runtime error of the expression.</p>
+    A runtime error in the function's body is a runtime error of the expression. A built-in
+    function that has no result for a tuple's arguments has no tuple for them, so the join
+    leaves that tuple out, rather than failing.</p>
 
     <example kind="program" exit="0" output="2&#10;4&#10;1&#10;">
 function area{width: Integer, height: Integer} -> Integer [ width * height ];

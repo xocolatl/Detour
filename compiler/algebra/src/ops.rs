@@ -202,12 +202,23 @@ pub fn ungroup(r: &Relation, name: &str) -> Result<Relation, Error> {
 /// EXTEND: each tuple of `r` with the attributes `attributes` added, whose values `values`
 /// computes from the tuple, one for each, in their order. The result has a tuple for each of
 /// `r`'s.
-///
-/// The new attributes go after `r`'s, so the tuples, extended, stay in order.
 pub fn extend(
     r: &Relation,
     attributes: &[Attribute],
     mut values: impl FnMut(&Tuple) -> Vec<Value>,
+) -> Result<Relation, Error> {
+    extend_where(r, attributes, |tuple| Some(values(tuple)))
+}
+
+/// EXTEND where the values may be missing: each tuple of `r` that `values` computes values from,
+/// one for each of `attributes`, in their order, with them added, and none of those it computes
+/// none from, as for a function that has no result for some arguments.
+///
+/// The new attributes go after `r`'s, so the tuples, extended, stay in order.
+pub fn extend_where(
+    r: &Relation,
+    attributes: &[Attribute],
+    mut values: impl FnMut(&Tuple) -> Option<Vec<Value>>,
 ) -> Result<Relation, Error> {
     for (i, attribute) in attributes.iter().enumerate() {
         if r.position(&attribute.name).is_some()
@@ -221,7 +232,9 @@ pub fn extend(
     layout.extend(attributes.iter().cloned());
     let mut body: Vec<Tuple> = Vec::with_capacity(r.cardinality());
     for tuple in r.tuples() {
-        let added = values(tuple);
+        let Some(added) = values(tuple) else {
+            continue;
+        };
         fits(attributes, &added)?;
         let mut extended = Vec::with_capacity(layout.len());
         extended.extend(tuple.iter().cloned());

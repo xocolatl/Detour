@@ -104,6 +104,16 @@ impl Relation {
         crate::ops::extend(self, attributes, values)
     }
 
+    /// EXTEND, where the values may be missing: see [`crate::extend_where`].
+    #[inline]
+    pub fn extend_where(
+        &self,
+        attributes: &[Attribute],
+        values: impl FnMut(&Tuple) -> Option<Vec<Value>>,
+    ) -> Result<Relation, Error> {
+        crate::ops::extend_where(self, attributes, values)
+    }
+
     /// RESTRICT: see [`crate::restrict`].
     #[inline]
     pub fn restrict(&self, keep: impl FnMut(&Tuple) -> bool) -> Relation {

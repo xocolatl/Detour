@@ -95,6 +95,25 @@ function to_text{value: Text} -> Text [
 function to_text{value: Approximate} -> Text;
 function to_text{value: Binary} -> Text;
 
+-- An encoding of Texts as Binaries, by its name. `encodings` has every encoding there is, each
+-- of which has a constant of its own.
+type Encoding {
+    {name: Text} constraint name = "UTF-8" or name = "ISO-8859-1",
+};
+const utf8: Encoding = Encoding{"UTF-8"};
+const latin1: Encoding = Encoding{"ISO-8859-1"};
+const encodings: Relation {encoding: Encoding} = Relation{
+    {encoding: utf8},
+    {encoding: latin1},
+};
+
+-- A Binary's Text in an encoding, and a Text's Binary, which have no result where the bytes
+-- aren't valid in the encoding, or the Text has a character the encoding hasn't, so that they
+-- leave those out of a relation they are joined with. UTF-8 encodes any Text, but decodes only
+-- valid UTF-8; Latin-1 decodes any bytes, but encodes only characters up to U+00FF.
+function decode{value: Binary, encoding: Encoding} -> Text;
+function encode{value: Text, encoding: Encoding} -> Binary;
+
 -- The number of tuples in `relation`, which can be a relation of any type: `...` in a heading,
 -- which only the prelude's functions' parameters have, stands for any other attributes.
 function count{relation: Relation {...}} -> Integer;

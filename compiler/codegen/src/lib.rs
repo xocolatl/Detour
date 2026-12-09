@@ -119,7 +119,7 @@ use detour_syntax::parser::parse_type;
 /// How each built-in operator the prelude declares is written in Rust, by its heading as
 /// [`heading`] writes it. The functions are the ones the operator symbols call.
 const BUILTINS: &[(&str, Builtin)] = {
-    use Builtin::{Function, Generic, Infix, Operand};
+    use Builtin::{Function, Generic, Infix, Operand, Partial};
     &[
         (
             "write{stream: WriteStream, text: Text}",
@@ -314,6 +314,14 @@ const BUILTINS: &[(&str, Builtin)] = {
             "to_text{value: Binary}",
             Function("::detour_runtime::to_text::binary"),
         ),
+        (
+            "decode{value: Binary, encoding: Encoding}",
+            Partial("::detour_runtime::encoding::decode"),
+        ),
+        (
+            "encode{value: Text, encoding: Encoding}",
+            Partial("::detour_runtime::encoding::encode"),
+        ),
     ]
 };
 
@@ -360,6 +368,11 @@ fn call(
         (Written::Builtin(Builtin::Function(path)), _) => {
             format!("{path}({})", passed.join(", "))
         }
+        (Written::Builtin(Builtin::Partial(path)), _) => format!(
+            "::detour_runtime::partial({path}({}), {:?})",
+            passed.join(", "),
+            function.name.text
+        ),
         (Written::Builtin(Builtin::Generic(path)), _) => {
             let Some(result) = result else {
                 return internal(format!("`{}` without a result type", heading(function)));
@@ -379,6 +392,10 @@ fn call(
 enum Builtin {
     /// A call of this runtime function, with the arguments in the order of the parameters.
     Function(&'static str),
+    /// A call of this runtime function, like a [`Builtin::Function`], which gives an `Option`:
+    /// none where the function has no result for the arguments, so that a call of it is a
+    /// runtime error there, and it has no tuple for them as a relation.
+    Partial(&'static str),
     /// A call of this generic runtime function, like a [`Builtin::Function`], given the Rust
     /// type of the call's result, which the arguments decide, since the function's result type
     /// has type variables in it.
@@ -3455,19 +3472,27 @@ impl<'c> Generator<'c> {
             .unwrap_or_else(|| Joined::Owned("::detour_runtime::as_relation(true)".to_owned()));
 
         // Each tuple's parameters are held as `const` parameters are, which is how the function
-        // takes them.
+        // takes them. A built-in that has no result for some arguments gives no tuple for them.
         let passed: Vec<String> = reads.iter().map(|(name, _)| identifier(name)).collect();
         let names: Vec<String> = reads.iter().map(|(name, _)| format!("{name:?}")).collect();
         let result_type = self.checked().type_text(result);
+        let computed = match &written {
+            Written::Builtin(Builtin::Partial(path)) => format!(
+                "{path}({}).map(::detour_runtime::Value::from)",
+                passed.join(", ")
+            ),
+            _ => format!(
+                "Some(::detour_runtime::Value::from({}))",
+                call(function, &written, &passed, None)?
+            ),
+        };
         plan.joined = Some(Joined::Owned(format!(
-            "::detour_runtime::apply({}, &[{}], ({:?}, {}), |__tuple, __at| {{ {} \
-             ::detour_runtime::Value::from({}) }})",
+            "::detour_runtime::apply({}, &[{}], ({:?}, {}), |__tuple, __at| {{ {} {computed} }})",
             joined.reference(),
             names.join(", "),
             name.text,
             engine_type(&result_type)?,
             tuple_bindings(&reads).join(" "),
-            call(function, &written, &passed, None)?
         )));
         plan.heading.insert(name.text.clone(), result_type);
         Ok(plan)
@@ -6356,7 +6381,7 @@ mod program {
              |__tuple, __at| { \
              let width = &::detour_runtime::attribute::integer(&__tuple[__at[0]]); \
              let height = &::detour_runtime::attribute::integer(&__tuple[__at[1]]); \
-             ::detour_runtime::Value::from(self::area(width, height)) });",
+             Some(::detour_runtime::Value::from(self::area(width, height))) });",
         );
 
         // A parameter that nothing gives goes through every value of its type, and `and`
