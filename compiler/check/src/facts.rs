@@ -1215,6 +1215,9 @@ impl Rows {
             if checked && let Some(ty) = &parameter.ty {
                 self.type_uses_in(ty, "other parameter");
             }
+            if checked {
+                self.keys(declaration, &parameter.name, &parameter.keys);
+            }
         }
     }
 
@@ -1315,6 +1318,7 @@ impl Rows {
                     mode: Mode::Const,
                     name: component.name.clone(),
                     ty: component.ty.clone(),
+                    keys: Vec::new(),
                     span: component.span.clone(),
                 })
                 .collect();
@@ -1381,6 +1385,7 @@ impl Rows {
                         mode: Mode::Const,
                         name: component.name.clone(),
                         ty: component.ty.clone(),
+                        keys: Vec::new(),
                         span: component.span.clone(),
                     })
                     .collect();
@@ -1435,6 +1440,7 @@ impl Rows {
                 mode: Mode::Const,
                 name: component.name.clone(),
                 ty: component.ty.clone(),
+                keys: Vec::new(),
                 span: component.span.clone(),
             })
             .collect();
@@ -1512,7 +1518,7 @@ impl Rows {
         result: Option<&TypeExpression>,
         body: Option<&Block>,
     ) {
-        self.heading(number, which, parameters);
+        let declarations = self.heading(number, which, parameters);
         if let Some(ty) = result {
             self.results
                 .push(vec![number.into(), self.alias_types.text(ty).into()]);
@@ -1520,6 +1526,10 @@ impl Rows {
 
         if !checked {
             return;
+        }
+
+        for (parameter, declaration) in parameters.iter().zip(declarations) {
+            self.keys(declaration, &parameter.name, &parameter.keys);
         }
 
         let place = if result.is_some() {

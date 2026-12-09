@@ -661,7 +661,7 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `{mode name: Type, ...}`, where a trailing comma is allowed.
+    /// `{mode name: Type key {…}, ...}`, where a trailing comma is allowed.
     fn heading(&mut self) -> Option<Vec<Parameter>> {
         self.expect_symbol("{")?;
 
@@ -672,12 +672,14 @@ impl<'s> Parser<'s> {
             let name = self.name("a parameter name", Highlight::Parameter)?;
             self.expect_symbol(":")?;
             let ty = self.type_expression()?;
+            let keys = self.keys()?;
 
-            let span = start..ty.span().end;
+            let span = start..keys.last().map_or(ty.span().end, |key| key.span.end);
             parameters.push(Parameter {
                 mode,
                 name,
                 ty,
+                keys,
                 span,
             });
             if !self.eat_symbol(",") {
@@ -704,12 +706,18 @@ impl<'s> Parser<'s> {
             } else {
                 None
             };
+            let keys = self.keys()?;
 
-            let end = ty.as_ref().map_or(name.span.end, |ty| ty.span().end);
+            let end = match (keys.last(), &ty) {
+                (Some(key), _) => key.span.end,
+                (None, Some(ty)) => ty.span().end,
+                (None, None) => name.span.end,
+            };
             parameters.push(ProgramParameter {
                 mode,
                 name,
                 ty,
+                keys,
                 span: start..end,
             });
             if !self.eat_symbol(",") {
@@ -4938,6 +4946,28 @@ mod tests {
             problems("const b = x\"00\n;"),
             [problem("this binary literal has no closing quote", "x\"00")]
         );
+    }
+
+    #[test]
+    fn parameters_have_keys_after_their_types() {
+        // In a routine's heading, and in a `program` heading, after the type, or after the name
+        // where the type is left to the prelude.
+        let src = "procedure p{r: R key {a} key {b}, out s: R key {}} [];\n\
+                   program {output, environment key {name}} [];";
+        assert_eq!(problems(src), []);
+        let file = parse(src).file;
+        let keys =
+            |keys: &[Key]| -> Vec<usize> { keys.iter().map(|key| key.attributes.len()).collect() };
+        let Some(Item::Operator(p)) = file.items.first() else {
+            panic!("the procedure comes first");
+        };
+        assert_eq!(keys(&p.parameters[0].keys), [1, 1]);
+        assert_eq!(keys(&p.parameters[1].keys), [0]);
+        let Some(Item::Program(program)) = file.items.get(1) else {
+            panic!("the program comes second");
+        };
+        assert_eq!(keys(&program.parameters[0].keys), Vec::<usize>::new());
+        assert_eq!(keys(&program.parameters[1].keys), [1]);
     }
 
     #[test]

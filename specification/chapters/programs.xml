@@ -187,7 +187,7 @@ type alias Loop = Relation {next: Loop};
 
     <grammar>
       <production name="heading"><t>{</t> ( <nt>parameter</nt> ( <t>,</t> <nt>parameter</nt> )* <t>,</t>? )? <t>}</t></production>
-      <production name="parameter"><nt>mode</nt>? <nt>name</nt> <t>:</t> <nt>type</nt></production>
+      <production name="parameter"><nt>mode</nt>? <nt>name</nt> <t>:</t> <nt>type</nt> <nt>keys</nt></production>
       <production name="mode"><t>const</t> | <t>var</t> | <t>out</t></production>
     </grammar>
 
@@ -553,7 +553,7 @@ program {output} [
     <grammar>
       <production name="program-declaration"><t>program</t> <nt>program-heading</nt> <nt>block</nt> <t>;</t></production>
       <production name="program-heading"><t>{</t> ( <nt>program-parameter</nt> ( <t>,</t> <nt>program-parameter</nt> )* <t>,</t>? )? <t>}</t></production>
-      <production name="program-parameter"><nt>mode</nt>? <nt>name</nt> ( <t>:</t> <nt>type</nt> )?</production>
+      <production name="program-parameter"><nt>mode</nt>? <nt>name</nt> ( <t>:</t> <nt>type</nt> )? <nt>keys</nt></production>
     </grammar>
 
     <p>Every program has exactly one program declaration, whose block is where the program

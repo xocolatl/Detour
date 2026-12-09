@@ -905,6 +905,60 @@ fn decode_and_encode_leave_out_what_they_have_no_result_for() {
 }
 
 #[test]
+fn a_parameters_keys_are_its_routines_contract() {
+    // A `const` or `var` argument meets the parameter's keys when the call is made, a `var` or
+    // `out` parameter's values as the routine gives them, and the program's parameters when it
+    // starts.
+    let src = r#"type alias Pairs = Relation {a: Integer, b: Integer};
+
+function firsts{pairs: Pairs key {a}} -> Integer [
+    count{pairs}
+];
+
+procedure fill{out pairs: Pairs key {a}, var more: Pairs key {b}} [
+    pairs := Relation{ {a: 1, b: 1}, {a: 2, b: 1} };
+    more := more union Relation{ {a: 9, b: 9} };
+];
+
+procedure spoil{var pairs: Pairs key {a}} [
+    pairs := pairs union Relation{ {a: 1, b: 7} };
+];
+
+program {output, environment key {name}} [
+    call write_line{stream: output, line: to_text{firsts{pairs: Relation{ {a: 1, b: 1}, {a: 2, b: 1} }}}};
+    var p: Pairs;
+    var m: Pairs := Relation{ {a: 5, b: 5} };
+    call fill{out pairs: p, var more: m};
+    call write_line{stream: output, line: to_text{count{p}} || " " || to_text{count{m}}};
+    BROKEN
+];
+"#;
+    let file = program("parameter-keys.detour", &src.replace("BROKEN", ""));
+    let output = detour(&["run", &file]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "2\n2 2\n");
+
+    for broken in [
+        "const n = firsts{pairs: Relation{ {a: 1, b: 1}, {a: 1, b: 2} }};",
+        "var q: Pairs := Relation{ {a: 1, b: 1}, {a: 1, b: 2} }; call spoil{var pairs: q};",
+        "var q: Pairs := Relation{ {a: 1, b: 1} }; call spoil{var pairs: q};",
+    ] {
+        let file = program(
+            "broken-parameter-key.detour",
+            &src.replace("BROKEN", broken),
+        );
+        let output = detour(&["run", &file]);
+        assert_eq!(output.status.code(), Some(1), "{broken}");
+        assert_eq!(stdout(&output), "2\n2 2\n", "{broken}");
+        assert_eq!(
+            stderr(&output),
+            "error: `pairs` would have two tuples that agree on `key {a}`\n",
+            "{broken}"
+        );
+    }
+}
+
+#[test]
 fn keys_hold_of_every_value_given_and_a_broken_one_halts_the_program() {
     // Every value a variable or constant with keys is given is checked, by its declaration, an
     // assignment, a shorthand, or a call it is passed to as `var` or `out`, and every component

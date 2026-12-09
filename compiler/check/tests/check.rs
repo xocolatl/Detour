@@ -4197,6 +4197,28 @@ fn keys_are_irreducible_sets_of_a_relations_attributes() {
 }
 
 #[test]
+fn parameters_keys_are_checked_as_variables_are() {
+    let src = format!(
+        "{PROGRAM}type alias Pairs = Relation {{a: Integer, b: Integer}};\n\
+         function f{{pairs: Pairs key {{a}}, n: Integer key {{}}}} -> Integer [ n ];\n\
+         procedure p{{out pairs: Pairs key {{c}}, var more: Pairs key {{a}} key {{a, b}}}} [\n\
+             pairs := more;\n\
+         ];"
+    );
+    assert_eq!(
+        problems(&src),
+        [
+            problem("only a relation has keys, but `n` is `Integer`", "key {}"),
+            problem("`pairs` has no attribute `c`", "c"),
+            problem(
+                "this key contains `key {a}`, which is a key already",
+                "key {a, b}"
+            ),
+        ]
+    );
+}
+
+#[test]
 fn operations_on_tuples_are_checked_as_on_the_relations_of_them() {
     let src = format!(
         "{PROGRAM}var names: Relation {{name: Text}};\n\

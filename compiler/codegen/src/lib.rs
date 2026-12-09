@@ -1221,8 +1221,29 @@ impl<'c> Generator<'c> {
             };
             scope.insert(
                 parameter.name.text.as_str(),
-                (held, self.checked().type_text(&parameter.ty), NO_KEYS),
+                (
+                    held,
+                    self.checked().type_text(&parameter.ty),
+                    &parameter.keys,
+                ),
             );
+        }
+
+        // A `const` or `var` parameter is given its value by the call, which must meet its keys,
+        // checked before anything else is done. A `var` or `out` parameter's values the routine
+        // gives it are checked as it gives them, as a variable's are, through `scope`.
+        for parameter in heading
+            .iter()
+            .filter(|parameter| parameter.mode != Mode::Out)
+        {
+            let text = self.checked().type_text(&parameter.ty);
+            if let Some(keys) = keys_to_check(&text, &parameter.keys) {
+                out.push_str(&format!(
+                    "        ::detour_runtime::check_keys({}, {:?}, {keys});\n",
+                    identifier(&parameter.name.text),
+                    parameter.name.text
+                ));
+            }
         }
         self.temporaries.set(0);
         self.labels.set(0);
@@ -1966,6 +1987,7 @@ impl<'c> Generator<'c> {
                 mode: Mode::Const,
                 name: component.name.clone(),
                 ty: component.ty.clone(),
+                keys: Vec::new(),
                 span: component.span.clone(),
             })
             .collect();
@@ -2260,6 +2282,7 @@ impl<'c> Generator<'c> {
                             span: definition.span.clone(),
                         },
                         ty: (*parsed).clone(),
+                        keys: Vec::new(),
                         span: definition.span.clone(),
                     })
                 })
@@ -4897,6 +4920,7 @@ fn selectors(files: &[&File; 2]) -> Vec<Selector> {
                                 mode: Mode::Const,
                                 name: component.name.clone(),
                                 ty: component.ty.clone(),
+                                keys: Vec::new(),
                                 span: component.span.clone(),
                             })
                             .collect(),

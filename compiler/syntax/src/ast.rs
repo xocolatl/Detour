@@ -161,21 +161,30 @@ pub struct ProgramParameter {
     pub mode: Mode,
     pub name: Name,
     pub ty: Option<TypeExpression>,
+    /// Its keys, if its values are relations.
+    pub keys: Vec<Key>,
     pub span: Span,
 }
 
 impl ProgramParameter {
     /// The parameter, with its type: the one written, or else the one the `program` of
-    /// `prelude` gives the parameter of the same name, if there is one.
+    /// `prelude` gives the parameter of the same name, if there is one. Its keys are those
+    /// written, or, where neither its type nor keys are, those the prelude gives it.
     pub fn resolved(&self, prelude: &File) -> Option<Parameter> {
+        let supplied = prelude.supplied(&self.name.text);
         let ty = match &self.ty {
             Some(ty) => ty,
-            None => prelude.supplied(&self.name.text)?.ty.as_ref()?,
+            None => supplied?.ty.as_ref()?,
+        };
+        let keys = match (&self.ty, supplied) {
+            (None, Some(supplied)) if self.keys.is_empty() => supplied.keys.clone(),
+            _ => self.keys.clone(),
         };
         Some(Parameter {
             mode: self.mode,
             name: self.name.clone(),
             ty: ty.clone(),
+            keys,
             span: self.span.clone(),
         })
     }
@@ -196,6 +205,10 @@ pub struct Parameter {
     pub mode: Mode,
     pub name: Name,
     pub ty: TypeExpression,
+    /// Its keys, if its values are relations: part of its routine's contract, which a `const`
+    /// or `var` argument must meet when the call is made, and a `var` or `out` parameter's
+    /// values when the routine gives them.
+    pub keys: Vec<Key>,
     pub span: Span,
 }
 

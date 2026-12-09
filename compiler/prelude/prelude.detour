@@ -174,7 +174,7 @@ program {
     const input: ReadStream,
     const output: WriteStream,
     const error: WriteStream,
-    const environment: Environment,
+    const environment: Environment key {name},
 };
 
 

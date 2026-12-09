@@ -296,9 +296,11 @@ while tries &lt; limit loop [
     </grammar>
 
     <p>A variable or a constant whose values are relations, local or global (see <ref
-    to="global-variables"/> and <ref to="global-constants"/>), and a possible representation's
-    component whose values are relations (see <ref to="type-declarations"/>), can be declared
-    with <term>keys</term>, after its type, or after its name where it is declared without one.
+    to="global-variables"/> and <ref to="global-constants"/>), a parameter whose values are
+    relations, of a procedure, a function, or the program (see <ref to="headings"/> and <ref
+    to="program-declarations"/>), and a possible representation's component whose values are
+    relations (see <ref to="type-declarations"/>), can be declared with <term>keys</term>, after
+    its type, or after its name where it is declared without one.
     A key names some of the relation's attributes, each once, and says that no two of its tuples
     agree on all of them, so that each tuple is the only one with its values of them:
     <code>key {}</code>, which names none, allows one tuple at most. Every relation has the key
@@ -317,6 +319,15 @@ while tries &lt; limit loop [
     to="calls"/>). One that doesn't is a runtime error (see <ref to="errors"/>). A component's
     keys are part of its representation's constraint, which its selector checks (see <ref
     to="defined-types"/>).</p>
+
+    <p>A parameter's keys are part of its routine's contract. A <code>const</code> or
+    <code>var</code> argument must meet them when the call is made, before the routine does
+    anything else, and a <code>var</code> or <code>out</code> parameter every value the routine
+    gives it, as a variable must. The program's parameters must meet theirs when it starts: the
+    prelude's <code>environment</code> has <code>key {name}</code>, which the runtime's value
+    always meets, and a program's own <code>program</code> declaration that leaves a parameter's
+    type to the prelude has the prelude's keys for it too, but where it writes keys of its
+    own.</p>
 
     <example kind="program" exit="1" output="2&#10;">
 program {output} [
