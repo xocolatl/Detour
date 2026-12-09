@@ -2313,7 +2313,10 @@ impl<'s> Parser<'s> {
         match kind {
             TokenKind::Integer => {
                 self.bump();
-                let digits = self.src[span.clone()].to_owned();
+                let digits = integer_digits(&self.src[span.clone()]).unwrap_or_else(|message| {
+                    self.error(span.clone(), message);
+                    "0".to_owned()
+                });
                 Some(Expression::Integer { digits, span })
             }
             TokenKind::Text | TokenKind::UnterminatedText => {
@@ -2323,7 +2326,11 @@ impl<'s> Parser<'s> {
             }
             TokenKind::Approximate => {
                 self.bump();
-                let digits = self.src[span.clone()].to_owned();
+                let digits =
+                    approximate_digits(&self.src[span.clone()]).unwrap_or_else(|message| {
+                        self.error(span.clone(), message);
+                        "0e0".to_owned()
+                    });
                 Some(Expression::Approximate { digits, span })
             }
             TokenKind::Rational => {
@@ -2608,6 +2615,82 @@ impl<'s> Parser<'s> {
             }
         }
     }
+}
+
+/// The decimal digits of the Integer that the integer literal `text` writes: in decimal, or in
+/// the base its prefix names, `0x`, `0o`, `0b`, or `0d`, in either case for a letter digit, with
+/// underscores between its digits. Or what is wrong with it.
+fn integer_digits(text: &str) -> Result<String, String> {
+    let (base, name, digits) = match text.get(..2) {
+        Some("0x") => (16, "a hexadecimal", &text[2..]),
+        Some("0o") => (8, "an octal", &text[2..]),
+        Some("0b") => (2, "a binary", &text[2..]),
+        Some("0d") => (10, "a decimal", &text[2..]),
+        Some(prefix @ ("0X" | "0O" | "0B" | "0D")) => {
+            return Err(format!(
+                "a number's prefix is in lower case: `{}`, not `{prefix}`",
+                prefix.to_ascii_lowercase()
+            ));
+        }
+        _ => (10, "a decimal", text),
+    };
+    if digits.is_empty() {
+        return Err(format!("{name} number needs at least one digit"));
+    }
+    // Every letter or digit is one as far as underscores go: one that isn't a digit of the base
+    // is reported as that.
+    separated(digits, |c| c.is_ascii_alphanumeric())?;
+    let mut values = Vec::new();
+    for c in digits.chars().filter(|&c| c != '_') {
+        match c.to_digit(base) {
+            Some(value) => values.push(value),
+            None => return Err(format!("`{c}` isn't {name} digit")),
+        }
+    }
+
+    // The decimal digits, least significant first, multiplied by the base and added to for each
+    // digit written, which works for an Integer of any size.
+    let mut decimal: Vec<u32> = vec![0];
+    for value in values {
+        let mut carry = value;
+        for digit in &mut decimal {
+            let product = *digit * base + carry;
+            *digit = product % 10;
+            carry = product / 10;
+        }
+        while carry > 0 {
+            decimal.push(carry % 10);
+            carry /= 10;
+        }
+    }
+    while decimal.len() > 1 && decimal.last() == Some(&0) {
+        decimal.pop();
+    }
+    Ok(decimal
+        .iter()
+        .rev()
+        .filter_map(|&digit| char::from_digit(digit, 10))
+        .collect())
+}
+
+/// The approximate literal `text` without its underscores, which must each be between two
+/// digits, or what is wrong with it.
+fn approximate_digits(text: &str) -> Result<String, String> {
+    separated(text, |c| c.is_ascii_digit())?;
+    Ok(text.chars().filter(|&c| c != '_').collect())
+}
+
+/// Whether each underscore in the number `text` is between two of what `digit` says are digits,
+/// as it must be.
+fn separated(text: &str, digit: fn(char) -> bool) -> Result<(), String> {
+    let chars: Vec<char> = text.chars().collect();
+    let digit = |i: Option<usize>| i.and_then(|i| chars.get(i)).is_some_and(|&c| digit(c));
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '_' && !(digit(i.checked_sub(1)) && digit(Some(i + 1))) {
+            return Err("an underscore in a number goes between two digits".to_owned());
+        }
+    }
+    Ok(())
 }
 
 /// Decodes the escape at the start of `escape`, which begins with a backslash. Returns how many
@@ -4681,6 +4764,63 @@ mod tests {
             problems("implementation for type T {} canonical {};"),
             [problem("expected a component name, found `}`", "}")]
         );
+    }
+
+    #[test]
+    fn integers_are_written_in_any_of_four_bases_with_underscores_between_digits() {
+        let value = |src: &str| -> String {
+            let file = parse(&format!("const n = {src};")).file;
+            match file.items.first() {
+                Some(Item::Constant(Constant {
+                    value:
+                        Expression::Integer { digits, .. } | Expression::Approximate { digits, .. },
+                    ..
+                })) => digits.clone(),
+                _ => panic!("`{src}` isn't a number"),
+            }
+        };
+        assert_eq!(value("0xDeaD_Beef"), "3735928559");
+        assert_eq!(value("0x1E_FF"), "7935");
+        assert_eq!(value("0b1010"), "10");
+        assert_eq!(value("0o17"), "15");
+        assert_eq!(value("0d0_42"), "42");
+        assert_eq!(value("1_000_000"), "1000000");
+        assert_eq!(value("007"), "7");
+        assert_eq!(
+            value("0xFFFF_FFFF_FFFF_FFFF_FFFF"),
+            "1208925819614629174706175"
+        );
+        assert_eq!(value("1_000.2_5e1_0"), "1000.25e10");
+
+        for (src, message, at) in [
+            (
+                "0XFF",
+                "a number's prefix is in lower case: `0x`, not `0X`",
+                "0XFF",
+            ),
+            ("0x", "a hexadecimal number needs at least one digit", "0x"),
+            ("0b102", "`2` isn't a binary digit", "0b102"),
+            ("0o8", "`8` isn't an octal digit", "0o8"),
+            ("0dA", "`A` isn't a decimal digit", "0dA"),
+            (
+                "0x_FF",
+                "an underscore in a number goes between two digits",
+                "0x_FF",
+            ),
+            (
+                "1__000",
+                "an underscore in a number goes between two digits",
+                "1__000",
+            ),
+            (
+                "1_e3",
+                "an underscore in a number goes between two digits",
+                "1_e3",
+            ),
+        ] {
+            let src = format!("const n = {src};");
+            assert_eq!(problems(&src), [problem(message, at)], "{src}");
+        }
     }
 
     #[test]

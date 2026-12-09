@@ -94,13 +94,21 @@ pub fn lex(src: &str) -> Vec<Token> {
         } else if is_xid_start(c) || c == '_' {
             pos += len_while(rest, is_xid_continue);
             TokenKind::Word
+        } else if c == '0' && rest[1..].starts_with(['x', 'X', 'o', 'O', 'b', 'B', 'd', 'D']) {
+            // An Integer in the base its prefix names. Every letter, digit, and underscore after
+            // the prefix is part of it, so that one that isn't a digit of the base, or is in the
+            // wrong place, is reported as part of the number, as is a prefix in upper case.
+            pos += 2 + len_while(&rest[2..], |c| c.is_ascii_alphanumeric() || c == '_');
+            TokenKind::Integer
         } else if c.is_ascii_digit() {
             // A point is part of the number only if a digit follows it, and so is an exponent:
             // otherwise the number ends before the point or the `e`, as in `3.x` or `3e`.
-            pos += len_while(rest, |c| c.is_ascii_digit());
+            // Underscores among the digits are part of it, wherever they are.
+            pos += digits_len(rest);
             let fraction = src[pos..]
                 .strip_prefix('.')
-                .map_or(0, |after| len_while(after, |c| c.is_ascii_digit()));
+                .filter(|after| after.starts_with(|c: char| c.is_ascii_digit()))
+                .map_or(0, digits_len);
             if fraction > 0 {
                 pos += 1 + fraction;
             }
@@ -141,19 +149,23 @@ fn len_while(s: &str, pred: impl Fn(char) -> bool) -> usize {
     s.find(|c| !pred(c)).unwrap_or(s.len())
 }
 
+/// The length of the decimal digits at the start of `s`, with any underscores among them.
+fn digits_len(s: &str) -> usize {
+    len_while(s, |c| c.is_ascii_digit() || c == '_')
+}
+
 /// The length of the exponent at the start of `rest`, such as `e3` or `E-12`, or 0 if there is
-/// none: an `e` or `E`, an optional sign, and at least one digit.
+/// none: an `e` or `E`, an optional sign, and a digit, with any more digits and underscores.
 fn exponent_len(rest: &str) -> usize {
     let Some(after) = rest.strip_prefix(['e', 'E']) else {
         return 0;
     };
     let signed = after.strip_prefix(['+', '-']).unwrap_or(after);
-    let digits = len_while(signed, |c| c.is_ascii_digit());
-    if digits == 0 {
+    if !signed.starts_with(|c: char| c.is_ascii_digit()) {
         return 0;
     }
 
-    rest.len() - signed.len() + digits
+    rest.len() - signed.len() + digits_len(signed)
 }
 
 /// The length of the block comment at the start of `rest`, and whether it is closed.
@@ -237,6 +249,29 @@ mod tests {
                 (Symbol, ";"),
             ]
         );
+    }
+
+    #[test]
+    fn integers_in_other_bases_and_with_underscores() {
+        assert_eq!(kinds("0xDeaD_Beef"), [(Integer, "0xDeaD_Beef")]);
+        assert_eq!(
+            kinds("0b1010 0o17 0d42 1_000"),
+            [
+                (Integer, "0b1010"),
+                (Integer, "0o17"),
+                (Integer, "0d42"),
+                (Integer, "1_000")
+            ]
+        );
+
+        // Everything that could be a digit after a prefix is part of the number, even what the
+        // parser rejects, and so is an upper-case prefix.
+        assert_eq!(kinds("0b102;"), [(Integer, "0b102"), (Symbol, ";")]);
+        assert_eq!(kinds("0XFF"), [(Integer, "0XFF")]);
+        assert_eq!(kinds("0x"), [(Integer, "0x")]);
+        assert_eq!(kinds("1__0_"), [(Integer, "1__0_")]);
+        assert_eq!(kinds("1_000.5_0e1_0"), [(Approximate, "1_000.5_0e1_0")]);
+        assert_eq!(kinds("0e0"), [(Approximate, "0e0")]);
     }
 
     #[test]

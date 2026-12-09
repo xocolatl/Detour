@@ -179,28 +179,56 @@ procedure type{out: Text, stream: WriteStream} [
       <title>Integer literals</title>
 
       <grammar>
-        <production name="integer-literal"><nt>digit</nt>+</production>
+        <production name="integer-literal"><nt>digits</nt> | <t>0d</t> <nt>digits</nt> | <t>0x</t> <nt>hex-digits</nt> | <t>0o</t> <nt>octal-digits</nt> | <t>0b</t> <nt>binary-digits</nt></production>
+        <production name="digits"><nt>digit</nt> ( <t>_</t>? <nt>digit</nt> )*</production>
+        <production name="hex-digits"><nt>hex-digit</nt> ( <t>_</t>? <nt>hex-digit</nt> )*</production>
+        <production name="octal-digits"><nt>octal-digit</nt> ( <t>_</t>? <nt>octal-digit</nt> )*</production>
+        <production name="binary-digits"><nt>binary-digit</nt> ( <t>_</t>? <nt>binary-digit</nt> )*</production>
         <production name="digit"><prose>a decimal digit, from <code>0</code> to <code>9</code></prose></production>
+        <production name="octal-digit"><prose>a digit from <code>0</code> to <code>7</code></prose></production>
+        <production name="binary-digit"><t>0</t> | <t>1</t></production>
       </grammar>
 
-      <p>An integer literal denotes the Integer it writes in decimal. It has no sign, and it
-      may have leading zeros. Integers have no bound on their size (see
-      <ref to="integer-operations"/>), so neither has an integer literal.</p>
+      <p>An integer literal denotes the Integer it writes: in decimal, or after a prefix, in the
+      base the prefix names, <code>0x</code> for hexadecimal, <code>0o</code> for octal,
+      <code>0b</code> for binary, and <code>0d</code> for decimal. The prefix is in lower case,
+      since <code>0O</code> would be hard to tell from <code>00</code>, but a hexadecimal digit
+      that is a letter can be in either case (see <ref to="text-literals"/> for
+      <nt>hex-digit</nt>). An underscore between two digits groups them, and means nothing
+      else. An integer literal has no sign, and it may have leading zeros. Integers have no bound
+      on their size (see <ref to="integer-operations"/>), so neither has an integer
+      literal.</p>
+
+      <example kind="expressions">
+0xDeaD_Beef      -- 3735928559
+0b1010           -- 10
+0o17             -- 15
+0d1_000_000      -- 1000000
+1_000_000        -- 1000000
+      </example>
+
+      <p>Every letter, digit, and underscore after a prefix is part of the literal, so
+      <code>0b102</code> is an error, as a binary literal with a digit that isn't binary, rather
+      than <code>0b10</code> followed by <code>2</code>. So are <code>0X1F</code>, whose prefix is
+      in upper case, <code>0x</code>, which has no digits, and <code>1__000</code> and
+      <code>0x_FF</code>, whose underscores aren't between two digits.</p>
     </section>
 
     <section id="approximate-literals">
       <title>Approximate literals</title>
 
       <grammar>
-        <production name="approximate-literal"><nt>digit</nt>+ ( <t>.</t> <nt>digit</nt>+ )? <nt>exponent</nt></production>
-        <production name="exponent">( <t>e</t> | <t>E</t> ) ( <t>+</t> | <t>-</t> )? <nt>digit</nt>+</production>
+        <production name="approximate-literal"><nt>digits</nt> ( <t>.</t> <nt>digits</nt> )? <nt>exponent</nt></production>
+        <production name="exponent">( <t>e</t> | <t>E</t> ) ( <t>+</t> | <t>-</t> )? <nt>digits</nt></production>
       </grammar>
 
       <p>An approximate literal denotes the Approximate (see <ref to="approximate-operations"/>)
       nearest to the decimal number it writes: its digits, times ten to the power of its
       exponent. A number exactly halfway between two Approximates denotes the one whose last
       binary digit is zero. The literal has no sign, and it always has an exponent, even if it
-      is <code>e0</code>, which is what makes it an Approximate rather than an Integer.</p>
+      is <code>e0</code>, which is what makes it an Approximate rather than an Integer. It is
+      always decimal, and its digits can be grouped with underscores as an integer literal's
+      can (see <ref to="integer-literals"/>).</p>
 
       <p>A literal whose nearest Approximate would be larger than the largest,
       1.7976931348623157e308, is an error, and so is one that isn't zero but is too close to
@@ -211,6 +239,7 @@ procedure type{out: Text, stream: WriteStream} [
 1e3          -- one thousand
 1.5E-3       -- three two-thousandths, or as near as an Approximate comes
 2e+10        -- twenty billion
+6.022_140_76e23    -- Avogadro's number
       </example>
 
       <note>

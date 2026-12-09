@@ -626,7 +626,7 @@ pub struct Argument {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expression {
-    /// The digits as written. Their range isn't checked until the type of Integer is settled.
+    /// The Integer's decimal digits, without underscores, whichever base it is written in.
     Integer {
         digits: String,
         span: Span,
@@ -636,7 +636,7 @@ pub enum Expression {
         value: String,
         span: Span,
     },
-    /// A number with an exponent, as written, such as `1.5e3`.
+    /// A number with an exponent, as written but without underscores, such as `1.5e3`.
     Approximate {
         digits: String,
         span: Span,
