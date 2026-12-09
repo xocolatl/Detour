@@ -43,7 +43,7 @@ pub struct Supplied {
     pub output: Ephemeral,
     /// `const error: WriteStream`: standard error.
     pub error: Ephemeral,
-    /// `const environment: Relation {name: Text, value: Text}`: the environment variables the
+    /// `const environment: Relation {name: Text, value: Binary}`: the environment variables the
     /// program started with (see [`environment`]).
     pub environment: Relation,
 }
@@ -82,22 +82,38 @@ pub fn run(program: impl FnOnce(&mut Supplied)) -> ExitCode {
     ExitCode::from(status)
 }
 
-/// The process's environment variables, as a relation of their names and values. A variable
-/// whose name or value isn't UTF-8 is left out, since a Text can't hold it, until Detour has a
-/// type for bytes. Should a name be there twice, the first is the variable, as the operating
-/// system's own lookup has it, so each name is in the relation once.
+/// The process's environment variables, as a relation of their names, Texts, and their values,
+/// Binaries, which a program decodes as it needs (see the prelude's `decode`). A variable whose
+/// name isn't UTF-8 is left out, since a Text can't hold it. Should a name be there twice, the
+/// first is the variable, as the operating system's own lookup has it, so each name is in the
+/// relation once.
 fn environment() -> Relation {
     let mut seen = HashSet::new();
     let mut variables: Vec<Vec<Value>> = Vec::new();
     for (name, value) in std::env::vars_os() {
-        let (Some(name), Some(value)) = (name.to_str(), value.to_str()) else {
+        let (Some(name), Some(value)) = (name.to_str(), value_bytes(&value)) else {
             continue;
         };
         if seen.insert(name.to_owned()) {
-            variables.push(vec![Value::from(name), Value::from(value)]);
+            variables.push(vec![Value::from(name), Value::from(Binary::from(value))]);
         }
     }
-    relation(&[("name", Type::Text), ("value", Type::Text)], variables)
+    relation(&[("name", Type::Text), ("value", Type::Binary)], variables)
+}
+
+/// The bytes of an environment variable's value, exactly as the process was given them.
+#[cfg(unix)]
+fn value_bytes(value: &std::ffi::OsStr) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(value.as_bytes().to_vec())
+}
+
+/// The bytes of an environment variable's value where the operating system keeps values as text
+/// of its own, as Windows does: its UTF-8, where it is Unicode, and otherwise none, which leaves
+/// the variable out.
+#[cfg(not(unix))]
+fn value_bytes(value: &std::ffi::OsStr) -> Option<Vec<u8>> {
+    value.to_str().map(|value| value.as_bytes().to_vec())
 }
 
 /// `procedure write{stream: WriteStream, text: Text}`: writes `text` to `stream`.

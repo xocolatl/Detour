@@ -1597,26 +1597,42 @@ fn a_program_reads_its_environment() {
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output), "HOME isn't set\n");
 
-    // Each name is there once, and one whose value isn't text is left out.
+    // Only on Unix can a variable's value be bytes that aren't UTF-8.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let latin = OsStr::from_bytes(b"/home/caf\xe9");
+        let output = detour_with_environment(&["run", example], &[("HOME", latin)], &[]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "HOME isn't UTF-8\n");
+    }
+
+    // Each name is there once, with the bytes of its value, which decoding as UTF-8 leaves out
+    // where they aren't UTF-8.
     let file = program(
         "environment.detour",
         r#"program {output, environment} [
-    call write_line{stream: output, line: to_text{"DETOUR_TEXT" in environment project {name}}};
-    call write_line{stream: output, line: to_text{not ("DETOUR_BYTES" in environment project {name})}};
-    call write_line{stream: output, line: to_text{count{environment where name = "DETOUR_TEXT"} = 1}};
+    const ours = environment where (name = "DETOUR_TEXT" or name = "DETOUR_BYTES");
+    call write_line{stream: output, line: to_text{count{environment where name = "DETOUR_TEXT"}}};
+    call write_line{stream: output, line: to_text{tuple_from{environment where name = "DETOUR_TEXT"}.value}};
+    call write_line{stream: output, line: to_text{count{ours times encodings where encoding = utf8 compose decode}}};
+    call write_line{stream: output, line: to_text{count{ours}}};
 ];
 "#,
     );
-    // Only on Unix can a variable's value be bytes that aren't UTF-8.
     let mut set = vec![("DETOUR_TEXT", OsStr::new("yes"))];
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
         set.push(("DETOUR_BYTES", OsStr::from_bytes(b"caf\xe9")));
     }
+    #[cfg(unix)]
+    let expected = "1\nx\"796573\"\n1\n2\n";
+    #[cfg(not(unix))]
+    let expected = "1\nx\"796573\"\n1\n1\n";
     let output = detour_with_environment(&["run", &file], &set, &[]);
     assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(stdout(&output), "true\ntrue\ntrue\n");
+    assert_eq!(stdout(&output), expected);
 }
 
 #[test]

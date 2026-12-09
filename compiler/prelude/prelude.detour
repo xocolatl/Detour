@@ -164,13 +164,14 @@ type ExitCode {
 -- `exit_code` is the status the program ends with, starting at `ExitCode{0}`. `input`,
 -- `output`, and `error` are standard input, standard output, and standard error, whose types
 -- are the streams', at the end. `environment` is the environment variables the program started
--- with, each name once, but those whose name or value isn't text, which are left out.
+-- with, each name once, but those whose name isn't text, which are left out; each value is the
+-- bytes the program was given, which `decode` reads as text.
 program {
     var exit_code: ExitCode,
     const input: ReadStream,
     const output: WriteStream,
     const error: WriteStream,
-    const environment: Relation {name: Text, value: Text},
+    const environment: Relation {name: Text, value: Binary},
 };
 
 

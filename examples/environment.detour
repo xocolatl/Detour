@@ -1,12 +1,19 @@
--- Reads an environment variable: it writes the home directory, or says that there is none.
+-- Reads an environment variable: it writes the home directory, or says that there is none, or
+-- that it isn't text.
 --
 -- The program's heading asks the runtime for standard output and for the environment, a
--- relation of the variables' names and values, each name once. `in` asks whether a name is
--- among them, `tuple_from` takes the one tuple with that name, and `.value` its value.
+-- relation of the variables' names and values, each name once. A value is the bytes the
+-- program was given, so `homes` decodes them as UTF-8: `decode` has no result for bytes that
+-- aren't UTF-8, so a value that isn't leaves `homes` empty, with no error. `tuple_from` takes
+-- its one tuple, and `.decode` its text.
 
 program {output, environment} [
-    if "HOME" in environment project {name} then [
-        call write_line{stream: output, line: tuple_from{environment where name = "HOME"}.value};
+    const homes = environment where name = "HOME" times encodings where encoding = utf8
+        compose decode;
+    if exists{homes} then [
+        call write_line{stream: output, line: tuple_from{homes}.decode};
+    ] else if "HOME" in environment project {name} then [
+        call write_line{stream: output, line: "HOME isn't UTF-8"};
     ] else [
         call write_line{stream: output, line: "HOME isn't set"};
     ];
