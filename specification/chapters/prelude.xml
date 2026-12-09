@@ -108,12 +108,14 @@ type ExitCode {
         constraint code >= 0 and code &lt;= 255,
 };
 
+type alias Environment = Relation {name: Text, value: Binary};
+
 program {
     var exit_code: ExitCode,
     const input: ReadStream,
     const output: WriteStream,
     const error: WriteStream,
-    const environment: Relation {name: Text, value: Binary},
+    const environment: Environment,
 };
 
 type Stream is Ephemeral;
@@ -254,10 +256,12 @@ if rex.legs = 4 and tuple_from{true} = {} then [ ];
       <cell>standard error</cell>
     </row>
     <row>
-      <cell><code>const environment: Relation {name: Text, value: Binary}</code></cell>
+      <cell><code>const environment: Environment</code></cell>
       <cell>the environment variables the program started with, by name, each once, with the
       bytes of its value, which <code>decode</code> reads as text; a variable whose name isn't
-      text is left out</cell>
+      text is left out. <code>Environment</code> is the prelude's alias for <code>Relation
+      {name: Text, value: Binary}</code>, which a program can use to pass the environment to its
+      own routines (see <ref to="aliases"/>)</cell>
     </row>
   </table>
 

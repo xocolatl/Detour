@@ -43,8 +43,8 @@ pub struct Supplied {
     pub output: Ephemeral,
     /// `const error: WriteStream`: standard error.
     pub error: Ephemeral,
-    /// `const environment: Relation {name: Text, value: Binary}`: the environment variables the
-    /// program started with (see [`environment`]).
+    /// `const environment: Environment`, `Relation {name: Text, value: Binary}`: the environment
+    /// variables the program started with (see [`environment`]).
     pub environment: Relation,
 }
 

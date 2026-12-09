@@ -1608,11 +1608,16 @@ fn a_program_reads_its_environment() {
     }
 
     // Each name is there once, with the bytes of its value, which decoding as UTF-8 leaves out
-    // where they aren't UTF-8.
+    // where they aren't UTF-8. A program's routines can take the environment as the prelude's
+    // `Environment`.
     let file = program(
         "environment.detour",
-        r#"program {output, environment} [
-    const ours = environment where (name = "DETOUR_TEXT" or name = "DETOUR_BYTES");
+        r#"function detours{variables: Environment} -> Environment [
+    variables where (name = "DETOUR_TEXT" or name = "DETOUR_BYTES")
+];
+
+program {output, environment} [
+    const ours = detours{variables: environment};
     call write_line{stream: output, line: to_text{count{environment where name = "DETOUR_TEXT"}}};
     call write_line{stream: output, line: to_text{tuple_from{environment where name = "DETOUR_TEXT"}.value}};
     call write_line{stream: output, line: to_text{count{ours times encodings where encoding = utf8 compose decode}}};

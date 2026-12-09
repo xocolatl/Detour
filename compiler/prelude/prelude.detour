@@ -159,19 +159,22 @@ type ExitCode {
         constraint code >= 0 and code <= 255,
 };
 
+-- Environment variables, by name, each name once, with the bytes of their values, which
+-- `decode` reads as text.
+type alias Environment = Relation {name: Text, value: Binary};
+
 -- What the runtime supplies to a program: a program's own `program` declaration may ask for
 -- any of these, declared as here, though a constant can be of a supertype of its type.
 -- `exit_code` is the status the program ends with, starting at `ExitCode{0}`. `input`,
 -- `output`, and `error` are standard input, standard output, and standard error, whose types
 -- are the streams', at the end. `environment` is the environment variables the program started
--- with, each name once, but those whose name isn't text, which are left out; each value is the
--- bytes the program was given, which `decode` reads as text.
+-- with, but those whose name isn't text, which are left out.
 program {
     var exit_code: ExitCode,
     const input: ReadStream,
     const output: WriteStream,
     const error: WriteStream,
-    const environment: Relation {name: Text, value: Binary},
+    const environment: Environment,
 };
 
 
